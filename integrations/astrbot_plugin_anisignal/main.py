@@ -100,7 +100,7 @@ def _utc_cutoff_iso(days: int = 7) -> str:
     return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
 
 
-def _create_http_session() -> aiohttp.ClientSession:
+def _create_http_session():
     return aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20))
 
 
