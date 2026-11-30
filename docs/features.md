@@ -16,7 +16,7 @@
 
 定制监控条目不会进入主内容库、事件聚合或商品履约计算。公开监控可在 `/custom` 浏览；“私有”表示不公开展示，不代表端到端加密或对部署管理员不可见。
 
-实现参考：[账号 API](../server/app/api/account.py)、[定制监控服务](../server/app/services/custom_feeds.py)。
+实现参考：[账号 API](../server/app/api/account.py)、[账号定制监控 API](../server/app/api/account_custom_feeds.py)、[定制监控服务](../server/app/services/custom_feeds.py)。
 
 ## 浏览、搜索与追溯
 

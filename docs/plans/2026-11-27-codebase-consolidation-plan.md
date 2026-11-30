@@ -96,9 +96,9 @@
 | 前端页面 | `web/app/pages/calendar.vue` | 974 | 活动日历多视图（时间轴/月历/列表）与筛选逻辑集中 |
 | 前端页面 | `web/app/pages/admin/users.vue` | 708 | 账号列表、权限、邀请码与订阅明细集中在单页 |
 | 前端组件 | `web/app/components/account/Monitors.vue` | 632 | 多类型定制监控创建表单与规则管理合一 |
-| 后端接口 | `server/app/api/public.py` | 2,154 | 公开站全部接口（事件、内容、日历、趋势、AI、项目）集中在单路由文件 |
-| 后端接口 | `server/app/api/admin.py` | 1,716 | 管理端全量接口集中在单文件 |
-| 后端服务 | `server/app/services/mcp_tools.py` | 1,467 | 全部只读 MCP 工具与序列化集中在单文件 |
+| 后端接口 | `server/app/api/public.py` | 2,154 → 960（✅ 已拆出 `public_*.py`） | 公开站接口按子域拆分为日历、实体、主题流与订阅路由 |
+| 后端接口 | `server/app/api/admin.py` | 1,716 → 460（✅ 已拆出 `admin_targets/events/products.py`） | 管理端接口按子域拆分为采集目标、内容事件、商品履约与核心管理路由 |
+| 后端服务 | `server/app/services/mcp_tools.py` | 1,467（已压降全部高风险热点） | 全部只读 MCP 工具与序列化集中在单文件 |
 
 ---
 

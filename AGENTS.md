@@ -5,7 +5,8 @@ AniSignal 是轻量自托管的跨平台事件雷达与情报信号台（支持�
 ## 架构速览
 
 - **后端**（`server/`）：Python 3.12+、FastAPI、SQLAlchemy 2（async）、Alembic、arq + Redis；本地免 Docker 入口为 `app/local.py`（SQLite + 进程内队列）。
-  - 核心分层：`app/collectors/`（平台采集）→ `app/parsers/`（结构化解析）→ `app/services/ingest.py`（幂等入库与版本化）→ `app/services/events.py` / `news_editorial.py`（规则归并 / AI 资讯编辑流）→ `app/api/`（公开 / 账号 / 管理端 / 只读 MCP）。
+  - 核心分层：`app/collectors/`（平台采集）→ `app/parsers/`（结构化解析）→ `app/services/ingest.py`（幂等入库与版本化）→ `app/services/events.py` / `news_editorial.py`（规则归并 / AI 资讯编辑流）→ `app/api/`（按业务子域拆分为 `public_*` / `account_*` / `admin_*` / `mcp` 并于 `app/api/main.py` 统一挂载）。
+  - 架构护栏：`server/tests/test_architecture.py` 强制校验单向分层、`app.clock` 与 `app.models.enums` 纯叶无 `app.*` 导入、`schemas` 禁依 `api/services`、零两节点循环依赖及零未使用顶层导入。
   - 新增采集平台：实现 collector + parser，并在 `app/services/ingest.py`（`PARSERS`）与 `app/services/collect.py`（`_COLLECTORS`）注册，同步接入前端 `web/app/utils/lexicon.ts`。
 - **前端**（`web/`）：Nuxt 4、Tailwind CSS 4、TypeScript；Nitro 运行时将 `/api/**` 反代至后端，`NUXT_API_SSR_BASE` 控制 SSR 目标。
 - **插件**（`integrations/`）：独立于主服务的聊天机器人与联动插件。
@@ -16,8 +17,11 @@ AniSignal 是轻量自托管的跨平台事件雷达与情报信号台（支持�
 在提交或宣布任务完成前，按改动范围执行对应确定性校验（用工具兜底，不靠肉眼猜测）：
 
 ```bash
-# 后端全量单测（含迁移与模型一致性检查）
-uv run --directory server pytest -q
+# 后端全量单测（含迁移、模型一致性与 AST 架构护栏检查）
+uv run --directory server python -m pytest -q
+
+# 后端静态代码质量复扫（须在 server/ 包根执行，配置文件 server/.pyscn.toml）
+uvx pyscn@latest analyze app
 
 # 前端工具单测与生产构建
 npm --prefix web test
@@ -68,4 +72,5 @@ npm --prefix web run dev
 - **前端结构与设计令牌说明**：[web/README.md](web/README.md)
 - **功能边界与各链路实现参考**：[docs/features.md](docs/features.md)
 - **通用信源与周期报告演进路线**：[docs/plans/2026-11-25-general-sources-and-reports.md](docs/plans/2026-11-25-general-sources-and-reports.md)
+- **代码质量基线评估与治理记录**：[docs/plans/2026-11-30-pyscn-quality-report-and-remediation.md](docs/plans/2026-11-30-pyscn-quality-report-and-remediation.md)
 - **容器化部署说明**：[docs/deployment.md](docs/deployment.md)

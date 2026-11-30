@@ -1,7 +1,7 @@
 # pyscn Python 代码质量基线报告与分阶段治理规划
 
 - **日期**：2026-11-30
-- **状态**：Stage 0 / 1 / 2 / 3 / 4 高杠杆治理已全部落地验证（2026-11-30，1,377 项全量后端单测通过；`server/app` 综合分 `82 / 100`，`integrations/` `70 (C) → 89 (B+)`；`CC ≥ 40`、`认知 ≥ 100`、`嵌套 ≥ 7`、高耦合类、Type-1 克隆、分层违规与历史循环全部清零），仅剩超大型路由文件外提留待按业务需求随手推进
+- **状态**：Stage 0 / 1 / 2 / 3 / 4 已全部落地验证（2026-11-30，1,377 项全量后端单测通过；`server/app` 综合分 `82 / 100`，`integrations/` `70 (C) → 89 (B+)`；`admin.py` / `account.py` 按子域拆完，社区模块度 `Q` 升至 `0.3754`，`CC ≥ 40`、`认知 ≥ 100`、`嵌套 ≥ 7`、高耦合类、Type-1 克隆、分层违规与历史循环全部清零）
 - **工具版本**：[`ludo-technologies/pyscn`](https://github.com/ludo-technologies/pyscn) `v1.33.2`
 - **关联规划**：[`docs/plans/2026-11-27-codebase-consolidation-plan.md`](2026-11-27-codebase-consolidation-plan.md)
 - **关联护栏**：[`server/tests/test_architecture.py`](../../server/tests/test_architecture.py)
@@ -237,10 +237,11 @@
 
 ---
 
-### Stage 4｜高杠杆专项治理与 AstrBot 插件解耦 ✅ 核心项已落地（2026-11-30，超大型路由按需外提）
+### Stage 4｜高杠杆专项治理、AstrBot 插件解耦与巨型路由按子域拆分 ✅ 已落地（2026-11-30）
 
 > **实测落地效果（1,377 项全量后端单测绿灯）**：
-> - **`server/app`**：综合健康分 **`80 → 82 / 100 (B)`**；`Duplication` **`90 → 95 / 100`**（重复率 `4.79% → 4.06%`，克隆组 `92 → 83`）；`Dependencies` **`80 → 85 / 100`**（`enums -> communities` 链尾切断且纳入 `test_architecture.py` 纯叶护栏，最大深度 `11 → 10`）；全仓高耦合类 **`1 → 0` 清零**（`XiaoheiheCollector` 减耦，平均 CBO `1.96 → 1.93`）；**`CC ≥ 40` 函数 `5 → 0` 清零**，全仓最高 CC **`44 → 38`**、最高认知 **`90 → 83`**、平均 CC **`5.16 → 4.98`**（跌破 `5.0`）、平均认知 **`7.14 → 6.66`**、高风险函数 **`148 → 127`**（-21 个）、超 100 行函数 **`36 → 24`**（最长函数 `246 → 209` SLOC），原热点榜 #1 `mcp_tools.py`、#3 `bot_briefs.py`、#4 `curation.py` 全部跌出前 8。
+> - **`server/app`（190 文件）**：综合健康分 **`80 → 82 / 100 (B)`**；`Duplication` **`90 → 95 / 100`**（重复率 `4.79% → 4.02%`，克隆组 `92 → 82`）；`Dependencies` **`80 → 85 / 100`**（`enums -> communities` 链尾切断且纳入 `test_architecture.py` 纯叶护栏，最大深度 `11 → 10`）；全仓高耦合类 **`1 → 0` 清零**（`XiaoheiheCollector` 减耦，平均 CBO `1.96 → 1.93`）；**`CC ≥ 40` 函数 `5 → 0` 清零**，全仓最高 CC **`44 → 38`**、最高认知 **`90 → 83`**、平均 CC **`5.16 → 4.97`**、平均认知 **`7.14 → 6.66`**、高风险函数 **`148 → 126`**（-22 个）、超 100 行函数 **`36 → 24`**（最长函数 `246 → 209` SLOC）。
+> - **巨型路由拆分成效**：`admin.py`（`1,766 → 460` 行，跨社区出边 `28 → 10`）拆出 `admin_targets.py`、`admin_events.py`、`admin_products.py`；`account.py`（`1,358 → 588` 行，跨社区出边 `17 → 9`）拆出 `account_custom_feeds.py`、`account_webhooks.py`。拆分后 5 个子路由自动归位至各自所属业务社区，社区模块度 `Q` 从 **`0.3657` 升至 `0.3754`**，宏观社区图跨社区边从 **`30` 降至 `20`（-33%）**，全部 `app/api/*.py` 模块退出热点榜前 8。
 > - **`integrations/` + `deploy/`**：综合健康分 **`70 / 100 (C) → 89 / 100 (B+)`**（**+19 分**）；`Coupling (CBO)` **`15 → 100 / 100`**（`AniSignalPlugin` 耦合度清零，平均 CBO `5.00 → 1.00`）；`Duplication` **`95 → 100 / 100`**（`1.39%`）；`Complexity` **`75 → 80 / 100`**（平均 CC `5.28 → 4.48`，高风险函数 **`2 → 0` 清零**）。
 
 **已完成落地项**：
@@ -248,9 +249,7 @@
 2. **收口剩余高价值业务克隆**：统一 `app/api/deps.py` 的 `delete_owned_record`（合并 `account.py` / `reports.py` 4 处删除校验）、收口 `worker/settings.py` 6 处 Redis 分布式锁与 3 处可重试任务、提取 `ai.py::run_tracked_chat` 与 `redeem_codes.py::persist_and_notify_redeem_code`，并合并 `collect.py::filter_relevant` 重复分支。
 3. **压缩热点函数与核心模块**：拆解 `public.py`、`news_publication.py`、`notifications.py`、`bot_briefs.py`、`admin.py` 的全部 `CC ≥ 40` 函数，并集中压降 `mcp_tools.py`、`curation.py`、`web_parser.py`、`account.py` 高风险函数。
 4. **AstrBot 插件解耦**：将 `integrations/astrbot_plugin_anisignal/configuration.py` `_coerce_field` 改为表驱动类型校验器；将 `main.py` 中的 HTTP 请求、卡片/消息链构建、时间/任务生命周期提取为模块级纯辅助，显著降低 `AniSignalPlugin` 类耦合度。
-
-**留待按需随手推进项（延续 `2026-11-27` P2 原则，不强行大搬家）**：
-- [`server/app/api/admin.py`](../../server/app/api/admin.py) 与 [`server/app/api/account.py`](../../server/app/api/account.py) 后续在对应路由域出现新需求时，按子域拆出 `admin_targets.py` / `admin_events.py` / `admin_products.py` 与 `account_custom_feeds.py` / `account_webhooks.py`。
+5. **巨型路由按业务子域拆分**：按既有的 `admin_*.py` / `account_*.py` 规范拆出 `admin_targets.py`、`admin_events.py`、`admin_products.py` 与 `account_custom_feeds.py`、`account_webhooks.py` 并统一挂载于 `app/api/main.py`，同时改用精准模型子模块导入，所有 HTTP 路径与契约 100% 保持不变。
 
 ---
 
@@ -262,4 +261,4 @@
 | **Stage 1** | ✅ 已完成 | 5 组 Type-1 克隆 + `queue`/`content_diff` + 压平 7–8 层嵌套 | Type-1 克隆 `5 → 0`，最大嵌套 `8 → 6`（`≥7` 清零），重复率 `5.53% → 5.00%` |
 | **Stage 2** | ✅ 已完成 | 断 14 跳长链 + 2 条真实跨层 + 4 对历史延迟导入循环 | 最大依赖深度 `14 → 11`（`Dependencies` `75 → 80`），分层违规 `8 → 0`（合规 `94.2%`），`KNOWN_LEGACY_CYCLES` `4 → 0` 清零 |
 | **Stage 3** | ✅ 已完成 | 拆分 `bot` / `webhooks` / `collect` / `news_import` / `fulfillment` 巨函数 | 最高 CC `116 → 44`，最高认知 `227 → 90`，`CC ≥ 50` 与 `认知 ≥ 100` 双清零，重复率降至 `4.79%`（克隆组 `104 → 92`） |
-| **Stage 4** | ✅ 核心完成 | `enums` 断尾、`Xiaoheihe` 减耦、高价值业务克隆、热点前 5 与 AstrBot 插件解耦 | `server/app` 综合分 **`82`**（`Duplication 95`、`Dependencies 85`、`高耦合 0`、`CC ≥ 40` 清零、最高 CC **`38`**、平均 CC **`4.98`**、高风险 **`127`**）；`integrations/` **`70 (C) → 89 (B+)`**（`CBO 15 → 100`） |
+| **Stage 4** | ✅ 全部完成 | `enums` 断尾、`Xiaoheihe` 减耦、业务克隆、热点前 5、AstrBot 解耦与巨型路由拆分 | `server/app` 综合分 **`82`**（`Duplication 95`、`Dependencies 85`、`高耦合 0`、`CC ≥ 40` 清零、最高 CC **`38`**、平均 CC **`4.97`**、高风险 **`126`**、模块度 `Q` **`0.3754`**）；`integrations/` **`70 (C) → 89 (B+)`**（`CBO 15 → 100`） |

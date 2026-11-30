@@ -13,6 +13,8 @@
 - **单测直接调用 FastAPI 端点函数**：绕过路由直接调用 handler 时，`Query(...)` 默认对象不会被解析，须显式传入全部参数。
 - **多入口共享配置字段保护**：`/api/admin/settings/ai` 与 `/api/admin/ai/config` 共享同一份 `site_settings("ai")`；新增配置字段时，所有写入路径必须保留未传字段，避免误清空密钥池或定价配置。
 - **更新端点字段同步**：给 `CollectTarget` 或 `CustomFeed` 新增配置项后，确认对应的 `PUT`/`PATCH` 端点与 Pydantic Schema 完整持久化，并补充单测。
+- **架构边界与子路由拆分规范**：`server/tests/test_architecture.py` 强制执行严格单向分层、`app.clock` 与 `app.models.enums` 纯叶无 `app.*` 导入、`schemas` 禁止依赖 `api/services`（纯函数校验放 `app/schemas/validators.py`）、零两节点循环依赖与零未使用顶层导入。新增路由按业务子域归入 `public_*.py` / `account_*.py` / `admin_*.py` 并挂载于 `app/api/main.py`；导入 ORM 模型优先指向具体子模块而非整包 `app.models`。
+- **公共后端原语复用**：用户归属资源删除复用 `app/api/deps.py::delete_owned_record`；HTML 去标签复用 `app/services/html.py::strip_html_plain`；带 Redis 锁的定时 Worker 任务复用 `app/worker/settings.py::_run_locked_scheduled_job`；单次 LLM 调用与用量记账复用 `app/services/ai.py::run_tracked_chat`。
 
 ---
 
