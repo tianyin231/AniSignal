@@ -8,7 +8,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
-from app.collectors.base import CollectorDeferred, CollectorError
+from app.services.collect_errors import CollectorDeferred, CollectorError
 from app.models.enums import Platform
 from app.services.settings import get_setting
 

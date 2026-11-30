@@ -19,6 +19,7 @@ from app.models import (
     ContentTranslation,
     ContentVersion,
     Event,
+    EventRevision,
     Evidence,
     NotificationDelivery,
     RawContent,
@@ -62,6 +63,40 @@ def _summary_respects_identity(item: dict, summary: str) -> bool:
 def beijing_today(now: datetime | None = None) -> date:
     value = now or utcnow()
     return value.replace(tzinfo=timezone.utc).astimezone(SHANGHAI).date()
+
+
+_IMPORTANT_OFFICIAL = {"version_update", "presale", "balance", "shipping", "delay"}
+_SUMMARY_NOTES = ("AI 摘要更新", "安全回退摘要更新")
+
+
+def _important(event: Event) -> bool:
+    return event.is_active and (
+        event.importance or (event.identity == "official" and event.category in _IMPORTANT_OFFICIAL)
+    )
+
+
+def _business_revision(revision: EventRevision) -> bool:
+    if revision.note.startswith((*_SUMMARY_NOTES, "人工锁定，", "解除锁定，")):
+        return False
+    if revision.note.startswith("人工编辑字段："):
+        fields = {field.strip() for field in revision.note.split("：", 1)[1].split(",")}
+        return bool(fields - {"summary", "manual_locked"})
+    return True
+
+
+async def _matching_items(session: AsyncSession, user: User, event: Event) -> list[dict]:
+    keywords = await enabled_keywords(session, user.id)
+    if not keywords:
+        return []
+    ids = list(await session.scalars(select(Evidence.raw_content_id).where(
+        Evidence.event_id == event.id, Evidence.role != "excluded",
+    )))
+    items = await load_candidates(
+        session, keywords, datetime(1970, 1, 1), utcnow() + timedelta(seconds=1),
+        content_ids=ids, preferences=user.feed_preferences,
+    )
+    # 正文弱匹配须经过 AI 复核；即时通道只采纳标题和明确采集关注词。
+    return [item for item in items if item["strength"] == "strong"][:5]
 
 
 def morning_window(day: date) -> tuple[datetime, datetime]:

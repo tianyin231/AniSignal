@@ -1,24 +1,10 @@
 """统一解析 schema：所有平台 parser 的输出契约。"""
 
 from datetime import datetime
-from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
-from app.models.enums import Identity, Platform
-
-
-class ContentType(StrEnum):
-    """与 app.models.enums.ContentType 保持一致（独立声明避免模型层反向依赖 schema）。"""
-
-    VIDEO = "video"
-    DYNAMIC = "dynamic"
-    POST = "post"
-    NOTICE = "notice"
-    RSS_ITEM = "rss_item"
-    WEB_PAGE = "web_page"
-    RELEASE = "release"
-    REPO = "repo"
+from app.models.enums import ContentType, Identity, Platform
 
 
 class NormalizedAuthor(BaseModel):

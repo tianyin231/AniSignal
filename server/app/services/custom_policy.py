@@ -6,8 +6,10 @@ from fastapi import HTTPException
 from sqlalchemy import or_, select
 
 from app.clock import utcnow
-from app.collectors.base import CollectorDeferred
-from app.models import CustomFeed, CustomFeedSource, SiteSetting, User
+from app.models.custom_feed import CustomFeed, CustomFeedSource
+from app.models.setting import SiteSetting
+from app.models.user import User
+from app.services.collect_errors import CollectorDeferred
 from app.services.settings import get_setting
 
 DEFAULT_POLICY = {

@@ -484,7 +484,7 @@ async def extract_community_codes(
     notify: bool = True,
 ) -> dict:
     """从单条社区 UP 主强信号帖中抽取兑换码（绝不抽取日程，不影响活动日历）。"""
-    from app.services.extract import _push_to_targets
+    from app.services.bot_push import push_community_notice as _push_to_targets
 
     pair = (
         await session.execute(

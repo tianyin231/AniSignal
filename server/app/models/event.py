@@ -21,8 +21,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.clock import utcnow
-from app.models.base import Base
-from app.communities import DEFAULT_COMMUNITY
+from app.models.base import Base, DEFAULT_COMMUNITY
 
 
 class Event(Base):

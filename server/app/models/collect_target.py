@@ -6,8 +6,7 @@ from sqlalchemy import JSON, Boolean, DateTime, Integer, String, Text, UniqueCon
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.clock import utcnow
-from app.models.base import Base
-from app.communities import DEFAULT_COMMUNITY
+from app.models.base import Base, DEFAULT_COMMUNITY
 
 
 def supports_view_threshold(platform: str, target_type: str) -> bool:

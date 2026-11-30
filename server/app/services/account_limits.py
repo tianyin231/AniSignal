@@ -4,7 +4,10 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 
 from app.clock import beijing_date, utcnow
-from app.models import BotClient, BotTarget, CustomFeed, NotificationDelivery, SiteSetting, User
+from app.models.bot import BotClient, BotTarget
+from app.models.custom_feed import CustomFeed
+from app.models.setting import SiteSetting
+from app.models.user import NotificationDelivery, User
 from app.services.custom_policy import insert_ignoring_duplicate, user_limits
 
 QUOTA_EXHAUSTED = "今日通知额度已用完，明日恢复（北京时间）"

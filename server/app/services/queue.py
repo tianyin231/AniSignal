@@ -8,54 +8,15 @@ import asyncio
 import logging
 import time
 
+from app.services.ai_jobs import (  # noqa: F401 - 保持外部历史导入兼容
+    AI_JOB_NAMES,
+    AI_QUEUE_NAME,
+    FAST_QUEUE_NAME,
+    enqueue_brief_jobs,
+    enqueue_review_jobs,
+)
+
 logger = logging.getLogger(__name__)
-
-FAST_QUEUE_NAME = "arq:queue"
-AI_QUEUE_NAME = "arq:queue:ai"
-AI_JOB_NAMES = frozenset({
-    "summarize_event",
-    "translate_content",
-    "brief_content",
-    "brief_pending_contents",
-    "repair_ai_item",
-    "review_contents",
-    "review_pending_news",
-    "news_editorial_sweep",
-    "review_pending_fulfillment",
-    "extract_entities_sweep",
-    "product_monitor_sweep",
-    "send_periodic_reports",
-})
-
-
-async def enqueue_brief_jobs(redis, content_ids: list[int]) -> int:
-    """将待解读内容逐条投入慢 AI 队列，按内容 ID 去重。"""
-    queued = 0
-    for content_id in dict.fromkeys(int(cid) for cid in content_ids if cid):
-        job = await redis.enqueue_job(
-            "brief_content",
-            content_id,
-            _job_id=f"brief-content:{content_id}",
-            _queue_name=AI_QUEUE_NAME,
-        )
-        if job is not None:
-            queued += 1
-    return queued
-
-
-async def enqueue_review_jobs(redis, content_ids: list[int]) -> str | None:
-    """同一内容排队/执行期间只保留一份审核，完成后允许新版本入队（入慢 AI 队列）。"""
-    first_job_id = None
-    for content_id in dict.fromkeys(content_ids):
-        job = await redis.enqueue_job(
-            "review_contents",
-            [content_id],
-            _job_id=f"review-content:{content_id}",
-            _queue_name=AI_QUEUE_NAME,
-        )
-        if job is not None and first_job_id is None:
-            first_job_id = getattr(job, "job_id", None)
-    return first_job_id
 
 
 class BaseQueue:
@@ -165,84 +126,62 @@ class LocalQueue(BaseQueue):
         task.add_done_callback(self._tasks.discard)
         return f"local:{target_id}:{time.time():.0f}"
 
-    async def enqueue_notification(self, delivery_id: int) -> str | None:
+    def _spawn_session_task(self, job_label: str, runner) -> str:
         from app.db import SessionLocal
+
+        async def run() -> None:
+            async with SessionLocal() as session:
+                await runner(session)
+
+        task = asyncio.create_task(run())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return f"local:{job_label}:{time.time():.0f}"
+
+    async def enqueue_notification(self, delivery_id: int) -> str | None:
         from app.services.notifications import process_delivery
 
-        async def run() -> None:
-            async with SessionLocal() as session:
-                await process_delivery(session, delivery_id)
-
-        task = asyncio.create_task(run())
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-        return f"local:notification:{delivery_id}:{time.time():.0f}"
+        return self._spawn_session_task(
+            f"notification:{delivery_id}",
+            lambda session: process_delivery(session, delivery_id),
+        )
 
     async def enqueue_morning(self) -> str | None:
-        from app.db import SessionLocal
         from app.services.notifications import run_scheduled_morning
 
-        async def run() -> None:
-            async with SessionLocal() as session:
-                await run_scheduled_morning(session)
-
-        task = asyncio.create_task(run())
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-        return f"local:morning:{time.time():.0f}"
+        return self._spawn_session_task("morning", run_scheduled_morning)
 
     async def enqueue_reports(self) -> str | None:
-        from app.db import SessionLocal
         from app.services.periodic_reports import run_scheduled_reports
 
-        async def run() -> None:
-            async with SessionLocal() as session:
-                await run_scheduled_reports(session)
-
-        task = asyncio.create_task(run())
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-        return f"local:reports:{time.time():.0f}"
+        return self._spawn_session_task("reports", run_scheduled_reports)
 
     async def enqueue_review(self, content_ids: list[int]) -> str | None:
-        from app.db import SessionLocal
         from app.services.curation import review_contents
 
-        async def run() -> None:
-            async with SessionLocal() as session:
-                await review_contents(session, content_ids)
-
-        task = asyncio.create_task(run())
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-        return f"local:review:{content_ids[0] if content_ids else 0}:{time.time():.0f}"
+        head = content_ids[0] if content_ids else 0
+        return self._spawn_session_task(
+            f"review:{head}",
+            lambda session: review_contents(session, content_ids),
+        )
 
     async def enqueue_admin_email(self, delivery_ids: list[int]) -> str | None:
-        from app.db import SessionLocal
         from app.services.notifications import send_admin_email
 
-        async def run() -> None:
-            async with SessionLocal() as session:
-                for delivery_id in delivery_ids:
-                    await send_admin_email(session, delivery_id)
+        async def _send_all(session) -> None:
+            for delivery_id in delivery_ids:
+                await send_admin_email(session, delivery_id)
 
-        task = asyncio.create_task(run())
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-        return f"local:admin-email:{delivery_ids[0] if delivery_ids else 0}:{time.time():.0f}"
+        head = delivery_ids[0] if delivery_ids else 0
+        return self._spawn_session_task(f"admin-email:{head}", _send_all)
 
     async def enqueue_custom_sweep(self) -> str | None:
-        from app.db import SessionLocal
         from app.services.custom_feeds import sweep_custom_feeds
 
-        async def run() -> None:
-            async with SessionLocal() as session:
-                await sweep_custom_feeds(session, self._redis)
-
-        task = asyncio.create_task(run())
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-        return f"local:custom-sweep:{time.time():.0f}"
+        return self._spawn_session_task(
+            "custom-sweep",
+            lambda session: sweep_custom_feeds(session, self._redis),
+        )
 
     async def _run(self, run_collection, target_id: int) -> None:
         try:

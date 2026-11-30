@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from urllib.parse import urlsplit
 
@@ -60,3 +61,8 @@ def git_item_id(repo: str, kind: str, ident: str) -> str:
         return base
     digest = hashlib.sha256(base.encode("utf-8")).hexdigest()[:48]
     return f"{kind}:{digest}"[:64]
+
+
+def json_fingerprint(value: object) -> str:
+    """对任意可序列化对象生成确定性 SHA-256 JSON 指纹。"""
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()

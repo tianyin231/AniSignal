@@ -27,10 +27,18 @@ from readability import Document as ReadabilityDocument
 import trafilatura
 from trafilatura.settings import use_config as use_trafilatura_config
 
-MAX_SELECTOR_LEN = 200
-MAX_LINK_PATTERN_LEN = 200
-MAX_IGNORE_PATTERNS = 10
-MAX_IGNORE_PATTERN_LEN = 120
+from app.schemas.validators import (  # noqa: F401 - 保持外部历史导入兼容
+    MAX_IGNORE_PATTERN_LEN,
+    MAX_IGNORE_PATTERNS,
+    MAX_LINK_PATTERN_LEN,
+    MAX_SELECTOR_LEN,
+    WebParseError,
+    _is_xpath,
+    normalize_web_config,
+    validate_pattern,
+    validate_selector,
+)
+
 MAX_TEXT_CHARS = 50_000
 MAX_MEDIA_ITEMS = 12
 
@@ -73,10 +81,6 @@ _TRAF_CONFIG.set("DEFAULT", "MIN_EXTRACTED_SIZE", "20")
 _TRAF_CONFIG.set("DEFAULT", "MIN_OUTPUT_SIZE", "20")
 
 
-class WebParseError(ValueError):
-    """网页解析或选择器配置错误（可安全展示给管理员/用户）。"""
-
-
 @dataclass(frozen=True)
 class DetectedFeed:
     url: str
@@ -105,93 +109,6 @@ class DiscoveredLink:
     published_at: datetime | None = None
     excerpt: str = ""
     cover: str | None = None
-
-
-def _is_xpath(expr: str) -> tuple[bool, str]:
-    raw = expr.strip()
-    if raw.lower().startswith("xpath:"):
-        return True, raw[6:].strip()
-    if raw.startswith(("/", "(/", "./", "../")):
-        return True, raw
-    return False, raw
-
-
-def validate_selector(expr: str, *, label: str = "选择器") -> str:
-    """校验 CSS 或 XPath 选择器语法，入库前拦截非法表达式。"""
-    cleaned = expr.strip()
-    if not cleaned:
-        return ""
-    if len(cleaned) > MAX_SELECTOR_LEN:
-        raise WebParseError(f"{label}长度不能超过 {MAX_SELECTOR_LEN} 字符")
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
-        raise WebParseError(f"{label}不能包含控制字符")
-    probe = Selector(text="<html><body><div></div></body></html>")
-    is_xp, body = _is_xpath(cleaned)
-    if not body:
-        raise WebParseError(f"{label}不能为空")
-    try:
-        if is_xp:
-            probe.xpath(body)
-        else:
-            probe.css(body)
-    except Exception as exc:  # noqa: BLE001 - cssselect / lxml 会抛出不同语法异常
-        raise WebParseError(f"{label}语法无效：{exc}") from None
-    return cleaned
-
-
-def validate_pattern(expr: str, *, label: str = "匹配规则", max_len: int = MAX_LINK_PATTERN_LEN) -> str:
-    cleaned = expr.strip()
-    if not cleaned:
-        return ""
-    if len(cleaned) > max_len:
-        raise WebParseError(f"{label}长度不能超过 {max_len} 字符")
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned):
-        raise WebParseError(f"{label}不能包含控制字符")
-    if cleaned.lower().startswith("regex:"):
-        pattern = cleaned[6:].strip()
-        if not pattern:
-            raise WebParseError(f"{label}正则表达式不能为空")
-        try:
-            re.compile(pattern)
-        except re.error as exc:
-            raise WebParseError(f"{label}正则表达式无效：{exc}") from None
-    return cleaned
-
-
-def normalize_web_config(raw: dict | None) -> dict:
-    """规整并校验网页监控解析配置（供 Admin 目标与用户定制监控共用）。"""
-    if not raw:
-        return {}
-    if not isinstance(raw, dict):
-        raise WebParseError("网页解析配置格式无效")
-    allowed = {"selector", "exclude_selector", "link_pattern", "ignore_patterns", "fetch_body"}
-    unknown = set(raw) - allowed
-    if unknown:
-        raise WebParseError(f"不支持的网页配置项：{', '.join(sorted(unknown))}")
-
-    out: dict = {}
-    if raw.get("selector"):
-        out["selector"] = validate_selector(str(raw["selector"]), label="内容选择器")
-    if raw.get("exclude_selector"):
-        out["exclude_selector"] = validate_selector(str(raw["exclude_selector"]), label="排除选择器")
-    if raw.get("link_pattern"):
-        out["link_pattern"] = validate_pattern(str(raw["link_pattern"]), label="链接匹配规则")
-    if raw.get("ignore_patterns") is not None:
-        raw_ignores = raw["ignore_patterns"]
-        if isinstance(raw_ignores, str):
-            raw_ignores = [line.strip() for line in raw_ignores.splitlines() if line.strip()]
-        if not isinstance(raw_ignores, list) or len(raw_ignores) > MAX_IGNORE_PATTERNS:
-            raise WebParseError(f"忽略规则最多 {MAX_IGNORE_PATTERNS} 条")
-        cleaned_ignores: list[str] = []
-        for item in raw_ignores:
-            val = validate_pattern(str(item), label="忽略行规则", max_len=MAX_IGNORE_PATTERN_LEN)
-            if val and val not in cleaned_ignores:
-                cleaned_ignores.append(val)
-        if cleaned_ignores:
-            out["ignore_patterns"] = cleaned_ignores
-    if "fetch_body" in raw and raw["fetch_body"] is not None:
-        out["fetch_body"] = bool(raw["fetch_body"])
-    return out
 
 
 def decode_html(body: bytes, content_type: str = "") -> str:

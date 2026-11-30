@@ -6,8 +6,7 @@ from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.clock import utcnow
-from app.communities import DEFAULT_COMMUNITY
-from app.models.base import Base
+from app.models.base import Base, DEFAULT_COMMUNITY
 
 
 class ProductCandidate(Base):

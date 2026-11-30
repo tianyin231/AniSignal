@@ -6,8 +6,7 @@ from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.clock import utcnow
-from app.models.base import Base
-from app.communities import DEFAULT_COMMUNITY
+from app.models.base import Base, DEFAULT_COMMUNITY
 
 # 履约阶梯固定标签（设计文档 §9.2）；索引即阶段号
 FULFILLMENT_STAGES = [

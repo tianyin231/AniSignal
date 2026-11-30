@@ -6,7 +6,6 @@ from datetime import datetime, timedelta
 
 import httpx
 from sqlalchemy import func, or_, select, update
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import utcnow
@@ -21,6 +20,7 @@ from app.services.settings import get_setting, set_setting
 from app.services.views import product_to_out
 from app.services.bot_calendar import calendar_brief, upcoming_entries, refresh_calendar, scheduled_at, normalized_title
 from app.services.bot_policy import delivery_congested, reserve_delivery
+from app.services.bot_push import create_delivery, matches_target_scope
 from app.services.bot_channels import subscribed_communities
 from app.services import bot_channels, bot_custom
 from app.services.bot_preferences import resolve_target
@@ -118,23 +118,6 @@ def classify_item(item: dict) -> str:
     return "normal"
 
 
-def matches_target_scope(target: BotTarget, item: dict) -> bool:
-    if not matches_keywords(target.config, item):
-        return False
-    if item.get("custom_feed"):
-        return bot_custom.matches_scope(target, item)
-    if not subscribed_communities(target):
-        return False
-    if target.config.get("channels"):
-        sources = item.get("sources") or [item]
-        selected = set(target.config["channels"])
-        return all(selected.intersection(bot_channels.item_channels(source)) for source in sources)
-    community = item.get("community")
-    if not community:
-        return not target.config.get("communities") and target.config.get("community", "all") == "all"
-    return community in subscribed_communities(target)
-
-
 async def load_target_candidates(session, target, keywords, start_at, end_at, *, collected_after=None,
                                  communities: set[str] | None = None, search: list[str] | None = None):
     selected = subscribed_communities(target)
@@ -176,265 +159,393 @@ def _count_label(count: int) -> str:
     return "200 条以上" if count >= 200 else f"{count} 条"
 
 
+async def _query_trending(
+    session: AsyncSession, target: BotTarget, *, scope: str, community: str, now: datetime
+) -> tuple[list[str], list[dict], dict | None, str]:
+    from app.services.curation import select_trending
+
+    items = await select_trending(
+        session, 5, community=community, hours=24,
+        item_filter=lambda item: matches_target_scope(target, item),
+    )
+    lines = [
+        f"{scope} · 热度飙升（24 小时播放增量）",
+        (now + timedelta(hours=8)).strftime("更新于 %Y/%m/%d %H:%M（北京时间）"),
+    ]
+    for i, it in enumerate(items, 1):
+        label = COMMUNITY_LABELS.get(it.get("community"), "")
+        views = int((it.get("metrics") or {}).get("view") or 0)
+        lines.extend([
+            f"\n{i}. [{label}] {it['title']}",
+            f"24 小时播放 +{it['delta_view']:,} · 当前 {views:,}",
+        ])
+        if it.get("url"):
+            lines.append(it["url"])
+    if not items:
+        lines.append("窗口内还没有明显的热度变化。")
+    return lines, items, None, GROUNDING
+
+
+async def _query_calendar(
+    session: AsyncSession, target: BotTarget, *, scope: str, selected: list[str], community: str, now: datetime
+) -> tuple[list[str], list[dict], dict | None, str]:
+    from app.services.calendar import calendar_entries
+
+    config = target.config
+    entries = await calendar_entries(
+        session, community, now=now,
+        extra_conditions=(bot_channels.channel_condition(config["channels"]),) if config.get("channels") else (),
+    )
+    allowed_kinds = config.get("calendar_kinds", ["activity", "pool", "maintenance", "deadline"])
+    entries = [
+        entry for entry in entries
+        if entry["community"] in selected and matches_keywords(config, entry) and entry["kind"] in allowed_kinds
+    ]
+    entries.sort(key=lambda e: e["end_at"] or e["start_at"])
+    lines = [f"{scope} · 活动日历", _fmt_bj(now, "更新于 %Y/%m/%d %H:%M（北京时间）")]
+    count = 0
+    for entry in entries:
+        start, end = entry["start_at"], entry["end_at"]
+        fmt = "%m/%d" if entry["all_day"] else "%m/%d %H:%M"
+        if start > now:
+            when = f"{_fmt_bj(start, fmt)} {'截止' if entry['kind'] == 'deadline' else '开始'}"
+        elif end and end > now:
+            when = f"进行中 · {_fmt_bj(end, fmt)} 结束"
+        else:
+            continue
+        lines.append(f"\n{entry['title']}\n{when}")
+        if entry["url"]:
+            lines.append(entry["url"])
+        count += 1
+        if count >= 8:
+            break
+    if not count:
+        lines.append("暂无可展示的日程。")
+    return lines, [], None, GROUNDING
+
+
+def _format_redeem_code_line(code: RedeemCode) -> str:
+    tags: list[str] = []
+    if code.server == "cn":
+        tags.append("国服")
+    elif code.server == "global":
+        tags.append("国际服")
+    if code.source_kind == "community":
+        tags.append(f"{code.source_count}位博主确认" if (code.source_count or 1) >= 2 else "社区整理")
+    tag_str = f" [{'·'.join(tags)}]" if tags else ""
+    reward_str = f" · {code.reward}" if code.reward else ""
+    expiry = (
+        f"（{'预计 ' if code.expiry_estimated else ''}{_fmt_bj(code.expires_at)} 前）"
+        if code.expires_at
+        else ""
+    )
+    return f"\n{code.code}{tag_str}{reward_str}{expiry}"
+
+
+async def _query_codes(
+    session: AsyncSession, target: BotTarget, *, scope: str, selected: list[str], now: datetime
+) -> tuple[list[str], list[dict], dict | None, str]:
+    from app.services.redeem_codes import active_redeem_code_conditions
+
+    config = target.config
+    conditions = [*active_redeem_code_conditions(now), RedeemCode.community.in_(selected)]
+    if config.get("channels"):
+        conditions.append(bot_channels.channel_condition(config["channels"]))
+    latest_ver = (
+        select(func.max(ContentVersion.id))
+        .where(ContentVersion.raw_content_id == RawContent.id)
+        .correlate(RawContent)
+        .scalar_subquery()
+    )
+    rows = await session.stream(
+        select(RedeemCode, RawContent.url, ContentVersion.title, ContentVersion.text)
+        .join(RawContent, RawContent.id == RedeemCode.raw_content_id)
+        .outerjoin(ContentVersion, (ContentVersion.raw_content_id == RawContent.id) & (ContentVersion.id == latest_ver))
+        .outerjoin(Source, Source.id == RawContent.source_id)
+        .where(*conditions)
+        .order_by(
+            (RedeemCode.source_kind == "official").desc(),
+            RedeemCode.source_count.desc(),
+            RedeemCode.created_at.desc(),
+            RedeemCode.id.desc(),
+        )
+        .execution_options(yield_per=100)
+    )
+    lines = [f"{scope} · 可用兑换码", (now + timedelta(hours=8)).strftime("更新于 %Y/%m/%d %H:%M（北京时间）")]
+    found = 0
+    try:
+        async for code, url, title, text in rows:
+            if not matches_keywords(config, {"title": title, "text": text}):
+                continue
+            lines.append(_format_redeem_code_line(code))
+            if url:
+                lines.append(url)
+            found += 1
+            if found == 8:
+                break
+    finally:
+        await rows.close()
+    if not found:
+        lines.append("当前没有可用的兑换码。")
+    return lines, [], None, GROUNDING
+
+
+async def _query_products(
+    session: AsyncSession, target: BotTarget, *, scope: str, selected: list[str], query: str
+) -> tuple[list[str], list[dict], dict | None, str]:
+    config = target.config
+    stmt = select(Product).order_by(Product.id).where(Product.community.in_(selected))
+    if config.get("channels"):
+        stmt = stmt.where(
+            Product.community.in_([key.split(":", 1)[0] for key in config["channels"] if key.endswith(":product")])
+        )
+    products = list(await session.scalars(stmt))
+    terms = search_terms(query) if query else []
+    products = [
+        p for p in products
+        if matches_terms({"title": p.name, "text": " ".join(p.watch_terms or []), "community": p.community}, terms)
+        and matches_keywords(config, {"title": p.name})
+    ]
+    items = [(await product_to_out(session, p)).model_dump(mode="json") for p in products[:5]]
+    lines = [f"{scope} · 商品进展"]
+    for p in items:
+        lines.extend([p["name"], f"官方：{p['official_status']}", f"用户到货：{p['consumer_status']}"])
+        if p.get("latest_candidate"):
+            lines.append(f"待核验：{p['latest_candidate']['summary']}")
+        for evidence in p.get("evidences", [])[:2]:
+            if evidence.get("url"):
+                lines.append(evidence["url"])
+    if not items:
+        lines.append("没有找到匹配的商品档案，请使用商品名称或更短的关键词。")
+    return lines, items, None, GROUNDING
+
+
+async def _query_revisions(
+    session: AsyncSession, target: BotTarget, *, scope: str, selected: list[str], query: str, now: datetime
+) -> tuple[list[str], list[dict], dict | None, str]:
+    from app.services.revision_notifications import bot_revision_brief, load_official_revision_events
+
+    config = target.config
+    terms = search_terms(query) if query else []
+    text_terms, named = split_communities(terms)
+    days = SEARCH_DAYS if text_terms else 14
+    query_communities = [key for key in selected if key in named] if named else selected
+    events, _ = await load_official_revision_events(
+        session,
+        since_parsed_at=now - timedelta(days=days),
+        communities=query_communities,
+        exclude_keywords=config.get("exclude_keywords", []),
+        limit=120,
+    )
+    matched = []
+    for item in events:
+        brief_item = bot_revision_brief([item])["items"][0]
+        if not matches_target_scope(target, brief_item):
+            continue
+        if text_terms and not matches_terms({
+            "title": item["title"],
+            "text": " ".join([item.get("text") or "", " ".join(item.get("change_lines") or [])]),
+            "community": item["community"],
+        }, text_terms):
+            continue
+        matched.append(item)
+        if len(matched) >= 5:
+            break
+    lines = [f"{scope} · 官方公告修订（抓暗改）", _fmt_bj(now, "更新于 %Y/%m/%d %H:%M（北京时间）")]
+    for idx, it in enumerate(matched, 1):
+        parsed_bj = _fmt_bj(it["parsed_at"], "%m/%d %H:%M")
+        lines.extend([
+            f"\n{idx}. [{it['community_label']}] {it['title']}",
+            f"v{it['from_version']}→v{it['to_version']} · {it['change_label']} · 修订于 {parsed_bj}",
+        ])
+        for snippet in (it.get("change_lines") or [])[:2]:
+            lines.append(snippet)
+        lines.append(it["detail_url"])
+    if matched:
+        return lines, matched, bot_revision_brief(matched), GROUNDING
+    if query:
+        lines.append(f"近 {days} 天订阅范围内没有找到与「{query}」相关的官方公告修订。")
+        return lines, matched, None, SEARCH_MISS
+    lines.append("近 14 天订阅范围内暂未检测到实质性的官方公告修订。")
+    return lines, matched, None, GROUNDING
+
+
+async def _load_digest_supplements(
+    session: AsyncSession,
+    target: BotTarget,
+    candidates: list[dict],
+    *,
+    selected: list[str],
+    keywords: list[str],
+    load_keywords: list[str] | None,
+    narrowing: dict,
+    now: datetime,
+) -> list[dict]:
+    # 晚采到的官方资料最多补一条，发布时间仍取原文，不回灌即时推送。
+    supplements = await load_target_candidates(
+        session, target, load_keywords, now - timedelta(days=7),
+        now - timedelta(hours=24), collected_after=now - timedelta(hours=24), **narrowing,
+    )
+    filtered = [c for c in candidates if is_recent_item(c, now)]
+    filtered.extend(
+        {**c, "is_supplement": True} for c in supplements
+        if c.get("published_at") and c["collected_at"] < now and c["identity"] == "official"
+    )
+    if any(COMMUNITIES[key].domain == "news" for key in selected):
+        from app.services.news_publication import edition_bot_items
+
+        edition = await edition_bot_items(session, now=now, keywords=keywords)
+        if edition is not None:
+            filtered = [c for c in filtered if not c.get("news")] + edition
+    return filtered
+
+
+def _format_digest_lines(items: list[dict], *, scope: str, tool: str, collected_after) -> list[str]:
+    lines = [f"{scope} · {'重要动态' if collected_after else TOOLS[tool]}"]
+    for i, item in enumerate(items[:5], 1):
+        label = COMMUNITY_LABELS.get(item.get("community"), "")
+        lines.extend([f"\n{i}. [{label}] {item['title']}", (item.get("summary") or item["text"])[:240]])
+        when = publication_label(item)
+        lines.append(f"来源：{item.get('source') or item['platform']}" + (f" · {when}" if when else ""))
+        if item.get("url"):
+            lines.append(item["url"])
+    if len(items) > 5:
+        lines.append(f"\n本次共 {len(items)} 条，以上为前 5 条精选。")
+    if not items:
+        lines.append("当前范围内没有匹配的新资讯。")
+    return lines
+
+
+async def _build_empty_search_miss(
+    session: AsyncSession,
+    target: BotTarget,
+    *,
+    tool: str,
+    query: str,
+    days: int,
+    selected: list[str],
+    text_terms: list[str],
+    named: set[str],
+    now: datetime,
+) -> tuple[list[str], str]:
+    # 不能沿用推送的「暂时没有新消息」：模型会当成没有这件事，转而拿群聊内容硬答。
+    span = "近 24 小时" if tool == "digest" else f"近 {days} 天"
+    where = " / ".join(COMMUNITY_LABELS[key] for key in selected if key in named) if named else "订阅范围内"
+    if len(text_terms) > 1:
+        # 不替模型猜哪个词不重要：报告每个词各自的命中数，由模型决定换哪个词重查。
+        counts = await _term_counts(session, target, text_terms, named, now - timedelta(days=days), now)
+        lines = [
+            f"{span}{where}的资讯里没有同时包含" + "".join(f"「{t}」" for t in text_terms) + "的内容。",
+            "各词单独命中：" + "，".join(f"「{t}」{_count_label(n)}" for t, n in counts.items()) + "。",
+        ]
+        return lines, SEARCH_MISS + "可以只用命中的词重新查询，再判断结果是否真是对方问的那件事。"
+    return [f"{span}{where}的资讯里没有找到与「{query}」相关的内容。"], SEARCH_MISS
+
+
+async def _query_digest_or_news(
+    session: AsyncSession,
+    target: BotTarget,
+    *,
+    tool: str,
+    scope: str,
+    selected: list[str],
+    keywords: list[str],
+    query: str,
+    now: datetime,
+    collected_after,
+    shared_copy: bool,
+) -> tuple[list[str], list[dict], dict | None, str]:
+    config = target.config
+    terms = search_terms(query) if query else []
+    text_terms, named = split_communities(terms)
+    # 带正文关键词的检索按词在库里筛选，可以放宽到 30 天；不带时仍是最近资讯。
+    days = 1 if tool == "digest" else (SEARCH_DAYS if text_terms else 7)
+    load_keywords = text_terms or keywords or None
+    narrowing = {"communities": named, "search": text_terms}
+    candidates = await load_target_candidates(
+        session, target, load_keywords, now - timedelta(days=days), now,
+        collected_after=collected_after, **narrowing,
+    )
+    if tool == "digest" and not collected_after:
+        candidates = await _load_digest_supplements(
+            session, target, candidates,
+            selected=selected, keywords=keywords, load_keywords=load_keywords, narrowing=narrowing, now=now,
+        )
+    if terms:
+        candidates = [c for c in candidates if matches_terms(c, terms)]
+    candidates = [c for c in candidates if matches_target_scope(target, c)]
+    if not text_terms:
+        # 检索词命中正文同样算数；只有按订阅关键词取数时才要求标题命中。
+        candidates = [c for c in candidates if c["strength"] == "strong"]
+
+    regular = [
+        item for item in candidates
+        if not item.get("news") and not item.get("fulfillment_revision") and not item.get("custom_feed")
+    ]
+    items = await group_candidates(session, regular, use_event_summary=not bool(config.get("channels")))
+    items += [item for item in candidates if item.get("news") or item.get("fulfillment_revision") or item.get("custom_feed")]
+    items = await _collapse_releases(session, items)
+
+    if collected_after:
+        community_channels = {key for key in config.get("channels", []) if ":community:" in key}
+        items = [
+            i for i in items
+            if is_recent_item(i, now) and (
+                i.get("news") or i.get("custom_feed") or i["identity"] == "official" or i["importance"]
+                or community_channels.intersection(bot_channels.item_channels(i))
+            )
+        ]
+        return _format_digest_lines(items, scope=scope, tool=tool, collected_after=collected_after), items, None, GROUNDING
+
+    if tool == "digest":
+        known = await known_notification_keys(session, target.id, now)
+        supplements = [await identify_item(session, i) for i in items if i.get("is_supplement")]
+        items = [i for i in items if not i.get("is_supplement")]
+        items += [i for i in supplements if not item_was_notified(i, known)][:1]
+
+    mode = "daily" if tool == "digest" else "updates"
+    # 手动查询交给用户的 AstrBot 模型呈现，站点不为每次查询重复调用 AI。
+    brief = (
+        await build_shared_brief(session, items, now, mode=mode)
+        if shared_copy
+        else await build_brief(session, items, now, mode=mode, use_ai=False)
+    )
+    items = brief["items"]
+    if query and not items:
+        lines, grounding = await _build_empty_search_miss(
+            session, target, tool=tool, query=query, days=days,
+            selected=selected, text_terms=text_terms, named=named, now=now,
+        )
+        return lines, items, None, grounding
+    return [format_brief(brief)], items, brief, GROUNDING
+
+
 async def query_target(session: AsyncSession, target: BotTarget, tool: str = "digest", query: str = "", now=None, collected_after=None,
                        *, shared_copy=False, notification=None) -> dict:
     await ensure_communities_synced(session)
     now = now or utcnow()
     target = await resolve_target(session, target, notification)
-    config = target.config
     selected = subscribed_communities(target)
     community = selected[0] if len(selected) == 1 else "all"
-    keywords = config.get("keywords", [])
+    keywords = target.config.get("keywords", [])
     scope = ("全站" if len(selected) == len(COMMUNITIES) else " / ".join(COMMUNITY_LABELS[key] for key in selected)) or "定制订阅"
-    brief = None
-    grounding = GROUNDING
+
     if tool == "trending":
-        from app.services.curation import select_trending
-
-        items = await select_trending(session, 5, community=community, hours=24,
-                                      item_filter=lambda item: matches_target_scope(target, item))
-        lines = [
-            f"{scope} · 热度飙升（24 小时播放增量）",
-            (now + timedelta(hours=8)).strftime("更新于 %Y/%m/%d %H:%M（北京时间）"),
-        ]
-        for i, it in enumerate(items, 1):
-            label = COMMUNITY_LABELS.get(it.get("community"), "")
-            views = int((it.get("metrics") or {}).get("view") or 0)
-            lines.extend(
-                [
-                    f"\n{i}. [{label}] {it['title']}",
-                    f"24 小时播放 +{it['delta_view']:,} · 当前 {views:,}",
-                ]
-            )
-            if it.get("url"):
-                lines.append(it["url"])
-        if not items:
-            lines.append("窗口内还没有明显的热度变化。")
+        lines, items, brief, grounding = await _query_trending(session, target, scope=scope, community=community, now=now)
     elif tool == "calendar":
-        from app.services.calendar import calendar_entries
-
-        items = []
-        entries = await calendar_entries(session, community, now=now,
-            extra_conditions=(bot_channels.channel_condition(config["channels"]),) if config.get("channels") else ())
-        entries = [entry for entry in entries if entry["community"] in selected and matches_keywords(config, entry)
-                   and entry["kind"] in config.get("calendar_kinds", ["activity", "pool", "maintenance", "deadline"])]
-        entries.sort(key=lambda e: e["end_at"] or e["start_at"])
-        lines = [f"{scope} · 活动日历", _fmt_bj(now, "更新于 %Y/%m/%d %H:%M（北京时间）")]
-        count = 0
-        for entry in entries:
-            start, end = entry["start_at"], entry["end_at"]
-            fmt = "%m/%d" if entry["all_day"] else "%m/%d %H:%M"
-            if start > now:
-                when = f"{_fmt_bj(start, fmt)} {'截止' if entry['kind'] == 'deadline' else '开始'}"
-            elif end and end > now:
-                when = f"进行中 · {_fmt_bj(end, fmt)} 结束"
-            else:
-                continue
-            lines.append(f"\n{entry['title']}\n{when}")
-            if entry["url"]:
-                lines.append(entry["url"])
-            count += 1
-            if count >= 8:
-                break
-        if not count:
-            lines.append("暂无可展示的日程。")
+        lines, items, brief, grounding = await _query_calendar(session, target, scope=scope, selected=selected, community=community, now=now)
     elif tool == "codes":
-        from app.services.redeem_codes import active_redeem_code_conditions
-
-        items = []
-        conditions = [*active_redeem_code_conditions(now), RedeemCode.community.in_(selected)]
-        if config.get("channels"):
-            conditions.append(bot_channels.channel_condition(config["channels"]))
-        rows = await session.stream(
-            select(RedeemCode, RawContent.url, ContentVersion.title, ContentVersion.text)
-            .join(RawContent, RawContent.id == RedeemCode.raw_content_id)
-            .outerjoin(ContentVersion, (ContentVersion.raw_content_id == RawContent.id) & (ContentVersion.id ==
-                select(func.max(ContentVersion.id)).where(ContentVersion.raw_content_id == RawContent.id).correlate(RawContent).scalar_subquery()))
-            .outerjoin(Source, Source.id == RawContent.source_id)
-            .where(*conditions)
-            .order_by((RedeemCode.source_kind == "official").desc(), RedeemCode.source_count.desc(), RedeemCode.created_at.desc(), RedeemCode.id.desc())
-            .execution_options(yield_per=100)
-        )
-        lines = [f"{scope} · 可用兑换码", (now + timedelta(hours=8)).strftime("更新于 %Y/%m/%d %H:%M（北京时间）")]
-        found = 0
-        try:
-            async for code, url, title, text in rows:
-                if not matches_keywords(config, {"title": title, "text": text}):
-                    continue
-                tags: list[str] = []
-                if code.server == "cn":
-                    tags.append("国服")
-                elif code.server == "global":
-                    tags.append("国际服")
-                if code.source_kind == "community":
-                    tags.append(f"{code.source_count}位博主确认" if (code.source_count or 1) >= 2 else "社区整理")
-                tag_str = f" [{'·'.join(tags)}]" if tags else ""
-                reward_str = f" · {code.reward}" if code.reward else ""
-                expiry = (
-                    f"（{'预计 ' if code.expiry_estimated else ''}{_fmt_bj(code.expires_at)} 前）"
-                    if code.expires_at
-                    else ""
-                )
-                lines.append(f"\n{code.code}{tag_str}{reward_str}{expiry}")
-                if url:
-                    lines.append(url)
-                found += 1
-                if found == 8:
-                    break
-        finally:
-            await rows.close()
-        if not found:
-            lines.append("当前没有可用的兑换码。")
+        lines, items, brief, grounding = await _query_codes(session, target, scope=scope, selected=selected, now=now)
     elif tool == "products":
-        stmt = select(Product).order_by(Product.id)
-        stmt = stmt.where(Product.community.in_(selected))
-        if config.get("channels"):
-            stmt = stmt.where(Product.community.in_([key.split(":", 1)[0] for key in config["channels"] if key.endswith(":product")]))
-        products = list(await session.scalars(stmt))
-        terms = search_terms(query) if query else []
-        products = [p for p in products
-                    if matches_terms({"title": p.name, "text": " ".join(p.watch_terms or []), "community": p.community}, terms)
-                    and matches_keywords(config, {"title": p.name})]
-        items = [(await product_to_out(session, p)).model_dump(mode="json") for p in products[:5]]
-        lines = [f"{scope} · 商品进展"]
-        for p in items:
-            lines.extend([p["name"], f"官方：{p['official_status']}", f"用户到货：{p['consumer_status']}"])
-            if p.get("latest_candidate"):
-                lines.append(f"待核验：{p['latest_candidate']['summary']}")
-            for evidence in p.get("evidences", [])[:2]:
-                if evidence.get("url"):
-                    lines.append(evidence["url"])
-        if not items:
-            lines.append("没有找到匹配的商品档案，请使用商品名称或更短的关键词。")
+        lines, items, brief, grounding = await _query_products(session, target, scope=scope, selected=selected, query=query)
     elif tool == "revisions":
-        from app.services.revision_notifications import bot_revision_brief, load_official_revision_events
-
-        terms = search_terms(query) if query else []
-        text_terms, named = split_communities(terms)
-        days = SEARCH_DAYS if text_terms else 14
-        query_communities = [key for key in selected if key in named] if named else selected
-        events, _ = await load_official_revision_events(
-            session,
-            since_parsed_at=now - timedelta(days=days),
-            communities=query_communities,
-            exclude_keywords=config.get("exclude_keywords", []),
-            limit=120,
-        )
-        matched = []
-        for item in events:
-            brief_item = bot_revision_brief([item])["items"][0]
-            if not matches_target_scope(target, brief_item):
-                continue
-            if text_terms and not matches_terms({
-                "title": item["title"],
-                "text": " ".join([item.get("text") or "", " ".join(item.get("change_lines") or [])]),
-                "community": item["community"],
-            }, text_terms):
-                continue
-            matched.append(item)
-            if len(matched) >= 5:
-                break
-        items = matched
-        lines = [
-            f"{scope} · 官方公告修订（抓暗改）",
-            _fmt_bj(now, "更新于 %Y/%m/%d %H:%M（北京时间）"),
-        ]
-        for idx, it in enumerate(matched, 1):
-            parsed_bj = _fmt_bj(it["parsed_at"], "%m/%d %H:%M")
-            lines.extend([
-                f"\n{idx}. [{it['community_label']}] {it['title']}",
-                f"v{it['from_version']}→v{it['to_version']} · {it['change_label']} · 修订于 {parsed_bj}",
-            ])
-            for snippet in (it.get("change_lines") or [])[:2]:
-                lines.append(snippet)
-            lines.append(it["detail_url"])
-        if matched:
-            brief = bot_revision_brief(matched)
-        elif query:
-            lines.append(f"近 {days} 天订阅范围内没有找到与「{query}」相关的官方公告修订。")
-            grounding = SEARCH_MISS
-        else:
-            lines.append("近 14 天订阅范围内暂未检测到实质性的官方公告修订。")
+        lines, items, brief, grounding = await _query_revisions(session, target, scope=scope, selected=selected, query=query, now=now)
     else:
-        terms = search_terms(query) if query else []
-        text_terms, named = split_communities(terms)
-        # 带正文关键词的检索按词在库里筛选，可以放宽到 30 天；不带时仍是最近资讯。
-        days = 1 if tool == "digest" else (SEARCH_DAYS if text_terms else 7)
-        load_keywords = text_terms or keywords or None
-        narrowing = {"communities": named, "search": text_terms}
-        candidates = await load_target_candidates(
-            session, target, load_keywords, now - timedelta(days=days), now,
-            collected_after=collected_after, **narrowing,
+        lines, items, brief, grounding = await _query_digest_or_news(
+            session, target, tool=tool, scope=scope, selected=selected, keywords=keywords,
+            query=query, now=now, collected_after=collected_after, shared_copy=shared_copy,
         )
-        if tool == "digest" and not collected_after:
-            # 晚采到的官方资料最多补一条，发布时间仍取原文，不回灌即时推送。
-            supplements = await load_target_candidates(session, target, load_keywords, now - timedelta(days=7),
-                                                      now - timedelta(hours=24), collected_after=now - timedelta(hours=24),
-                                                      **narrowing)
-            candidates = [c for c in candidates if is_recent_item(c, now)]
-            candidates.extend({**c, "is_supplement": True} for c in supplements
-                              if c.get("published_at") and c["collected_at"] < now and c["identity"] == "official")
-            if any(COMMUNITIES[key].domain == "news" for key in selected):
-                from app.services.news_publication import edition_bot_items
-                edition = await edition_bot_items(session, now=now, keywords=keywords)
-                if edition is not None:
-                    candidates = [c for c in candidates if not c.get("news")] + edition
-        if terms:
-            candidates = [c for c in candidates if matches_terms(c, terms)]
-        candidates = [c for c in candidates if matches_target_scope(target, c)]
-        if not text_terms:
-            # 检索词命中正文同样算数；只有按订阅关键词取数时才要求标题命中。
-            candidates = [c for c in candidates if c["strength"] == "strong"]
-        items = await group_candidates(session, [item for item in candidates if not item.get("news") and not item.get("fulfillment_revision") and not item.get("custom_feed")],
-                                       use_event_summary=not bool(config.get("channels")))
-        items += [item for item in candidates if item.get("news") or item.get("fulfillment_revision") or item.get("custom_feed")]
-        items = await _collapse_releases(session, items)
-        if collected_after:
-            community_channels = {key for key in config.get("channels", []) if ":community:" in key}
-            items = [i for i in items if is_recent_item(i, now) and (
-                i.get("news") or i.get("custom_feed") or i["identity"] == "official" or i["importance"]
-                or community_channels.intersection(bot_channels.item_channels(i)))]
-        elif tool == "digest":
-            known = await known_notification_keys(session, target.id, now)
-            supplements = [await identify_item(session, i) for i in items if i.get("is_supplement")]
-            items = [i for i in items if not i.get("is_supplement")]
-            items += [i for i in supplements if not item_was_notified(i, known)][:1]
-        lines = [f"{scope} · {'重要动态' if collected_after else TOOLS[tool]}"]
-        for i, item in enumerate(items[:5], 1):
-            label = COMMUNITY_LABELS.get(item.get("community"), "")
-            lines.extend([f"\n{i}. [{label}] {item['title']}", (item.get("summary") or item["text"])[:240]])
-            when = publication_label(item)
-            lines.append(f"来源：{item.get('source') or item['platform']}" + (f" · {when}" if when else ""))
-            if item.get("url"):
-                lines.append(item["url"])
-        if len(items) > 5:
-            lines.append(f"\n本次共 {len(items)} 条，以上为前 5 条精选。")
-        if not items:
-            lines.append("当前范围内没有匹配的新资讯。")
-        if not collected_after:
-            mode = "daily" if tool == "digest" else "updates"
-            # 手动查询交给用户的 AstrBot 模型呈现，站点不为每次查询重复调用 AI。
-            brief = (await build_shared_brief(session, items, now, mode=mode) if shared_copy else
-                     await build_brief(session, items, now, mode=mode, use_ai=False))
-            items = brief["items"]
-            lines = [format_brief(brief)]
-            if query and not items:
-                # 不能沿用推送的「暂时没有新消息」：模型会当成没有这件事，转而拿群聊内容硬答。
-                span = "近 24 小时" if tool == "digest" else f"近 {days} 天"
-                where = " / ".join(COMMUNITY_LABELS[key] for key in selected if key in named) if named else "订阅范围内"
-                if len(text_terms) > 1:
-                    # 不替模型猜哪个词不重要：报告每个词各自的命中数，由模型决定换哪个词重查。
-                    counts = await _term_counts(session, target, text_terms, named, now - timedelta(days=days), now)
-                    lines = [f"{span}{where}的资讯里没有同时包含" + "".join(f"「{t}」" for t in text_terms) + "的内容。",
-                             "各词单独命中：" + "，".join(f"「{t}」{_count_label(n)}" for t, n in counts.items()) + "。"]
-                    grounding = SEARCH_MISS + "可以只用命中的词重新查询，再判断结果是否真是对方问的那件事。"
-                else:
-                    lines = [f"{span}{where}的资讯里没有找到与「{query}」相关的内容。"]
-                    grounding = SEARCH_MISS
-                brief = None
-    return {"text": "\n".join(lines), "items": items,
-            "brief": brief,
-            "grounding": grounding}
+    return {"text": "\n".join(lines), "items": items, "brief": brief, "grounding": grounding}
 
 
 async def send_message(bridge: dict, umo: str, content: str) -> tuple[str, str | None]:
@@ -457,21 +568,6 @@ async def send_message(bridge: dict, umo: str, content: str) -> tuple[str, str |
         return "unknown", "请求超时，可能已发送；请核对收件端后再重发"
     except (httpx.HTTPError, ValueError):
         return "unknown", "网关连接或响应异常；请核对收件端后再重发"
-
-
-async def create_delivery(session, target, kind, text, key, media=None, brief=None):
-    row = await session.scalar(select(BotDelivery).where(BotDelivery.dedupe_key == key))
-    if row:
-        return row
-    row = BotDelivery(target_id=target.id, kind=kind, body=text, media=list(media) if media else None,
-                      brief=brief, dedupe_key=key)
-    session.add(row)
-    try:
-        await session.commit()
-    except IntegrityError:
-        await session.rollback()
-        row = await session.scalar(select(BotDelivery).where(BotDelivery.dedupe_key == key))
-    return row
 
 
 async def _with_release_keys(session, items: list[dict]) -> list[dict]:
@@ -685,7 +781,7 @@ async def deliver(session, target, row, *, force=False, now=None):
     # 人格播报由 AstrBot 插件领取，使用它实际配置的人格与模型。
     if target.config.get("delivery_mode") == "astrbot":
         return row
-    if not await reserve_delivery(session, target, row, now=now, force=force):
+    if not await reserve_delivery(session, target, row, prepare=prepare_delivery, now=now, force=force):
         return row
     status, error = await send_message(await get_setting(session, "bot_bridge") or {}, target.umo, row.body)
     row.status, row.error, row.updated_at = status, error, now or utcnow()
@@ -693,14 +789,38 @@ async def deliver(session, target, row, *, force=False, now=None):
     return row
 
 
-async def prepare_delivery(session: AsyncSession, row: BotDelivery, *, target=None, now=None, commit=True) -> bool:
-    """发送前重新检查开关、时效和日程，不补发过期快照。"""
-    now = now or utcnow()
-    target = target or await session.get(BotTarget, row.target_id)
-    notification = "daily" if row.kind == "daily" or (row.kind in {"updates", "critical"} and (row.brief or {}).get("scheduled_at")) else "updates"
-    target = await resolve_target(session, target, notification)
+async def _check_calendar_delivery(
+    session: AsyncSession, row: BotDelivery, target: BotTarget, brief: dict, now: datetime
+) -> str | None:
+    if brief.get("mode") == "calendar":
+        due = datetime.fromisoformat(brief["scheduled_at"])
+        refreshed = (
+            await refresh_calendar(session, brief, now, channels=target.config.get("channels", []), target=target)
+            if due <= now < due + timedelta(hours=2)
+            else None
+        )
+        if refreshed:
+            row.body, row.brief = refreshed
+            return None
+        return "清单已过期或日程已变更，不再补发"
+    # 兼容部署前已入队的 calendar:target:schedule:stage。
+    parts = row.dedupe_key.split(":")
+    schedule = await session.get(ContentSchedule, int(parts[2])) if len(parts) == 4 and parts[2].isdigit() else None
+    due = (schedule.start_at if parts[-1] == "maintenance_start" else schedule.end_at) if schedule else None
+    if not due or due <= now or schedule.kind == "broadcast":
+        return "旧日历事项已过期，不再补发"
+    return None
+
+
+async def _delivery_cancel_reason(
+    session: AsyncSession,
+    row: BotDelivery,
+    target: BotTarget,
+    brief: dict,
+    notification: str,
+    now: datetime,
+) -> str | None:
     config = target.config
-    brief = dict(row.brief or {})
     reason = await target_error(session, target)
     if reason:
         pass
@@ -715,131 +835,200 @@ async def prepare_delivery(session: AsyncSession, row: BotDelivery, *, target=No
     elif row.kind in {"updates", "critical", "revisions"} and row.created_at <= now - timedelta(hours=12):
         reason = "动态已超过 12 小时发送窗口"
     elif row.kind == "daily":
-        due = datetime.fromisoformat(brief["scheduled_at"]) if brief.get("scheduled_at") else scheduled_at(row.created_at, config.get("daily_time", "08:00"))
+        due = (
+            datetime.fromisoformat(brief["scheduled_at"])
+            if brief.get("scheduled_at")
+            else scheduled_at(row.created_at, config.get("daily_time", "08:00"))
+        )
         if not due <= now < due + timedelta(hours=2):
             reason = "已错过早报发送窗口，不补发"
+
     if brief.get("expires_at") and datetime.fromisoformat(brief["expires_at"]) <= now:
         reason = "消息已过有效期，不再补发"
-    if not reason and row.kind in {"daily", "updates", "critical", "calendar"} and not row.brief and (
-            config.get("scope_mode", "legacy") != "legacy" or any(config.get(key) for key in ("channels", "keywords", "exclude_keywords", "custom_feed_ids"))):
-        reason = "旧通知缺少来源快照，无法核对当前筛选，已取消"
-    if not reason and row.kind == "critical" and (brief.get("code") or row.dedupe_key.startswith("code:")):
+    if reason:
+        return reason
+
+    if row.kind in {"daily", "updates", "critical", "calendar"} and not row.brief and (
+        config.get("scope_mode", "legacy") != "legacy"
+        or any(config.get(key) for key in ("channels", "keywords", "exclude_keywords", "custom_feed_ids"))
+    ):
+        return "旧通知缺少来源快照，无法核对当前筛选，已取消"
+
+    if row.kind == "critical" and (brief.get("code") or row.dedupe_key.startswith("code:")):
         code_value = brief.get("code") or row.dedupe_key.split(":")[2]
         community = row.dedupe_key.split(":")[1]
-        code = await session.scalar(select(RedeemCode).where(RedeemCode.code == code_value, RedeemCode.community == community))
+        code = await session.scalar(
+            select(RedeemCode).where(RedeemCode.code == code_value, RedeemCode.community == community)
+        )
         if not code or code.status != "active" or (code.expires_at and code.expires_at <= now):
-            reason = "兑换码已失效，不再补发"
-    if not reason and row.kind == "calendar":
-        if brief.get("mode") == "calendar":
-            due = datetime.fromisoformat(brief["scheduled_at"])
-            refreshed = await refresh_calendar(session, brief, now, channels=config.get("channels", []), target=target) if due <= now < due + timedelta(hours=2) else None
-            if refreshed:
-                row.body, row.brief = refreshed
-            else:
-                reason = "清单已过期或日程已变更，不再补发"
-        else:
-            # 兼容部署前已入队的 calendar:target:schedule:stage。
-            parts = row.dedupe_key.split(":")
-            schedule = await session.get(ContentSchedule, int(parts[2])) if len(parts) == 4 and parts[2].isdigit() else None
-            due = (schedule.start_at if parts[-1] == "maintenance_start" else schedule.end_at) if schedule else None
-            if not due or due <= now or schedule.kind == "broadcast":
-                reason = "旧日历事项已过期，不再补发"
-    if reason:
-        row.status, row.receipt, row.error, row.updated_at = "cancelled", None, reason, now
+            return "兑换码已失效，不再补发"
+
+    if row.kind == "calendar":
+        return await _check_calendar_delivery(session, row, target, brief, now)
+    return None
+
+
+async def _prepare_revision_delivery(
+    session: AsyncSession, row: BotDelivery, target: BotTarget, now: datetime, commit: bool
+) -> bool:
+    rev_items = row.brief.get("items") or []
+    rev_ids = {
+        cid
+        for item in rev_items
+        for source in (item.get("sources") or [item])
+        for cid in (source.get("content_ids") or [source.get("id")])
+        if isinstance(cid, int)
+    }
+    visible_ids = (
+        set(await session.scalars(select(RawContent.id).where(RawContent.id.in_(rev_ids), RawContent.hidden.is_(False))))
+        if rev_ids
+        else set()
+    )
+    if not rev_items or visible_ids != rev_ids or not all(matches_target_scope(target, item) for item in rev_items):
+        row.status, row.receipt, row.error, row.updated_at = "cancelled", None, "修订内容已隐藏或不再符合当前订阅范围", now
         if commit:
             await session.commit()
         return False
-    if row.kind == "revisions" and row.brief:
-        rev_items = row.brief.get("items") or []
-        rev_ids = {
-            cid
-            for item in rev_items
-            for source in (item.get("sources") or [item])
-            for cid in (source.get("content_ids") or [source.get("id")])
-            if isinstance(cid, int)
-        }
-        visible_ids = (
-            set(await session.scalars(select(RawContent.id).where(RawContent.id.in_(rev_ids), RawContent.hidden.is_(False))))
-            if rev_ids
-            else set()
-        )
-        if not rev_items or visible_ids != rev_ids or not all(matches_target_scope(target, item) for item in rev_items):
-            row.status, row.receipt, row.error, row.updated_at = "cancelled", None, "修订内容已隐藏或不再符合当前订阅范围", now
-            if commit:
-                await session.commit()
-            return False
-        return True
-    if row.kind not in {"daily", "updates", "critical"} or not row.brief:
-        return True
-    items = row.brief.get("items") or []
-    scoped = [item for item in items if matches_target_scope(target, item)]
-    if config.get("channels"):
-        def ids(item):
-            return {cid for source in (item.get("sources") or [item])
-                    for cid in (source.get("content_ids") or [source.get("id")]) if isinstance(cid, int)}
-        raw_ids = list({cid for item in scoped for cid in ids(item)})
-        allowed = await bot_channels.allowed_content_ids(session, config["channels"], raw_ids)
-        scoped = [item for item in scoped if ids(item) <= allowed]
-    usable = [item for item in scoped if not is_empty_dynamic_item(item)]
+    return True
+
+
+async def _filter_verified_delivery_items(
+    session: AsyncSession, target: BotTarget, usable: list[dict]
+) -> list[dict]:
     from app.services.bot_products import valid_item
+
     verified_items = []
     for item in usable:
-        revisions = [source for source in (item.get("sources") or [item]) if source.get("fulfillment_revision") or source.get("custom_feed")]
+        revisions = [
+            source for source in (item.get("sources") or [item])
+            if source.get("fulfillment_revision") or source.get("custom_feed")
+        ]
         valid = True
         for source in revisions:
-            valid_source = await bot_custom.valid_item(session, source, target) if source.get("custom_feed") else await valid_item(session, source)
+            valid_source = (
+                await bot_custom.valid_item(session, source, target)
+                if source.get("custom_feed")
+                else await valid_item(session, source)
+            )
             if not valid_source:
                 valid = False
                 break
         if valid:
             verified_items.append(item)
-    usable = verified_items
-    invalid_review = False
-    if any(item.get("news") for item in usable):
-        from app.services.ai_news import approved_news_query, news_review_identity
-        from app.services import aihot
+    return verified_items
 
-        native = [i for i in usable if i.get("news", {}).get("engine") == "aihot"]
-        if native:
-            try:
-                native_approved = await aihot.validate_bot_items(native) if aihot.enabled() else set()
-            except Exception:
-                return False
-        else:
-            native_approved = set()
-        query = (await approved_news_query(session)).where(RawContent.id.in_([item["id"] for item in usable if isinstance(item["id"], int)]))
-        approved = {raw.id: review.news for raw, version, source, review in (await session.execute(query)).all()}
-        def same_review(item):
-            if item.get("news", {}).get("engine") == "aihot":
-                return item["id"] in native_approved
-            if aihot.enabled():
-                return False
-            return item["id"] in approved and news_review_identity(item["news"]) == news_review_identity(approved[item["id"]])
-        invalid_review = any(item.get("news") and not same_review(item) for item in usable)
-        usable = [item for item in usable if not item.get("news") or same_review(item)]
+
+async def _filter_news_delivery_items(
+    session: AsyncSession, usable: list[dict]
+) -> tuple[list[dict] | None, bool]:
+    if not any(item.get("news") for item in usable):
+        return usable, False
+    from app.services import aihot
+    from app.services.ai_news import approved_news_query, news_review_identity
+
+    native = [i for i in usable if i.get("news", {}).get("engine") == "aihot"]
+    if native:
+        try:
+            native_approved = await aihot.validate_bot_items(native) if aihot.enabled() else set()
+        except Exception:
+            return None, False
+    else:
+        native_approved = set()
+
+    query = (await approved_news_query(session)).where(
+        RawContent.id.in_([item["id"] for item in usable if isinstance(item["id"], int)])
+    )
+    approved = {raw.id: review.news for raw, _ver, _src, review in (await session.execute(query)).all()}
+
+    def same_review(item: dict) -> bool:
+        if item.get("news", {}).get("engine") == "aihot":
+            return item["id"] in native_approved
+        if aihot.enabled():
+            return False
+        return item["id"] in approved and news_review_identity(item["news"]) == news_review_identity(approved[item["id"]])
+
+    invalid_review = any(item.get("news") and not same_review(item) for item in usable)
+    filtered = [item for item in usable if not item.get("news") or same_review(item)]
+    return filtered, invalid_review
+
+
+async def _filter_duplicate_reposts(
+    session: AsyncSession, row: BotDelivery, target: BotTarget, usable: list[dict], now: datetime
+) -> tuple[list[dict], bool]:
+    sources = [source for item in usable for source in (item.get("sources") or [item])]
+    linked = await _with_repost_keys(session, sources)
+    if not any(source.get("repost_key") or source.get("same_release_keys") for source in linked):
+        return usable, False
+    known = await known_notification_keys(session, target.id, now, before_delivery_id=row.id)
+    duplicates = {
+        id(source)
+        for source, enriched in zip(sources, linked)
+        if (enriched.get("repost_key") or enriched.get("same_release_keys"))
+        and item_was_notified(await identify_item(session, enriched), known)
+    }
+    filtered = [
+        item for item in usable
+        if not all(id(source) in duplicates for source in (item.get("sources") or [item]))
+    ]
+    return filtered, len(filtered) < len(usable)
+
+
+async def prepare_delivery(session: AsyncSession, row: BotDelivery, *, target=None, now=None, commit=True) -> bool:
+    """发送前重新检查开关、时效和日程，不补发过期快照。"""
+    now = now or utcnow()
+    target = target or await session.get(BotTarget, row.target_id)
+    notification = "daily" if row.kind == "daily" or (row.kind in {"updates", "critical"} and (row.brief or {}).get("scheduled_at")) else "updates"
+    target = await resolve_target(session, target, notification)
+    config = target.config
+    brief = dict(row.brief or {})
+
+    reason = await _delivery_cancel_reason(session, row, target, brief, notification, now)
+    if reason:
+        row.status, row.receipt, row.error, row.updated_at = "cancelled", None, reason, now
+        if commit:
+            await session.commit()
+        return False
+
+    if row.kind == "revisions" and row.brief:
+        return await _prepare_revision_delivery(session, row, target, now, commit)
+    if row.kind not in {"daily", "updates", "critical"} or not row.brief:
+        return True
+
+    items = row.brief.get("items") or []
+    scoped = [item for item in items if matches_target_scope(target, item)]
+    if config.get("channels"):
+        def _item_ids(item: dict) -> set[int]:
+            return {
+                cid for source in (item.get("sources") or [item])
+                for cid in (source.get("content_ids") or [source.get("id")]) if isinstance(cid, int)
+            }
+        raw_ids = list({cid for item in scoped for cid in _item_ids(item)})
+        allowed = await bot_channels.allowed_content_ids(session, config["channels"], raw_ids)
+        scoped = [item for item in scoped if _item_ids(item) <= allowed]
+
     empty_sources = any(is_empty_dynamic_item(item) for item in scoped)
+    usable = [item for item in scoped if not is_empty_dynamic_item(item)]
+    usable = await _filter_verified_delivery_items(session, target, usable)
+    usable_after_news, invalid_review = await _filter_news_delivery_items(session, usable)
+    if usable_after_news is None:
+        return False
+    usable = usable_after_news
+
     # 早报拆条和兑换码各自有有效期；普通即时消息不能用刚入队的时间续命。
     if row.kind in {"updates", "critical"} and not brief.get("scheduled_at") and brief.get("mode") != "notice":
         usable = [item for item in usable if is_recent_item(item, now)]
     usable = await _collapse_releases(session, usable)
+
     duplicate_reposts = False
     if row.kind in {"updates", "critical"} and not brief.get("scheduled_at"):
-        sources = [source for item in usable for source in (item.get("sources") or [item])]
-        linked = await _with_repost_keys(session, sources)
-        if any(source.get("repost_key") or source.get("same_release_keys") for source in linked):
-            known = await known_notification_keys(session, target.id, now, before_delivery_id=row.id)
-            duplicates = {id(source) for source, enriched in zip(sources, linked)
-                          if (enriched.get("repost_key") or enriched.get("same_release_keys"))
-                          and item_was_notified(await identify_item(session, enriched), known)}
-            filtered = [item for item in usable if not all(id(source) in duplicates for source in (item.get("sources") or [item]))]
-            duplicate_reposts = len(filtered) < len(usable)
-            usable = filtered
+        usable, duplicate_reposts = await _filter_duplicate_reposts(session, row, target, usable, now)
+
     if any(item.get("news") for item in usable) and not brief.get("news_dedupe_checked"):
         # 去重需要模型比较事实，在 worker 中完成，不能占着领取行锁等待模型。
         return False
+
     if len(usable) == len(items) and (usable or row.brief.get("mode") == "notice"):
-        # 已排队的早报也使用当前事实模板；不把旧交互提示继续送给插件。
-        # 新版式按实际发送时刻重排，“今天/昨天”不会因免打扰顺延而说错。
+        # 已排队的早报也使用当前事实模板；新版式按实际发送时刻重排，“今天/昨天”不会因免打扰顺延而说错。
         if brief.get("mode") == "daily" or (brief.get("layout") == LAYOUT and brief.get("mode") in {"updates", "products"}):
             body = format_brief(brief, now)
             if body != row.body:
@@ -847,22 +1036,29 @@ async def prepare_delivery(session: AsyncSession, row: BotDelivery, *, target=No
                 if commit:
                     await session.commit()
         return True
+
     if usable:
-        brief = notification_brief({**row.brief, "items": usable},
-                                   [source for item in usable for source in (item.get("sources") or [item])])
-        if brief.get("mode") == "single":
+        rebuilt = notification_brief(
+            {**row.brief, "items": usable},
+            [source for item in usable for source in (item.get("sources") or [item])],
+        )
+        if rebuilt.get("mode") == "single":
             item = dict(usable[0])
             if isinstance(item.get("published_at"), str):
                 item["published_at"] = datetime.fromisoformat(item["published_at"])
             body = format_short_update(item)
         else:
-            body = format_brief(brief, now)
-        values = {"brief": brief, "body": body, "media": collect_images(usable, image_limit(config)) or None}
+            body = format_brief(rebuilt, now)
+        values = {"brief": rebuilt, "body": body, "media": collect_images(usable, image_limit(config)) or None}
     else:
-        values = {"status": "cancelled", "receipt": None, "updated_at": now,
-                  "error": "同一原帖或同一官方发布物已推送或已排队，取消重复转发" if duplicate_reposts else
-                           "消息已不符合此会话订阅范围或审核结果" if invalid_review or len(scoped) < len(items) else
-                           "来源动态正文和图片均为空，已取消本次推送" if empty_sources else "来源发布时间未知或已超过 24 小时，不再作为新动态推送"}
+        error_msg = (
+            "同一原帖或同一官方发布物已推送或已排队，取消重复转发" if duplicate_reposts else
+            "消息已不符合此会话订阅范围或审核结果" if invalid_review or len(scoped) < len(items) else
+            "来源动态正文和图片均为空，已取消本次推送" if empty_sources else
+            "来源发布时间未知或已超过 24 小时，不再作为新动态推送"
+        )
+        values = {"status": "cancelled", "receipt": None, "updated_at": now, "error": error_msg}
+
     for key, value in values.items():
         setattr(row, key, value)
     if commit:
@@ -937,15 +1133,259 @@ async def _flush_merge_buffer(session, target, buffer: dict, now: datetime, *, q
         await save_merge_buffer(session, target.id, buffer)
 
 
+async def _queue_due_reminders(session: AsyncSession, target: BotTarget, now: datetime) -> None:
+    reminder_ids = list(await session.scalars(select(BotReminder.id).where(
+        BotReminder.target_id == target.id, BotReminder.status == "pending", BotReminder.due_at <= now,
+    ).order_by(BotReminder.due_at).limit(20)))
+    for reminder_id in reminder_ids:
+        reminder = await session.scalar(select(BotReminder).where(
+            BotReminder.id == reminder_id, BotReminder.status == "pending",
+        ).with_for_update())
+        if not reminder:
+            continue
+        due = _fmt_bj(reminder.due_at, "%Y/%m/%d %H:%M")
+        reminder.status = "queued"
+        await create_delivery(
+            session, target, "reminder",
+            f"约定提醒 #{reminder.id} · {due}（北京时间）\n{reminder.body}",
+            f"reminder:{reminder.id}",
+        )
+    await session.commit()
+
+
+async def _queue_daily_brief(
+    session: AsyncSession, target: BotTarget, local: datetime, now: datetime, max_images: int
+) -> None:
+    config = target.config
+    hour, minute = map(int, config.get("daily_time", "08:00").split(":"))
+    due = local.replace(hour=hour, minute=minute, second=0, microsecond=0) - timedelta(hours=8)
+    if not (due <= now < due + timedelta(hours=2) and target.created_at <= due):
+        return
+    key = f"daily:{target.id}:{local.date()}"
+    if await session.scalar(select(BotDelivery.id).where(BotDelivery.dedupe_key == key)):
+        return
+
+    payload = await query_target(session, target, now=due, shared_copy=True, notification="daily")
+    items = payload.get("items") or []
+    style = config.get("daily_style", "compact")
+    covers = collect_images(items, max_images)
+    parts = min(len(items), 2)
+    gap = int(config.get("min_push_interval_minutes", 0) or 0)
+    remaining_minutes = (due + timedelta(hours=2) - now).total_seconds() / 60
+    # 用户配置的间隔下发不完时，改发一条完整早报。
+    if style == "split" and items and parts * gap < remaining_minutes:
+        head = payload["text"].split("\n", 2)[0]
+        lifespan = {"scheduled_at": due.isoformat(), "expires_at": (due + timedelta(hours=2)).isoformat()}
+        await create_delivery(
+            session, target, "daily", f"{head}\n共 {len(items)} 条重点，详情如下", key,
+            media=covers, brief={**lifespan, "mode": "notice", "items": []},
+        )
+        for idx, item in enumerate(items[:2], 1):
+            await create_delivery(
+                session, target, "updates", format_short_update(item),
+                f"daily:{target.id}:{local.date()}:{idx}",
+                media=[item["image"]] if item.get("image") else None,
+                brief={**single_item_brief(item), **lifespan},
+            )
+        return
+
+    brief = payload.get("brief") or await build_shared_brief(session, items, due, mode="daily")
+    identified = [await identify_item(session, item) for item in items if item.get("id")]
+    brief = {
+        **notification_brief(brief, identified),
+        "scheduled_at": due.isoformat(),
+        "expires_at": (due + timedelta(hours=2)).isoformat(),
+    }
+    if brief["items"]:
+        await create_delivery(session, target, "daily", format_brief(brief, due), key, media=covers, brief=brief)
+
+
+async def _queue_calendar_digest(session: AsyncSession, target: BotTarget, local: datetime, now: datetime) -> None:
+    config = target.config
+    due = scheduled_at(now, config.get("calendar_time", "20:00"))
+    key = f"calendar-digest:{target.id}:{local.date()}"
+    if not (due <= now < due + timedelta(hours=2)):
+        return
+    if await session.scalar(select(BotDelivery.id).where(BotDelivery.dedupe_key == key)):
+        return
+    scoped = await resolve_target(session, target, "updates")
+    selected = subscribed_communities(scoped)
+    entries = await upcoming_entries(
+        session, selected[0] if len(selected) == 1 else "all", now, channels=scoped.config.get("channels", [])
+    )
+    allowed_kinds = config.get("calendar_kinds", ["activity", "pool", "maintenance", "deadline"])
+    entries = [
+        entry for entry in entries
+        if entry["community"] in selected and matches_keywords(scoped.config, entry) and entry["kind"] in allowed_kinds
+    ]
+    if entries:
+        text, brief = calendar_brief(entries, due)
+        await create_delivery(session, target, "calendar", text, key, brief=brief)
+
+
+def _append_items_to_merge_buffer(buffer: dict, normal_items: list[dict], now: datetime, merge_minutes: int) -> None:
+    known = {
+        key for entry in buffer.get("items", [])
+        for key in (entry.get("dedupe"), entry.get("topic_key") or notification_topic(entry)) if key
+    }
+    for item in normal_items:
+        digest = item["dedupe"]
+        older = next((entry for entry in buffer.get("items", []) if update_topic(entry) == update_topic(item)), None)
+        if older:
+            if not changed_points(item, older) or _source(item)["published_at"] < older["published_at"]:
+                continue
+            buffer["items"].remove(older)
+            known = {key for entry in buffer["items"] for key in (entry.get("dedupe"), entry.get("topic_key")) if key}
+        if item_was_notified(item, known):
+            continue
+        known.update(key for key in (digest, item.get("topic_key")) if key)
+        buffer.setdefault("items", []).append({
+            **_source(item),
+            "topic_key": item.get("topic_key"),
+            "buffered_at": older["buffered_at"] if older else now.isoformat(),
+        })
+    if len(buffer.get("items", [])) > _MAX_MERGE_BUFFER_ITEMS:
+        buffer["items"] = sorted(
+            buffer["items"],
+            key=lambda entry: _published(entry.get("published_at")) or datetime.min,
+            reverse=True,
+        )[:_MAX_MERGE_BUFFER_ITEMS]
+    if buffer.get("items") and not buffer.get("flush_at"):
+        buffer["flush_at"] = (now + timedelta(minutes=merge_minutes)).isoformat()
+
+
+async def _process_target_updates(
+    session: AsyncSession,
+    target: BotTarget,
+    buffer: dict,
+    now: datetime,
+    *,
+    quiet: bool,
+    quiet_critical: bool,
+    merge_minutes: int,
+    max_images: int,
+) -> None:
+    payload = await query_target(session, target, now=now, collected_after=target.last_scan_at, notification="updates")
+    critical_items, normal_items, product_items = [], [], []
+    already = await known_notification_keys(session, target.id, now)
+    candidates = [item for item in payload["items"] if is_recent_item(item, now)]
+    for item in await prepare_update_items(session, target.id, candidates, now, already):
+        if item.get("fulfillment_revision"):
+            product_items.append(item)
+        elif classify_item(item) == "critical":
+            critical_items.append(item)
+        else:
+            normal_items.append(item)
+
+    if product_items:
+        # 同一轮的周边变化合成一条；预售、到货不算急事，按普通动态遵守免打扰。
+        brief = notification_brief(products_brief(product_items, now), product_items)
+        digest = hashlib.sha256("".join(sorted(item["dedupe"] for item in product_items)).encode()).hexdigest()[:32]
+        await create_delivery(
+            session, target, "updates", format_brief(brief, now), f"products:{target.id}:{digest}", brief=brief
+        )
+
+    # 空闲时单条立刻发；同轮多条、免打扰、尚未到配置的推送时间或已有待发时，合并缓冲内容。
+    hold_updates = (
+        merge_minutes > 0 or quiet or len(normal_items) > 1 or bool(buffer.get("items"))
+        or await delivery_congested(session, target, now)
+    )
+    for kind, immediate in (("critical", critical_items), ("updates", [] if hold_updates else normal_items)):
+        for item in immediate:
+            brief = notification_brief(await build_shared_brief(session, [item], now), [item])
+            if brief["items"]:
+                await create_delivery(
+                    session, target, kind, format_brief(brief, now),
+                    f"{kind}:{target.id}:{item['dedupe']}",
+                    media=collect_images(brief["items"], max_images), brief=brief,
+                )
+
+    if normal_items and hold_updates:
+        _append_items_to_merge_buffer(buffer, normal_items, now, merge_minutes)
+        # 新条目进缓冲后立刻落库，进程重启也不丢。
+        await save_merge_buffer(session, target.id, buffer)
+
+    target.last_scan_at = now
+    await session.commit()
+    if merge_minutes <= 0 and buffer.get("items") and not buffer.get("flush_at"):
+        buffer["flush_at"] = now.isoformat()
+    await _flush_merge_buffer(
+        session, target, buffer, now,
+        quiet=quiet, quiet_critical=quiet_critical, max_images=max_images,
+        congested=await delivery_congested(session, target, now),
+    )
+
+
+async def _queue_target_revisions(
+    session: AsyncSession, target: BotTarget, scan_since: datetime | None, now: datetime, max_images: int
+) -> None:
+    from app.services.revision_notifications import (
+        bot_revision_brief,
+        format_bot_revision_message,
+        load_official_revision_events,
+    )
+
+    rev_since = max(scan_since, now - timedelta(hours=24)) if scan_since else now - timedelta(hours=24)
+    rev_target = await resolve_target(session, target, "updates")
+    rev_events, _ = await load_official_revision_events(
+        session,
+        since_parsed_at=rev_since,
+        communities=subscribed_communities(rev_target),
+        exclude_keywords=rev_target.config.get("exclude_keywords", []),
+        limit=50,
+    )
+    for item in rev_events:
+        brief = bot_revision_brief([item])
+        if not matches_target_scope(rev_target, brief["items"][0]):
+            continue
+        await create_delivery(
+            session, target, "revisions", format_bot_revision_message(item),
+            f"revision:{target.id}:{item['content_id']}:{item['version_id']}",
+            media=(item.get("media_added") or [])[:max_images] or None, brief=brief,
+        )
+    if not target.config.get("updates_enabled"):
+        target.last_scan_at = now
+        await session.commit()
+
+
+async def _deliver_pending_target_rows(
+    session: AsyncSession, target: BotTarget, now: datetime, *, quiet: bool, quiet_critical: bool
+) -> int:
+    config = target.config
+    pending = list(await session.scalars(select(BotDelivery).where(
+        BotDelivery.target_id == target.id,
+        BotDelivery.kind.in_(["daily", "updates", "critical", "reminder", "calendar", "revisions"]),
+        BotDelivery.status.in_(["pending", "failed"]),
+        BotDelivery.attempts < 3,
+    ).order_by(BotDelivery.id).limit(10)))
+    processed = 0
+    for row in pending:
+        if row.kind == "reminder" and not config.get("reminders_enabled"):
+            continue
+        if row.kind in {"updates", "calendar", "revisions"} and quiet:
+            continue
+        if row.kind == "critical" and quiet and not quiet_critical:
+            continue
+        if row.status == "failed" and row.updated_at > now - timedelta(minutes=5):
+            continue
+        await deliver(session, target, row, now=now)
+        processed += 1
+    return processed
+
+
 async def run_bot_notifications(session: AsyncSession, now=None) -> dict:
     await ensure_communities_synced(session)
     now = now or utcnow()
     local = now + timedelta(hours=8)
     # 进程在发送中退出时无法判定远端结果，绝不盲目自动重发。
-    await session.execute(update(BotDelivery).where(BotDelivery.status == "sending", BotDelivery.updated_at < now - timedelta(minutes=5)).values(
-        status="unknown", error="发送过程中进程中断，请核对收件端后再重发", updated_at=now))
+    await session.execute(update(BotDelivery).where(
+        BotDelivery.status == "sending", BotDelivery.updated_at < now - timedelta(minutes=5),
+    ).values(status="unknown", error="发送过程中进程中断，请核对收件端后再重发", updated_at=now))
     await prune_shared_copies(session, now)
     await session.commit()
+
+    from app.services.bot_news import dedupe_pending_news
+
     ids = list(await session.scalars(select(BotTarget.id).where(BotTarget.enabled.is_(True))))
     processed = 0
     for target_id in ids:
@@ -957,182 +1397,28 @@ async def run_bot_notifications(session: AsyncSession, now=None) -> dict:
         quiet_critical = bool(config.get("quiet_critical", False))
         merge_minutes = int(config.get("merge_minutes", 0) or 0)
         max_images = image_limit(config)
+
         if config.get("reminders_enabled"):
-            reminder_ids = list(await session.scalars(select(BotReminder.id).where(
-                BotReminder.target_id == target.id, BotReminder.status == "pending", BotReminder.due_at <= now,
-            ).order_by(BotReminder.due_at).limit(20)))
-            for reminder_id in reminder_ids:
-                reminder = await session.scalar(select(BotReminder).where(BotReminder.id == reminder_id,
-                    BotReminder.status == "pending").with_for_update())
-                if not reminder:
-                    continue
-                due = _fmt_bj(reminder.due_at, "%Y/%m/%d %H:%M")
-                reminder.status = "queued"
-                await create_delivery(session, target, "reminder", f"约定提醒 #{reminder.id} · {due}（北京时间）\n{reminder.body}", f"reminder:{reminder.id}")
-            await session.commit()
+            await _queue_due_reminders(session, target, now)
         if config.get("daily_enabled"):
-            hour, minute = map(int, config.get("daily_time", "08:00").split(":"))
-            due = local.replace(hour=hour, minute=minute, second=0, microsecond=0) - timedelta(hours=8)
-            if due <= now < due + timedelta(hours=2) and target.created_at <= due:
-                key = f"daily:{target.id}:{local.date()}"
-                if not await session.scalar(select(BotDelivery.id).where(BotDelivery.dedupe_key == key)):
-                    payload = await query_target(session, target, now=due, shared_copy=True, notification="daily")
-                    items = payload.get("items") or []
-                    style = config.get("daily_style", "compact")
-                    covers = collect_images(items, max_images)
-                    parts = min(len(items), 2)
-                    gap = int(config.get("min_push_interval_minutes", 0) or 0)
-                    split_minutes = parts * gap
-                    remaining_minutes = (due + timedelta(hours=2) - now).total_seconds() / 60
-                    # 用户配置的间隔下发不完时，改发一条完整早报。
-                    if style == "split" and items and split_minutes < remaining_minutes:
-                        head = payload["text"].split("\n", 2)[0]
-                        lifespan = {"scheduled_at": due.isoformat(), "expires_at": (due + timedelta(hours=2)).isoformat()}
-                        await create_delivery(session, target, "daily", f"{head}\n共 {len(items)} 条重点，详情如下", key, media=covers,
-                                              brief={**lifespan, "mode": "notice", "items": []})
-                        for idx, item in enumerate(items[:2], 1):
-                            await create_delivery(
-                                session, target, "updates",
-                                format_short_update(item),
-                                f"daily:{target.id}:{local.date()}:{idx}",
-                                media=[item["image"]] if item.get("image") else None,
-                                brief={**single_item_brief(item), **lifespan},
-                            )
-                    else:
-                        brief = payload.get("brief") or await build_shared_brief(session, items, due, mode="daily")
-                        identified = [await identify_item(session, item) for item in items if item.get("id")]
-                        brief = notification_brief(brief, identified)
-                        brief = {**brief, "scheduled_at": due.isoformat(), "expires_at": (due + timedelta(hours=2)).isoformat()}
-                        if brief["items"]:
-                            await create_delivery(session, target, "daily", format_brief(brief, due), key, media=covers, brief=brief)
+            await _queue_daily_brief(session, target, local, now, max_images)
         if config.get("updates_enabled") and config.get("calendar_enabled", True) and not quiet:
-            due = scheduled_at(now, config.get("calendar_time", "20:00"))
-            key = f"calendar-digest:{target.id}:{local.date()}"
-            if due <= now < due + timedelta(hours=2) and not await session.scalar(select(BotDelivery.id).where(BotDelivery.dedupe_key == key)):
-                scoped = await resolve_target(session, target, "updates")
-                selected = subscribed_communities(scoped)
-                entries = await upcoming_entries(session, selected[0] if len(selected) == 1 else "all", now, channels=scoped.config.get("channels", []))
-                entries = [entry for entry in entries if entry["community"] in selected and matches_keywords(scoped.config, entry)
-                           and entry["kind"] in config.get("calendar_kinds", ["activity", "pool", "maintenance", "deadline"])]
-                if entries:
-                    text, brief = calendar_brief(entries, due)
-                    await create_delivery(session, target, "calendar", text, key, brief=brief)
+            await _queue_calendar_digest(session, target, local, now)
+
         buffer = await load_merge_buffer(session, target.id)
         scan_since = target.last_scan_at
         if config.get("updates_enabled"):
-            payload = await query_target(session, target, now=now, collected_after=target.last_scan_at, notification="updates")
-            critical_items = []
-            normal_items = []
-            already = await known_notification_keys(session, target.id, now)
-            candidates = [item for item in payload["items"] if is_recent_item(item, now)]
-            product_items = []
-            for item in await prepare_update_items(session, target.id, candidates, now, already):
-                if item.get("fulfillment_revision"):
-                    product_items.append(item)
-                elif classify_item(item) == "critical":
-                    critical_items.append(item)
-                else:
-                    normal_items.append(item)
-            if product_items:
-                # 同一轮的周边变化合成一条；预售、到货不算急事，按普通动态遵守免打扰。
-                brief = notification_brief(products_brief(product_items, now), product_items)
-                digest = hashlib.sha256("".join(sorted(item["dedupe"] for item in product_items)).encode()).hexdigest()[:32]
-                await create_delivery(session, target, "updates", format_brief(brief, now), f"products:{target.id}:{digest}", brief=brief)
-            # 空闲时单条立刻发；同轮多条、免打扰、尚未到配置的推送时间或已有待发时，合并缓冲内容。
-            hold_updates = (merge_minutes > 0 or quiet or len(normal_items) > 1 or bool(buffer.get("items"))
-                            or await delivery_congested(session, target, now))
-            for kind, immediate in (("critical", critical_items), ("updates", [] if hold_updates else normal_items)):
-                for item in immediate:
-                    brief = notification_brief(await build_shared_brief(session, [item], now), [item])
-                    if brief["items"]:
-                        await create_delivery(session, target, kind, format_brief(brief, now),
-                                              f"{kind}:{target.id}:{item['dedupe']}",
-                                              media=collect_images(brief["items"], max_images), brief=brief)
-            if normal_items and hold_updates:
-                known = {key for entry in buffer.get("items", []) for key in (entry.get("dedupe"), entry.get("topic_key") or notification_topic(entry)) if key}
-                for item in normal_items:
-                    digest = item["dedupe"]
-                    older = next((entry for entry in buffer.get("items", []) if update_topic(entry) == update_topic(item)), None)
-                    if older:
-                        if not changed_points(item, older) or _source(item)["published_at"] < older["published_at"]:
-                            continue
-                        buffer["items"].remove(older)
-                        known = {key for entry in buffer["items"] for key in (entry.get("dedupe"), entry.get("topic_key")) if key}
-                    if item_was_notified(item, known):
-                        continue
-                    known.update(key for key in (digest, item.get("topic_key")) if key)
-                    buffer.setdefault("items", []).append({**_source(item), "topic_key": item.get("topic_key"),
-                        "buffered_at": older["buffered_at"] if older else now.isoformat()})
-                if len(buffer.get("items", [])) > _MAX_MERGE_BUFFER_ITEMS:
-                    buffer["items"] = sorted(
-                        buffer["items"],
-                        key=lambda entry: _published(entry.get("published_at")) or datetime.min,
-                        reverse=True,
-                    )[:_MAX_MERGE_BUFFER_ITEMS]
-                if buffer["items"] and not buffer.get("flush_at"):
-                    buffer["flush_at"] = (now + timedelta(minutes=merge_minutes)).isoformat()
-                # 新条目进缓冲后立刻落库，进程重启也不丢。
-                await save_merge_buffer(session, target.id, buffer)
-            target.last_scan_at = now
-            await session.commit()
-            if merge_minutes <= 0 and buffer.get("items") and not buffer.get("flush_at"):
-                buffer["flush_at"] = now.isoformat()
-            await _flush_merge_buffer(
+            await _process_target_updates(
                 session, target, buffer, now,
-                quiet=quiet, quiet_critical=quiet_critical, max_images=max_images,
-                congested=await delivery_congested(session, target, now),
+                quiet=quiet, quiet_critical=quiet_critical,
+                merge_minutes=merge_minutes, max_images=max_images,
             )
         elif buffer.get("items"):
             await save_merge_buffer(session, target.id, {"items": [], "flush_at": None})
-        if config.get("revisions_enabled"):
-            from app.services.revision_notifications import (
-                bot_revision_brief,
-                format_bot_revision_message,
-                load_official_revision_events,
-            )
 
-            rev_since = max(scan_since, now - timedelta(hours=24)) if scan_since else now - timedelta(hours=24)
-            rev_target = await resolve_target(session, target, "updates")
-            rev_events, _ = await load_official_revision_events(
-                session,
-                since_parsed_at=rev_since,
-                communities=subscribed_communities(rev_target),
-                exclude_keywords=rev_target.config.get("exclude_keywords", []),
-                limit=50,
-            )
-            for item in rev_events:
-                brief = bot_revision_brief([item])
-                if not matches_target_scope(rev_target, brief["items"][0]):
-                    continue
-                await create_delivery(
-                    session,
-                    target,
-                    "revisions",
-                    format_bot_revision_message(item),
-                    f"revision:{target.id}:{item['content_id']}:{item['version_id']}",
-                    media=(item.get("media_added") or [])[:max_images] or None,
-                    brief=brief,
-                )
-            if not config.get("updates_enabled"):
-                target.last_scan_at = now
-                await session.commit()
-        from app.services.bot_news import dedupe_pending_news
+        if config.get("revisions_enabled"):
+            await _queue_target_revisions(session, target, scan_since, now, max_images)
 
         await dedupe_pending_news(session, target.id, now)
-        pending = list(await session.scalars(select(BotDelivery).where(
-            BotDelivery.target_id == target.id,
-            BotDelivery.kind.in_(["daily", "updates", "critical", "reminder", "calendar", "revisions"]),
-            BotDelivery.status.in_(["pending", "failed"]), BotDelivery.attempts < 3,
-        ).order_by(BotDelivery.id).limit(10)))
-        for row in pending:
-            if row.kind == "reminder" and not config.get("reminders_enabled"):
-                continue
-            if row.kind in {"updates", "calendar", "revisions"} and quiet:
-                continue
-            if row.kind == "critical" and quiet and not quiet_critical:
-                continue
-            if row.status == "failed" and row.updated_at > now - timedelta(minutes=5):
-                continue
-            await deliver(session, target, row, now=now)
-            processed += 1
+        processed += await _deliver_pending_target_rows(session, target, now, quiet=quiet, quiet_critical=quiet_critical)
     return {"targets": len(ids), "processed": processed}

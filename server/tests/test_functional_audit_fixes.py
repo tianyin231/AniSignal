@@ -104,7 +104,7 @@ async def test_split_daily_falls_back_to_complete_digest_when_window_is_too_shor
     if expected_messages == 1:
         assert len(rows[0].brief["items"]) == item_count
         assert all(item["title"] in rows[0].body for item in items)
-        assert await reserve_delivery(session, target, rows[0], now=now)
+        assert await reserve_delivery(session, target, rows[0], prepare=bot.prepare_delivery, now=now)
     # 同一轮再次调度不能为合并或拆条早报重复建消息。
     await bot.run_bot_notifications(session, now + timedelta(seconds=15))
     assert await session.scalar(select(func.count(BotDelivery.id))) == expected_messages

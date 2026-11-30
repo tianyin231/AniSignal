@@ -103,6 +103,14 @@ def _compose(images: list[Image.Image]) -> bytes | None:
     return output.getvalue()
 
 
+def _aspect_ratio_allowed(width: int, height: int, expected_ratio: float | None) -> bool:
+    """尺寸头一到就排除详情长图，不下载完整长图再缩成细条。"""
+    ratio = width / height
+    if expected_ratio is None:
+        return 0.5 <= ratio <= 2
+    return abs(ratio - expected_ratio) <= expected_ratio * 0.01
+
+
 async def render_notification_image(images: list[str]) -> bytes | None:
     key = tuple(images)
     # 限制同时制图的数量；同一动态发往多个会话时复用成品。
@@ -114,23 +122,19 @@ async def render_notification_image(images: list[str]) -> bytes | None:
         async with asyncio.timeout(18), httpx.AsyncClient(timeout=8, trust_env=False,
                 headers={"Referer": "https://t.bilibili.com/"}) as client:
             async def download(url, expected_ratio=None):
-                async with slots:
-                    async with client.stream("GET", f"{url}@{CELL_SIZE}w.jpg") as response:
-                        response.raise_for_status()
-                        content, parser = bytearray(), ImageFile.Parser()
-                        async for chunk in response.aiter_bytes():
-                            content.extend(chunk)
-                            if parser.image is None:
-                                parser.feed(chunk)
-                                if parser.image:
-                                    ratio = parser.image.width / parser.image.height
-                                    # 尺寸头一到就排除详情长图，不下载完整长图再缩成细条。
-                                    if expected_ratio is None:
-                                        if not 0.5 <= ratio <= 2:
-                                            return None
-                                    elif abs(ratio - expected_ratio) > expected_ratio * 0.01:
-                                        return None
-                        return await asyncio.to_thread(_thumbnail, bytes(content))
+                async with slots, client.stream("GET", f"{url}@{CELL_SIZE}w.jpg") as response:
+                    response.raise_for_status()
+                    content, parser = bytearray(), ImageFile.Parser()
+                    async for chunk in response.aiter_bytes():
+                        content.extend(chunk)
+                        if parser.image is not None:
+                            continue
+                        parser.feed(chunk)
+                        if parser.image and not _aspect_ratio_allowed(
+                            parser.image.width, parser.image.height, expected_ratio
+                        ):
+                            return None
+                    return await asyncio.to_thread(_thumbnail, bytes(content))
 
             first = await download(images[0])
             thumbnails = [first]

@@ -999,7 +999,8 @@ async def set_content_visibility(
 ):
     """人工下架/恢复：公开侧立即排除 hidden 内容，AI 不会再自动改动人工状态。"""
     raw = await _get_content_or_404(session, content_id)
-    from app.services.fulfillment import capture_content_fulfillment, refresh_content_fulfillment
+    from app.services.events import refresh_content_fulfillment
+    from app.services.fulfillment import capture_content_fulfillment
 
     snapshots = await capture_content_fulfillment(session, content_id)
     raw.hidden = bool(body.get("hidden"))
@@ -1026,7 +1027,8 @@ async def delete_content(
 ):
     """彻底删除内容（版本/指标/审核/证据随 FK 级联清除；事件本身保留）。"""
     raw = await _get_content_or_404(session, content_id)
-    from app.services.fulfillment import capture_content_fulfillment, refresh_content_fulfillment
+    from app.services.events import refresh_content_fulfillment
+    from app.services.fulfillment import capture_content_fulfillment
 
     snapshots = await capture_content_fulfillment(session, content_id)
     await session.delete(raw)

@@ -14,6 +14,7 @@ from app.clock import utcnow
 from app.communities import DEFAULT_COMMUNITY
 from app.models import ContentMatch, ContentVersion, RawContent, Source
 from app.services.ai import ai_available, chat, get_ai_config, record_usage
+from app.services.html import strip_html_plain as _plain
 
 logger = logging.getLogger(__name__)
 
@@ -264,9 +265,3 @@ def _complete_missing_decisions(
             "reason": "模型未返回该候选，按保守策略不合并",
         }
     return decisions
-
-
-def _plain(value: str) -> str:
-    import bleach
-
-    return re.sub(r"\s+", " ", bleach.clean(value, tags=[], strip=True)).strip()

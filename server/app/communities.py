@@ -16,6 +16,7 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import AfterValidator
 
 from app.db import get_session
+from app.models.base import DEFAULT_COMMUNITY
 
 COMMUNITY_SLUG_RE = re.compile(r"^[a-z][a-z0-9_-]{0,15}$")
 VALID_COLORS = ("yellow", "sky", "violet", "orange", "cyan", "lime", "teal", "blue")
@@ -219,7 +220,7 @@ BUILTIN_COMMUNITIES: dict[str, CommunityMeta] = {
 }
 
 COMMUNITIES: dict[str, CommunityMeta] = dict(BUILTIN_COMMUNITIES)
-DEFAULT_COMMUNITY = "wuwa"
+# DEFAULT_COMMUNITY 定义于 app.models.base 并在此处重导出，保持对外兼容。
 COMMUNITY_ALL = "all"
 
 _CROSSTALK_EXTRAS = (

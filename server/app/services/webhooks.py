@@ -29,8 +29,7 @@ from app.config import get_settings
 from app.models import ContentVersion, Event, EventRevision, Evidence, NotificationDelivery, RawContent, Source, User, UserWebhook
 from app.services.account_limits import QUOTA_EXHAUSTED, claim_notification
 from app.services.hidden_communities import account_blocks
-from app.services.instant_notifications import _business_revision, _important, _matching_items
-from app.services.notifications import _plain, _safe_url, beijing_today
+from app.services.notifications import _business_revision, _important, _matching_items, _plain, _safe_url, beijing_today
 from app.services.revision_notifications import load_official_revision_events, revision_webhook_payload
 from app.services.urls import is_permitted_egress_ip as _is_permitted_egress_ip, is_public_http_url
 
@@ -98,243 +97,295 @@ def _dingtalk_sign(timestamp_ms: str, secret: str) -> str:
     return base64.b64encode(digest).decode("ascii")
 
 
-def build_webhook_request(
-    provider: str,
-    url: str,
+def _apply_webhook_signature(
+    headers: dict[str, str],
+    raw_bytes: bytes,
     secret: str | None,
-    payload: dict,
+    ts: int,
+) -> None:
+    if not secret:
+        return
+    ts_str = str(ts)
+    sig = hmac.new(
+        secret.encode("utf-8"),
+        f"{ts_str}.".encode("utf-8") + raw_bytes,
+        hashlib.sha256,
+    ).hexdigest()
+    headers["X-AniSignal-Timestamp"] = ts_str
+    headers["X-AniSignal-Signature"] = f"sha256={sig}"
+
+
+def _json_response(
+    target_url: str,
+    headers: dict[str, str],
+    body_obj: dict,
     *,
-    now_ts: int | None = None,
+    compact: bool = False,
 ) -> tuple[str, dict[str, str], bytes]:
-    """按不同推送渠道构造 (target_url, headers, body_bytes)。"""
-    ts = int(time.time()) if now_ts is None else int(now_ts)
-    title = _plain(payload.get("title") or "AniSignal 通知")[:160]
-    summary = _plain(payload.get("summary") or payload.get("note") or "")[:600]
-    community_label = _plain(payload.get("community_label") or payload.get("community") or "")
-    keywords = [str(k) for k in (payload.get("keywords") or []) if k]
-    detail_url = _safe_url(payload.get("url")) or get_settings().public_base_url.rstrip("/")
-    sources = payload.get("sources") or []
+    headers["Content-Type"] = "application/json; charset=utf-8"
+    if compact:
+        raw = json.dumps(body_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    else:
+        raw = json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
+    return target_url, headers, raw
 
-    lines: list[str] = []
-    if community_label:
-        lines.append(f"分区：{community_label}")
-    if keywords:
-        lines.append(f"命中词：{'、'.join(keywords)}")
-    if summary:
-        lines.append(summary)
-    if sources:
-        top = sources[0]
-        src_title = _plain(top.get("title") or "")[:120]
-        src_name = _plain(top.get("source") or "")
-        if src_title:
-            lines.append(f"来源：{src_title}" + (f"（{src_name}）" if src_name else ""))
-    plain_body = "\n".join(lines) or title
 
-    headers: dict[str, str] = {"User-Agent": "AniSignal-Webhook/1.0"}
-    target_url = url
+def _build_bark_request(
+    target_url: str,
+    headers: dict[str, str],
+    *,
+    title: str,
+    body: str,
+    detail_url: str,
+    group: str,
+    secret: str | None,
+) -> tuple[str, dict[str, str], bytes]:
+    if secret:
+        headers["Authorization"] = f"Bearer {secret}"
+    return _json_response(
+        target_url,
+        headers,
+        {"title": title, "body": body[:1500], "url": detail_url, "group": group},
+    )
 
-    # 周期报告（日报 / 周报）：各渠道启用完整结构化 Markdown 卡片 / Embed 呈现
-    if payload.get("type") == "periodic_report":
-        report_md = str(payload.get("markdown") or "").strip()
-        sections = payload.get("sections") or []
-        overview = _plain(payload.get("summary") or "")[:500]
-        short_bullets: list[str] = []
-        for sec in sections:
-            for item in (sec.get("items") or [])[:2]:
-                short_bullets.append(f"· {_plain(item.get('title') or '')[:60]}")
-                if len(short_bullets) >= 4:
-                    break
+
+def _build_feishu_request(
+    target_url: str,
+    headers: dict[str, str],
+    *,
+    title: str,
+    content: str,
+    template: str,
+    secret: str | None,
+    ts: int,
+) -> tuple[str, dict[str, str], bytes]:
+    body_obj: dict = {
+        "msg_type": "interactive",
+        "card": {
+            "header": {
+                "title": {"tag": "plain_text", "content": title[:100]},
+                "template": template,
+            },
+            "elements": [{"tag": "markdown", "content": content}],
+        },
+    }
+    if secret:
+        ts_str = str(ts)
+        body_obj["timestamp"] = ts_str
+        body_obj["sign"] = _feishu_sign(ts_str, secret)
+    return _json_response(target_url, headers, body_obj)
+
+
+def _build_dingtalk_request(
+    target_url: str,
+    headers: dict[str, str],
+    *,
+    title: str,
+    md_text: str,
+    secret: str | None,
+    ts: int,
+) -> tuple[str, dict[str, str], bytes]:
+    if secret:
+        ts_ms = str(ts * 1000)
+        target_url = _append_query(
+            target_url, {"timestamp": ts_ms, "sign": _dingtalk_sign(ts_ms, secret)}
+        )
+    return _json_response(
+        target_url,
+        headers,
+        {"msgtype": "markdown", "markdown": {"title": title[:100], "text": md_text}},
+    )
+
+
+def _build_ntfy_request(
+    target_url: str,
+    headers: dict[str, str],
+    *,
+    title: str,
+    body: str,
+    detail_url: str,
+    tag: str,
+    secret: str | None,
+) -> tuple[str, dict[str, str], bytes]:
+    # HTTP 头必须是 ASCII/latin-1，非 ASCII 标题用 RFC 2047 编码，ntfy 服务端原生支持解码。
+    headers["Title"] = Header(title[:160], "utf-8").encode(maxlinelen=998)
+    headers["Click"] = detail_url
+    headers["Tags"] = tag
+    headers["Content-Type"] = "text/plain; charset=utf-8"
+    if secret:
+        headers["Authorization"] = f"Bearer {secret}"
+    return target_url, headers, body[:2000].encode("utf-8")
+
+
+def _format_periodic_report_texts(
+    sections: list[dict],
+    overview: str,
+    title: str,
+    detail_url: str,
+) -> tuple[str, str]:
+    short_bullets: list[str] = []
+    for sec in sections:
+        for item in (sec.get("items") or [])[:2]:
+            short_bullets.append(f"· {_plain(item.get('title') or '')[:60]}")
             if len(short_bullets) >= 4:
                 break
-        digest_plain = "\n".join([p for p in (overview, *short_bullets) if p]) or title
-        md_compact_lines: list[str] = []
-        if overview:
-            md_compact_lines.extend([overview, ""])
-        for sec in sections[:4]:
-            sec_label = _plain(sec.get("label") or "动态")
-            md_compact_lines.append(f"**{sec_label}**")
-            for item in (sec.get("items") or [])[:5]:
-                it_title = _plain(item.get("title") or "")[:90]
-                it_url = _safe_url(item.get("url"))
-                meta = _plain(item.get("metrics_text") or item.get("source") or "")
-                suffix = f"（{meta}）" if meta else ""
-                md_compact_lines.append(f"- [{it_title}]({it_url}){suffix}" if it_url else f"- {it_title}{suffix}")
-            md_compact_lines.append("")
-        md_compact_lines.append(f"[阅读完整报告]({detail_url})")
-        card_md = "\n".join(md_compact_lines).strip()
+        if len(short_bullets) >= 4:
+            break
+    digest_plain = "\n".join([p for p in (overview, *short_bullets) if p]) or title
 
-        if provider == "bark":
-            body_obj = {
-                "title": title,
-                "body": digest_plain[:1500],
-                "url": detail_url,
-                "group": "AniSignal 报告",
-            }
-            headers["Content-Type"] = "application/json; charset=utf-8"
-            if secret:
-                headers["Authorization"] = f"Bearer {secret}"
-            return target_url, headers, json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
+    md_compact_lines: list[str] = []
+    if overview:
+        md_compact_lines.extend([overview, ""])
+    for sec in sections[:4]:
+        sec_label = _plain(sec.get("label") or "动态")
+        md_compact_lines.append(f"**{sec_label}**")
+        for item in (sec.get("items") or [])[:5]:
+            it_title = _plain(item.get("title") or "")[:90]
+            it_url = _safe_url(item.get("url"))
+            meta = _plain(item.get("metrics_text") or item.get("source") or "")
+            suffix = f"（{meta}）" if meta else ""
+            md_compact_lines.append(f"- [{it_title}]({it_url}){suffix}" if it_url else f"- {it_title}{suffix}")
+        md_compact_lines.append("")
+    md_compact_lines.append(f"[阅读完整报告]({detail_url})")
+    return digest_plain, "\n".join(md_compact_lines).strip()
 
-        if provider == "feishu":
-            body_obj = {
-                "msg_type": "interactive",
-                "card": {
-                    "header": {
-                        "title": {"tag": "plain_text", "content": title[:100]},
-                        "template": "indigo",
-                    },
-                    "elements": [{"tag": "markdown", "content": card_md[:3600]}],
-                },
-            }
-            if secret:
-                ts_str = str(ts)
-                body_obj["timestamp"] = ts_str
-                body_obj["sign"] = _feishu_sign(ts_str, secret)
-            headers["Content-Type"] = "application/json; charset=utf-8"
-            return target_url, headers, json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
 
-        if provider == "dingtalk":
-            md_text = f"### {title}\n\n" + card_md
-            body_obj = {
-                "msgtype": "markdown",
-                "markdown": {"title": title[:100], "text": md_text[:3600]},
-            }
-            if secret:
-                ts_ms = str(ts * 1000)
-                target_url = _append_query(
-                    target_url, {"timestamp": ts_ms, "sign": _dingtalk_sign(ts_ms, secret)}
-                )
-            headers["Content-Type"] = "application/json; charset=utf-8"
-            return target_url, headers, json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
+def _build_periodic_report_discord(
+    target_url: str,
+    headers: dict[str, str],
+    *,
+    title: str,
+    overview: str,
+    digest_plain: str,
+    detail_url: str,
+    sections: list[dict],
+    period_key: str,
+) -> tuple[str, dict[str, str], bytes]:
+    embed_fields = []
+    for sec in sections[:5]:
+        sec_lines = []
+        for item in (sec.get("items") or [])[:4]:
+            it_title = _plain(item.get("title") or "")[:80]
+            it_url = _safe_url(item.get("url"))
+            sec_lines.append(f"• [{it_title}]({it_url})" if it_url else f"• {it_title}")
+        if sec_lines:
+            embed_fields.append({
+                "name": _plain(sec.get("label") or "动态")[:128],
+                "value": "\n".join(sec_lines)[:1000],
+                "inline": False,
+            })
+    embed = {
+        "title": title[:256],
+        "url": detail_url,
+        "description": (overview or digest_plain)[:2000],
+        "color": 5793266,
+        "fields": embed_fields,
+        "footer": {"text": f"AniSignal · {period_key}"},
+    }
+    return _json_response(target_url, headers, {"username": "AniSignal", "embeds": [embed]})
 
-        if provider == "wecom":
-            md_text = f"## {title}\n{card_md}"
-            body_obj = {"msgtype": "markdown", "markdown": {"content": md_text[:3800]}}
-            headers["Content-Type"] = "application/json; charset=utf-8"
-            return target_url, headers, json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
 
-        if provider == "discord":
-            embed_fields = []
-            for sec in sections[:5]:
-                sec_lines = []
-                for item in (sec.get("items") or [])[:4]:
-                    it_title = _plain(item.get("title") or "")[:80]
-                    it_url = _safe_url(item.get("url"))
-                    sec_lines.append(f"• [{it_title}]({it_url})" if it_url else f"• {it_title}")
-                if sec_lines:
-                    embed_fields.append(
-                        {
-                            "name": _plain(sec.get("label") or "动态")[:128],
-                            "value": "\n".join(sec_lines)[:1000],
-                            "inline": False,
-                        }
-                    )
-            embed = {
-                "title": title[:256],
-                "url": detail_url,
-                "description": (overview or digest_plain)[:2000],
-                "color": 5793266,
-                "fields": embed_fields,
-                "footer": {"text": f"AniSignal · {payload.get('period_key') or ''}"},
-            }
-            body_obj = {"username": "AniSignal", "embeds": [embed]}
-            headers["Content-Type"] = "application/json; charset=utf-8"
-            return target_url, headers, json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
-
-        if provider == "ntfy":
-            headers["Title"] = Header(title[:160], "utf-8").encode(maxlinelen=998)
-            headers["Click"] = detail_url
-            headers["Tags"] = "newspaper"
-            headers["Content-Type"] = "text/plain; charset=utf-8"
-            if secret:
-                headers["Authorization"] = f"Bearer {secret}"
-            return target_url, headers, digest_plain[:2000].encode("utf-8")
-
-        body_obj = {
-            "source": "anisignal",
-            "type": "periodic_report",
-            "timestamp": ts,
-            "report": {
-                "id": payload.get("report_id"),
-                "title": title,
-                "period": payload.get("period"),
-                "period_key": payload.get("period_key"),
-                "scope_type": payload.get("scope_type"),
-                "scope_key": payload.get("scope_key"),
-                "community_label": community_label,
-                "overview": overview,
-                "item_count": payload.get("item_count", 0),
-                "ai_generated": bool(payload.get("ai_generated")),
-                "url": detail_url,
-                "markdown": report_md[:12000],
-                "sections": sections,
-            },
-        }
-        raw_bytes = json.dumps(body_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        headers["Content-Type"] = "application/json; charset=utf-8"
-        if secret:
-            ts_str = str(ts)
-            sig = hmac.new(
-                secret.encode("utf-8"),
-                f"{ts_str}.".encode("utf-8") + raw_bytes,
-                hashlib.sha256,
-            ).hexdigest()
-            headers["X-AniSignal-Timestamp"] = ts_str
-            headers["X-AniSignal-Signature"] = f"sha256={sig}"
-        return target_url, headers, raw_bytes
+def _build_periodic_report_request(
+    provider: str,
+    target_url: str,
+    headers: dict[str, str],
+    *,
+    title: str,
+    community_label: str,
+    detail_url: str,
+    secret: str | None,
+    ts: int,
+    payload: dict,
+) -> tuple[str, dict[str, str], bytes]:
+    report_md = str(payload.get("markdown") or "").strip()
+    sections = payload.get("sections") or []
+    overview = _plain(payload.get("summary") or "")[:500]
+    digest_plain, card_md = _format_periodic_report_texts(sections, overview, title, detail_url)
 
     if provider == "bark":
-        body_obj = {
-            "title": title,
-            "body": plain_body[:1500],
-            "url": detail_url,
-            "group": "AniSignal",
-        }
-        headers["Content-Type"] = "application/json; charset=utf-8"
-        if secret:
-            headers["Authorization"] = f"Bearer {secret}"
-        return target_url, headers, json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
-
+        return _build_bark_request(
+            target_url, headers, title=title, body=digest_plain, detail_url=detail_url, group="AniSignal 报告", secret=secret
+        )
     if provider == "feishu":
-        md_lines = [line for line in lines]
-        md_lines.append(f"[查看详情]({detail_url})")
-        body_obj: dict = {
-            "msg_type": "interactive",
-            "card": {
-                "header": {
-                    "title": {"tag": "plain_text", "content": title[:100]},
-                    "template": "orange" if payload.get("type") == "content_revision" else "blue",
-                },
-                "elements": [{"tag": "markdown", "content": "\n".join(md_lines)[:3000]}],
-            },
-        }
-        if secret:
-            ts_str = str(ts)
-            body_obj["timestamp"] = ts_str
-            body_obj["sign"] = _feishu_sign(ts_str, secret)
-        headers["Content-Type"] = "application/json; charset=utf-8"
-        return target_url, headers, json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
-
+        return _build_feishu_request(
+            target_url, headers, title=title, content=card_md[:3600], template="indigo", secret=secret, ts=ts
+        )
     if provider == "dingtalk":
-        md_text = f"### {title}\n\n" + "\n\n".join(lines) + f"\n\n[查看详情]({detail_url})"
-        body_obj = {
-            "msgtype": "markdown",
-            "markdown": {"title": title[:100], "text": md_text[:3000]},
-        }
-        if secret:
-            ts_ms = str(ts * 1000)
-            target_url = _append_query(
-                target_url, {"timestamp": ts_ms, "sign": _dingtalk_sign(ts_ms, secret)}
-            )
-        headers["Content-Type"] = "application/json; charset=utf-8"
-        return target_url, headers, json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
-
+        return _build_dingtalk_request(
+            target_url, headers, title=title, md_text=(f"### {title}\n\n" + card_md)[:3600], secret=secret, ts=ts
+        )
     if provider == "wecom":
-        md_text = f"**{title}**\n" + "\n".join(lines) + f"\n[查看详情]({detail_url})"
-        body_obj = {"msgtype": "markdown", "markdown": {"content": md_text[:3500]}}
-        headers["Content-Type"] = "application/json; charset=utf-8"
-        return target_url, headers, json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
+        return _json_response(
+            target_url, headers, {"msgtype": "markdown", "markdown": {"content": f"## {title}\n{card_md}"[:3800]}}
+        )
+    if provider == "discord":
+        return _build_periodic_report_discord(
+            target_url, headers, title=title, overview=overview, digest_plain=digest_plain,
+            detail_url=detail_url, sections=sections, period_key=str(payload.get("period_key") or ""),
+        )
+    if provider == "ntfy":
+        return _build_ntfy_request(
+            target_url, headers, title=title, body=digest_plain, detail_url=detail_url, tag="newspaper", secret=secret
+        )
 
+    body_obj = {
+        "source": "anisignal",
+        "type": "periodic_report",
+        "timestamp": ts,
+        "report": {
+            "id": payload.get("report_id"),
+            "title": title,
+            "period": payload.get("period"),
+            "period_key": payload.get("period_key"),
+            "scope_type": payload.get("scope_type"),
+            "scope_key": payload.get("scope_key"),
+            "community_label": community_label,
+            "overview": overview,
+            "item_count": payload.get("item_count", 0),
+            "ai_generated": bool(payload.get("ai_generated")),
+            "url": detail_url,
+            "markdown": report_md[:12000],
+            "sections": sections,
+        },
+    }
+    target_url, headers, raw_bytes = _json_response(target_url, headers, body_obj, compact=True)
+    _apply_webhook_signature(headers, raw_bytes, secret, ts)
+    return target_url, headers, raw_bytes
+
+
+def _build_standard_event_request(
+    provider: str,
+    target_url: str,
+    headers: dict[str, str],
+    *,
+    title: str,
+    summary: str,
+    community_label: str,
+    keywords: list[str],
+    detail_url: str,
+    sources: list[dict],
+    lines: list[str],
+    plain_body: str,
+    secret: str | None,
+    ts: int,
+    payload: dict,
+) -> tuple[str, dict[str, str], bytes]:
+    if provider == "bark":
+        return _build_bark_request(
+            target_url, headers, title=title, body=plain_body, detail_url=detail_url, group="AniSignal", secret=secret
+        )
+    if provider == "feishu":
+        md_lines = [*lines, f"[查看详情]({detail_url})"]
+        template = "orange" if payload.get("type") == "content_revision" else "blue"
+        return _build_feishu_request(
+            target_url, headers, title=title, content="\n".join(md_lines)[:3000], template=template, secret=secret, ts=ts
+        )
+    if provider == "dingtalk":
+        md_text = (f"### {title}\n\n" + "\n\n".join(lines) + f"\n\n[查看详情]({detail_url})")[:3000]
+        return _build_dingtalk_request(target_url, headers, title=title, md_text=md_text, secret=secret, ts=ts)
+    if provider == "wecom":
+        md_text = (f"**{title}**\n" + "\n".join(lines) + f"\n[查看详情]({detail_url})")[:3500]
+        return _json_response(target_url, headers, {"msgtype": "markdown", "markdown": {"content": md_text}})
     if provider == "discord":
         fields = []
         if community_label:
@@ -350,22 +401,13 @@ def build_webhook_request(
         }
         if fields:
             embed["fields"] = fields
-        body_obj = {"username": "AniSignal", "embeds": [embed]}
-        headers["Content-Type"] = "application/json; charset=utf-8"
-        return target_url, headers, json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
-
+        return _json_response(target_url, headers, {"username": "AniSignal", "embeds": [embed]})
     if provider == "ntfy":
-        # HTTP 头必须是 ASCII/latin-1，非 ASCII 标题用 RFC 2047 编码，ntfy 服务端原生支持解码。
-        headers["Title"] = Header(title[:160], "utf-8").encode(maxlinelen=998)
-        headers["Click"] = detail_url
-        headers["Tags"] = "bell"
-        headers["Content-Type"] = "text/plain; charset=utf-8"
-        if secret:
-            headers["Authorization"] = f"Bearer {secret}"
-        return target_url, headers, plain_body[:2000].encode("utf-8")
+        return _build_ntfy_request(
+            target_url, headers, title=title, body=plain_body, detail_url=detail_url, tag="bell", secret=secret
+        )
 
-    # generic JSON
-    body_obj = {
+    body_obj: dict = {
         "source": "anisignal",
         "type": payload.get("type") or "event_update",
         "timestamp": ts,
@@ -389,18 +431,58 @@ def build_webhook_request(
             "change_label": payload.get("change_label"),
             "change_lines": payload.get("change_lines") or [],
         }
-    raw_bytes = json.dumps(body_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    headers["Content-Type"] = "application/json; charset=utf-8"
-    if secret:
-        ts_str = str(ts)
-        sig = hmac.new(
-            secret.encode("utf-8"),
-            f"{ts_str}.".encode("utf-8") + raw_bytes,
-            hashlib.sha256,
-        ).hexdigest()
-        headers["X-AniSignal-Timestamp"] = ts_str
-        headers["X-AniSignal-Signature"] = f"sha256={sig}"
+    target_url, headers, raw_bytes = _json_response(target_url, headers, body_obj, compact=True)
+    _apply_webhook_signature(headers, raw_bytes, secret, ts)
     return target_url, headers, raw_bytes
+
+
+def build_webhook_request(
+    provider: str,
+    url: str,
+    secret: str | None,
+    payload: dict,
+    *,
+    now_ts: int | None = None,
+) -> tuple[str, dict[str, str], bytes]:
+    """按不同推送渠道构造 (target_url, headers, body_bytes)。"""
+    ts = int(time.time()) if now_ts is None else int(now_ts)
+    title = _plain(payload.get("title") or "AniSignal 通知")[:160]
+    summary = _plain(payload.get("summary") or payload.get("note") or "")[:600]
+    community_label = _plain(payload.get("community_label") or payload.get("community") or "")
+    keywords = [str(k) for k in (payload.get("keywords") or []) if k]
+    detail_url = _safe_url(payload.get("url")) or get_settings().public_base_url.rstrip("/")
+    sources = payload.get("sources") or []
+    headers: dict[str, str] = {"User-Agent": "AniSignal-Webhook/1.0"}
+
+    # 周期报告（日报 / 周报）：各渠道启用完整结构化 Markdown 卡片 / Embed 呈现
+    if payload.get("type") == "periodic_report":
+        return _build_periodic_report_request(
+            provider, url, headers,
+            title=title, community_label=community_label, detail_url=detail_url,
+            secret=secret, ts=ts, payload=payload,
+        )
+
+    lines: list[str] = []
+    if community_label:
+        lines.append(f"分区：{community_label}")
+    if keywords:
+        lines.append(f"命中词：{'、'.join(keywords)}")
+    if summary:
+        lines.append(summary)
+    if sources:
+        top = sources[0]
+        src_title = _plain(top.get("title") or "")[:120]
+        src_name = _plain(top.get("source") or "")
+        if src_title:
+            lines.append(f"来源：{src_title}" + (f"（{src_name}）" if src_name else ""))
+    plain_body = "\n".join(lines) or title
+
+    return _build_standard_event_request(
+        provider, url, headers,
+        title=title, summary=summary, community_label=community_label, keywords=keywords,
+        detail_url=detail_url, sources=sources, lines=lines, plain_body=plain_body,
+        secret=secret, ts=ts, payload=payload,
+    )
 
 
 async def send_webhook_http(
@@ -548,6 +630,190 @@ def _event_payload(
     }
 
 
+async def _enqueue_webhook_delivery(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    wh: UserWebhook,
+    dedupe_key: str,
+    subject: str,
+    payload: dict,
+    matched_keywords: list[str],
+    content_ids: list[int],
+    pending_sends: list[tuple[int, int, str, str, str | None, dict]],
+    stats: dict[str, int],
+) -> None:
+    if await session.scalar(
+        select(NotificationDelivery.id).where(NotificationDelivery.dedupe_key == dedupe_key)
+    ):
+        return
+    allowed = await claim_notification(session, user_id)
+    delivery = NotificationDelivery(
+        user_id=user_id,
+        kind="webhook",
+        source="schedule",
+        period_date=beijing_today(),
+        dedupe_key=dedupe_key,
+        status="sending" if allowed else "skipped",
+        subject=subject[:255],
+        body=payload["summary"][:2000],
+        matched_keywords=matched_keywords,
+        content_ids=content_ids,
+        error=None if allowed else QUOTA_EXHAUSTED,
+    )
+    session.add(delivery)
+    await session.flush()
+    if allowed:
+        pending_sends.append((delivery.id, wh.id, wh.provider, wh.url, wh.secret, payload))
+    else:
+        stats["skipped"] += 1
+
+
+async def _collect_event_webhook_deliveries(
+    session: AsyncSession,
+    user: User,
+    event_webhooks: list[UserWebhook],
+    pending_sends: list[tuple[int, int, str, str, str | None, dict]],
+    stats: dict[str, int],
+) -> None:
+    if user.webhook_notification_cursor is None:
+        user.webhook_notification_cursor = (
+            await session.scalar(select(EventRevision.id).order_by(EventRevision.id.desc()).limit(1))
+            or 0
+        )
+        return
+    revisions = list(
+        await session.scalars(
+            select(EventRevision)
+            .where(EventRevision.id > user.webhook_notification_cursor)
+            .order_by(EventRevision.id)
+            .limit(200)
+        )
+    )
+    if not revisions:
+        return
+    by_event = {row.event_id: row for row in revisions if _business_revision(row)}
+    for event_id, revision in by_event.items():
+        event = await session.get(Event, event_id)
+        if not event or not _important(event):
+            continue
+        kw_items: list[dict] | None = None
+        all_sources: list[dict] | None = None
+        for wh in event_webhooks:
+            if wh.events_mode == "keywords":
+                if kw_items is None:
+                    kw_items = await _matching_items(session, user, event)
+                if not kw_items:
+                    continue
+                matched_kws = sorted({k for item in kw_items for k in item["keywords"]})
+                sources = [
+                    {
+                        "id": item["id"],
+                        "title": item["title"],
+                        "source": item.get("source") or item["platform"],
+                        "url": _safe_url(item.get("url")),
+                    }
+                    for item in kw_items[:3]
+                ]
+                content_ids = [item["id"] for item in kw_items]
+            else:
+                if not _event_matches_preferences(user, event):
+                    continue
+                if all_sources is None:
+                    all_sources = await _event_sources(session, event.id)
+                matched_kws = []
+                sources = all_sources
+                content_ids = [s["id"] for s in sources]
+            payload = _event_payload(event, revision, keywords=matched_kws, sources=sources)
+            await _enqueue_webhook_delivery(
+                session,
+                user_id=user.id,
+                wh=wh,
+                dedupe_key=f"webhook:{wh.id}:{event.id}:{revision.id}",
+                subject=f"{wh.name} · {event.title}",
+                payload=payload,
+                matched_keywords=matched_kws,
+                content_ids=content_ids,
+                pending_sends=pending_sends,
+                stats=stats,
+            )
+    user.webhook_notification_cursor = revisions[-1].id
+
+
+async def _collect_revision_webhook_deliveries(
+    session: AsyncSession,
+    user: User,
+    revision_webhooks: list[UserWebhook],
+    pending_sends: list[tuple[int, int, str, str, str | None, dict]],
+    stats: dict[str, int],
+) -> None:
+    if user.webhook_revision_cursor is None:
+        user.webhook_revision_cursor = (
+            await session.scalar(select(ContentVersion.id).order_by(ContentVersion.id.desc()).limit(1))
+            or 0
+        )
+        return
+    prefs = user.feed_preferences or {}
+    blocks = account_blocks(user)
+    rev_events, max_ver_id = await load_official_revision_events(
+        session,
+        after_version_id=user.webhook_revision_cursor,
+        communities=prefs.get("communities") or None,
+        exclude_keywords=prefs.get("exclude_keywords") or None,
+        limit=100,
+    )
+    for item in rev_events:
+        if not prefs.get("communities") and item["community"] in blocks.communities:
+            continue
+        payload = revision_webhook_payload(item)
+        for wh in revision_webhooks:
+            await _enqueue_webhook_delivery(
+                session,
+                user_id=user.id,
+                wh=wh,
+                dedupe_key=f"webhook-rev:{wh.id}:{item['content_id']}:{item['version_id']}",
+                subject=f"{wh.name} · 官方修订 · {item['title']}",
+                payload=payload,
+                matched_keywords=[],
+                content_ids=[item["content_id"]],
+                pending_sends=pending_sends,
+                stats=stats,
+            )
+    if max_ver_id > user.webhook_revision_cursor:
+        user.webhook_revision_cursor = max_ver_id
+
+
+async def _dispatch_pending_webhooks(
+    session: AsyncSession,
+    pending_sends: list[tuple[int, int, str, str, str | None, dict]],
+    stats: dict[str, int],
+) -> None:
+    # 行锁释放后受控并发外发 HTTP 请求（最多 5 并发），单条超时不再拖死整批；最后统一顺序回写库状态。
+    sem = asyncio.Semaphore(5)
+
+    async def _dispatch(item):
+        delivery_id, wh_id, provider, url, secret, payload = item
+        async with sem:
+            ok, _status_code, error = await send_webhook_http(provider, url, secret, payload)
+        return delivery_id, wh_id, ok, error
+
+    outcomes = await asyncio.gather(*(_dispatch(item) for item in pending_sends))
+    for delivery_id, wh_id, ok, error in outcomes:
+        delivery = await session.get(NotificationDelivery, delivery_id, populate_existing=True)
+        wh = await session.get(UserWebhook, wh_id, populate_existing=True)
+        now_dt = utcnow()
+        if delivery is not None:
+            delivery.status = "sent" if ok else "failed"
+            delivery.error = error
+            delivery.sent_at = now_dt if ok else None
+        if wh is not None:
+            wh.last_status = "ok" if ok else "failed"
+            wh.last_error = error
+            wh.last_sent_at = now_dt
+        stats["sent" if ok else "failed"] += 1
+    await session.commit()
+
+
 async def run_webhook_notifications(session: AsyncSession) -> dict:
     """扫描已启用 Webhook 的活跃验证用户，按游标推送新发生的重要事件变化。"""
     user_ids = list(
@@ -584,174 +850,13 @@ async def run_webhook_notifications(session: AsyncSession) -> dict:
 
         # 先准备要发送的批次并推进游标，避免外部 HTTP 超时拖住 User 行锁。
         pending_sends: list[tuple[int, int, str, str, str | None, dict]] = []
-
         if event_webhooks:
-            if user.webhook_notification_cursor is None:
-                user.webhook_notification_cursor = (
-                    await session.scalar(
-                        select(EventRevision.id).order_by(EventRevision.id.desc()).limit(1)
-                    )
-                    or 0
-                )
-            else:
-                revisions = list(
-                    await session.scalars(
-                        select(EventRevision)
-                        .where(EventRevision.id > user.webhook_notification_cursor)
-                        .order_by(EventRevision.id)
-                        .limit(200)
-                    )
-                )
-                if revisions:
-                    by_event = {row.event_id: row for row in revisions if _business_revision(row)}
-                    for event_id, revision in by_event.items():
-                        event = await session.get(Event, event_id)
-                        if not event or not _important(event):
-                            continue
-                        kw_items: list[dict] | None = None
-                        all_sources: list[dict] | None = None
-
-                        for wh in event_webhooks:
-                            if wh.events_mode == "keywords":
-                                if kw_items is None:
-                                    kw_items = await _matching_items(session, user, event)
-                                if not kw_items:
-                                    continue
-                                matched_kws = sorted({k for item in kw_items for k in item["keywords"]})
-                                sources = [
-                                    {
-                                        "id": item["id"],
-                                        "title": item["title"],
-                                        "source": item.get("source") or item["platform"],
-                                        "url": _safe_url(item.get("url")),
-                                    }
-                                    for item in kw_items[:3]
-                                ]
-                                content_ids = [item["id"] for item in kw_items]
-                            else:
-                                if not _event_matches_preferences(user, event):
-                                    continue
-                                if all_sources is None:
-                                    all_sources = await _event_sources(session, event.id)
-                                matched_kws = []
-                                sources = all_sources
-                                content_ids = [s["id"] for s in sources]
-
-                            dedupe_key = f"webhook:{wh.id}:{event.id}:{revision.id}"
-                            if await session.scalar(
-                                select(NotificationDelivery.id).where(
-                                    NotificationDelivery.dedupe_key == dedupe_key
-                                )
-                            ):
-                                continue
-
-                            allowed = await claim_notification(session, user.id)
-                            payload = _event_payload(event, revision, keywords=matched_kws, sources=sources)
-                            delivery = NotificationDelivery(
-                                user_id=user.id,
-                                kind="webhook",
-                                source="schedule",
-                                period_date=beijing_today(),
-                                dedupe_key=dedupe_key,
-                                status="sending" if allowed else "skipped",
-                                subject=f"{wh.name} · {event.title}"[:255],
-                                body=payload["summary"][:2000],
-                                matched_keywords=matched_kws,
-                                content_ids=content_ids,
-                                error=None if allowed else QUOTA_EXHAUSTED,
-                            )
-                            session.add(delivery)
-                            await session.flush()
-                            if allowed:
-                                pending_sends.append(
-                                    (delivery.id, wh.id, wh.provider, wh.url, wh.secret, payload)
-                                )
-                            else:
-                                stats["skipped"] += 1
-
-                    user.webhook_notification_cursor = revisions[-1].id
-
+            await _collect_event_webhook_deliveries(session, user, event_webhooks, pending_sends, stats)
         if revision_webhooks:
-            if user.webhook_revision_cursor is None:
-                user.webhook_revision_cursor = (
-                    await session.scalar(
-                        select(ContentVersion.id).order_by(ContentVersion.id.desc()).limit(1)
-                    )
-                    or 0
-                )
-            else:
-                prefs = user.feed_preferences or {}
-                blocks = account_blocks(user)
-                rev_events, max_ver_id = await load_official_revision_events(
-                    session,
-                    after_version_id=user.webhook_revision_cursor,
-                    communities=prefs.get("communities") or None,
-                    exclude_keywords=prefs.get("exclude_keywords") or None,
-                    limit=100,
-                )
-                for item in rev_events:
-                    if not prefs.get("communities") and item["community"] in blocks.communities:
-                        continue
-                    payload = revision_webhook_payload(item)
-                    for wh in revision_webhooks:
-                        dedupe_key = f"webhook-rev:{wh.id}:{item['content_id']}:{item['version_id']}"
-                        if await session.scalar(
-                            select(NotificationDelivery.id).where(
-                                NotificationDelivery.dedupe_key == dedupe_key
-                            )
-                        ):
-                            continue
-                        allowed = await claim_notification(session, user.id)
-                        delivery = NotificationDelivery(
-                            user_id=user.id,
-                            kind="webhook",
-                            source="schedule",
-                            period_date=beijing_today(),
-                            dedupe_key=dedupe_key,
-                            status="sending" if allowed else "skipped",
-                            subject=f"{wh.name} · 官方修订 · {item['title']}"[:255],
-                            body=payload["summary"][:2000],
-                            matched_keywords=[],
-                            content_ids=[item["content_id"]],
-                            error=None if allowed else QUOTA_EXHAUSTED,
-                        )
-                        session.add(delivery)
-                        await session.flush()
-                        if allowed:
-                            pending_sends.append(
-                                (delivery.id, wh.id, wh.provider, wh.url, wh.secret, payload)
-                            )
-                        else:
-                            stats["skipped"] += 1
-                if max_ver_id > user.webhook_revision_cursor:
-                    user.webhook_revision_cursor = max_ver_id
-
+            await _collect_revision_webhook_deliveries(session, user, revision_webhooks, pending_sends, stats)
         await session.commit()
 
-        # 行锁释放后受控并发外发 HTTP 请求（最多 5 并发），单条超时不再拖死整批；最后统一顺序回写库状态。
         if pending_sends:
-            sem = asyncio.Semaphore(5)
-
-            async def _dispatch(item):
-                delivery_id, wh_id, provider, url, secret, payload = item
-                async with sem:
-                    ok, _status_code, error = await send_webhook_http(provider, url, secret, payload)
-                return delivery_id, wh_id, ok, error
-
-            outcomes = await asyncio.gather(*(_dispatch(item) for item in pending_sends))
-            for delivery_id, wh_id, ok, error in outcomes:
-                delivery = await session.get(NotificationDelivery, delivery_id, populate_existing=True)
-                wh = await session.get(UserWebhook, wh_id, populate_existing=True)
-                now_dt = utcnow()
-                if delivery is not None:
-                    delivery.status = "sent" if ok else "failed"
-                    delivery.error = error
-                    delivery.sent_at = now_dt if ok else None
-                if wh is not None:
-                    wh.last_status = "ok" if ok else "failed"
-                    wh.last_error = error
-                    wh.last_sent_at = now_dt
-                stats["sent" if ok else "failed"] += 1
-            await session.commit()
+            await _dispatch_pending_webhooks(session, pending_sends, stats)
 
     return stats

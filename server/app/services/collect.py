@@ -39,7 +39,7 @@ from app.db import SessionLocal
 from app.models import CollectRun, CollectTarget, Platform, Product, RawContent, RunStatus, Source
 from app.services.ingest import IngestStats, ingest_items
 from app.services.collector_proxy import fetch_with_fallback, configure_collector, redact_proxy
-from app.services.queue import AI_QUEUE_NAME, enqueue_review_jobs
+from app.services.ai_jobs import AI_QUEUE_NAME, enqueue_review_jobs
 from app.services.product_matching import matches_product_text
 
 logger = logging.getLogger(__name__)
@@ -368,6 +368,425 @@ async def run_collection(redis, target_id: int) -> dict:
             await _release_lock(redis, lock_key, lock_token)
 
 
+def _sync_http_cache(target: CollectTarget, last_http_cache: dict | None) -> None:
+    if not last_http_cache:
+        return
+    next_cfg = dict(target.config or {})
+    if next_cfg.get("_http_cache") != last_http_cache:
+        next_cfg["_http_cache"] = last_http_cache
+        target.config = next_cfg
+
+
+async def _configure_collector_for_target(
+    collector,
+    session,
+    target: CollectTarget,
+    *,
+    redis,
+    product: Product | None,
+    is_news: bool,
+) -> None:
+    if isinstance(collector, RssCollector):
+        collector.source_config = {**(target.config or {}), "name": target.display_name, "feed_url": target.target_value}
+    elif isinstance(collector, (WebPageCollector, GithubCollector)):
+        collector.source_config = {
+            **(target.config or {}),
+            "name": target.display_name,
+            "is_official": target.is_official,
+        }
+    elif isinstance(collector, MiyousheCollector):
+        collector.set_community(target.community)
+    elif isinstance(collector, BilibiliCollector):
+        if hasattr(collector, "set_cookies"):
+            from app.services.bilibili_session import get_db_cookies
+
+            collector.set_cookies(await get_db_cookies(session))
+        if is_news:
+            collector.newest_first = True
+        elif target.target_type == "keyword_search":
+            # 周边要找的是新出现的开箱，默认排序每次都拿回同一批老视频。
+            collector.search_by_date = product is not None
+            watch_terms = product.watch_terms if product is not None else None
+            collector.detail_filter = lambda item: bool(
+                filter_relevant([dict(item)], target, product_watch_terms=watch_terms)[0]
+            )
+    elif isinstance(collector, XCollector):
+        collector.redis = redis
+    elif isinstance(collector, XiaoheiheCollector):
+        from app.services.settings import get_effective_xiaoheihe
+
+        collector.redis = redis
+        collector.configure(await get_effective_xiaoheihe(session))
+
+
+async def _enrich_fetched_items(
+    session,
+    collector,
+    target: CollectTarget,
+    fetch_result,
+    proxy_url: str | None,
+) -> None:
+    if isinstance(collector, RssCollector):
+        from app.services.rss_body import enrich_items
+
+        await enrich_items(session, collector, fetch_result.items)
+        return
+
+    if isinstance(collector, WebPageCollector):
+        _sync_http_cache(target, collector.last_http_cache)
+        if target.target_type == "list_watch" and fetch_result.items and target.web_config.get("fetch_body", True):
+            item_ids = [str(item.get("id") or "") for item in fetch_result.items if item.get("id")]
+            existing_ids = set(
+                (
+                    await session.scalars(
+                        select(RawContent.external_id).where(
+                            RawContent.platform == "web_page",
+                            RawContent.external_id.in_(item_ids),
+                        )
+                    )
+                ).all()
+            ) if item_ids else set()
+            await enrich_list_items(fetch_result.items, existing_ids=existing_ids, proxy_url=proxy_url)
+        return
+
+    if not isinstance(collector, GithubCollector):
+        return
+    _sync_http_cache(target, collector.last_http_cache)
+    if fetch_result.fetch_kind != "github_trending" or not fetch_result.items:
+        return
+
+    from app.collectors.github_trending import enrich_trending_items_with_readme
+    from app.models import ContentVersion
+
+    ext_ids = [str(item.get("id") or "") for item in fetch_result.items if item.get("id")]
+    existing_rows = (
+        await session.execute(
+            select(RawContent.external_id, ContentVersion.normalized_json)
+            .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
+            .where(RawContent.platform == "github", RawContent.external_id.in_(ext_ids))
+        )
+    ).all() if ext_ids else []
+    existing_readme_by_repo = {
+        str(((norm or {}).get("extra") or {}).get("repo") or "").lower(): str(
+            ((norm or {}).get("extra") or {}).get("readme") or ""
+        )
+        for _ext, norm in existing_rows
+        if ((norm or {}).get("extra") or {}).get("readme")
+    }
+    # 复用已入库仓库的 README，既免重复抓网，也防止后续版本更新时把已存 README 冲空
+    for item in fetch_result.items:
+        rkey = str(item.get("repo") or "").lower()
+        if rkey in existing_readme_by_repo and not item.get("readme"):
+            item["readme"] = existing_readme_by_repo[rkey]
+    await enrich_trending_items_with_readme(
+        fetch_result.items,
+        skip_repos=set(existing_readme_by_repo),
+        proxy_url=proxy_url,
+    )
+
+
+async def _filter_fetched_items(
+    session, target: CollectTarget, items: list[dict], product: Product | None
+) -> tuple[list[dict], int, int]:
+    items_fetched = len(items)
+    kept, filtered_out = filter_relevant(
+        items, target, product_watch_terms=product.watch_terms if product is not None else None
+    )
+    if (target.platform == "youtube" or _is_merch_source(target)) and kept:
+        # 标题后续改成另一游戏时，也不能经新分区目标更新已有异区证据。
+        other_owned = set((await session.scalars(select(RawContent.external_id).where(
+            RawContent.platform == "youtube",
+            RawContent.external_id.in_([str(item.get("id") or "") for item in kept]),
+            RawContent.community != target.community,
+            # 已删除分区遗留的内容不算“异区证据”，交给入库时改归当前分区。
+            RawContent.community.in_(list(COMMUNITIES)),
+        ))).all())
+        still_kept = [item for item in kept if str(item.get("id") or "") not in other_owned]
+        filtered_out += len(kept) - len(still_kept)
+        kept = still_kept
+
+    if not filtered_out and target.target_type in ("keyword_search", "account_videos", "account_dynamics"):
+        # 未配置过滤时也打关键词溯源标
+        label = (
+            [target.target_value] if target.target_type == "keyword_search"
+            else [target.display_name or target.target_value]
+        )
+        for item in kept:
+            item.setdefault("_matched_keywords", label)
+    if filtered_out:
+        logger.info("target %s: %s items filtered by relevance rules", target.id, filtered_out)
+    return kept, items_fetched, filtered_out
+
+
+async def _save_collector_side_artifacts(
+    session,
+    collector,
+    target: CollectTarget,
+    run: CollectRun,
+    *,
+    target_id: int,
+    run_id: int,
+    postprocess_errors: list[str],
+) -> tuple[CollectTarget, CollectRun]:
+    if isinstance(collector, GithubCollector) and collector.last_trending_edition:
+        from app.schemas.ids import git_item_id
+        from app.services.git_trending import save_trending_edition
+
+        try:
+            ed = collector.last_trending_edition
+            ext_to_repo = {
+                git_item_id(str(e["repo"]), "trending", "repo"): str(e["repo"]).lower()
+                for e in ed["entries"] if e.get("repo")
+            }
+            id_rows = (
+                await session.execute(
+                    select(RawContent.external_id, RawContent.id).where(
+                        RawContent.platform == "github",
+                        RawContent.external_id.in_(list(ext_to_repo)),
+                    )
+                )
+            ).all() if ext_to_repo else []
+            repo_to_id = {ext_to_repo[ext]: rid for ext, rid in id_rows if ext in ext_to_repo}
+            await save_trending_edition(
+                session,
+                community=target.community,
+                period=ed["period"],
+                language=ed.get("language") or "",
+                entries=ed["entries"],
+                repo_to_content_id=repo_to_id,
+            )
+            await session.commit()
+        except Exception as exc:  # noqa: BLE001 - 刊物归档失败不阻断采集主链路
+            postprocess_errors.append(f"git trending edition failed: {type(exc).__name__}: {exc}")
+            logger.warning("git trending edition save failed for target %s", target.id, exc_info=True)
+            await session.rollback()
+            target = await session.get(CollectTarget, target_id)
+            run = await session.get(CollectRun, run_id)
+
+    if isinstance(collector, SteamCollector) and collector.last_snapshot:
+        from app.services.steam import save_steam_snapshot
+
+        try:
+            await save_steam_snapshot(session, target.community, collector.last_snapshot)
+            await session.commit()
+        except Exception as exc:  # noqa: BLE001 - 遥测快照落库失败不得阻断官方公告采集
+            postprocess_errors.append(f"steam snapshot failed: {type(exc).__name__}: {exc}")
+            logger.warning("steam snapshot save failed for target %s", target.id, exc_info=True)
+            await session.rollback()
+            target = await session.get(CollectTarget, target_id)
+            run = await session.get(CollectRun, run_id)
+
+    return target, run
+
+
+async def _enqueue_feed_and_news_jobs(
+    session,
+    redis,
+    target: CollectTarget,
+    *,
+    domain: str,
+    is_news: bool,
+    fetch_items: list[dict],
+    stats: IngestStats,
+) -> None:
+    if not hasattr(redis, "enqueue_job"):
+        return
+    if is_news:
+        from app.services.ai_news import pending_news_ids
+
+        # 审核服务临时失败后，下轮仍能补审未完成的候选。
+        external_ids = [str(item.get("bvid") or item.get("id") or "") for item in fetch_items]
+        pending_ids = await pending_news_ids(session, external_ids=external_ids)
+        if pending_ids:
+            await enqueue_review_jobs(redis, pending_ids)
+    if domain == "feed" and stats.touched_content_ids:
+        from app.services.ai_jobs import enqueue_brief_jobs
+        from app.services.content_brief import is_brief_eligible
+
+        touched_rows = (
+            await session.execute(
+                select(RawContent.id, RawContent.platform, RawContent.content_type).where(
+                    RawContent.id.in_(stats.touched_content_ids),
+                    RawContent.hidden.is_(False),
+                )
+            )
+        ).all()
+        brief_ids = [
+            cid for cid, plat, ctype in touched_rows
+            if is_brief_eligible(target.community, plat, ctype)
+        ]
+        if brief_ids:
+            await enqueue_brief_jobs(redis, brief_ids)
+
+
+async def _run_game_postprocess(
+    session,
+    redis,
+    collector_factory,
+    target: CollectTarget,
+    run: CollectRun,
+    *,
+    target_id: int,
+    run_id: int,
+    domain: str,
+    fetch_kind: str,
+    proxy_url: str | None,
+    stats: IngestStats,
+    postprocess_errors: list[str],
+) -> tuple[CollectTarget, CollectRun]:
+    backfilled_communities: set[str] = set()
+    if fetch_kind == "bilibili_dynamics":
+        try:
+            repair_collector = collector_factory()
+            configure_collector(repair_collector, proxy_url)
+            await _backfill_empty_draw_dynamics(
+                session, repair_collector, touched_communities=backfilled_communities
+            )
+        except Exception as exc:  # noqa: BLE001 - 回填失败不影响本轮采集
+            postprocess_errors.append(f"dynamic backfill failed: {type(exc).__name__}: {exc}")
+            logger.warning("empty DRAW backfill failed", exc_info=True)
+
+    if domain != "game":
+        return target, run
+
+    match_stats = None
+    if stats.touched_content_ids:
+        from app.services.similarity import match_official_contents
+
+        try:
+            match_stats = await match_official_contents(session, stats.touched_content_ids)
+            logger.info(
+                "official matching: candidates=%s decisions=%s positives=%s failed=%s",
+                match_stats.candidates,
+                match_stats.decisions,
+                match_stats.positive,
+                match_stats.failed_batches,
+            )
+            if match_stats.failed_batches:
+                postprocess_errors.append(f"official content matching failed: {match_stats.failed_batches} batches")
+        except Exception as exc:  # noqa: BLE001 - AI 匹配不得阻断采集主链路
+            postprocess_errors.append(f"official content matching failed: {type(exc).__name__}: {exc}")
+            logger.exception("official content matching failed")
+
+    if not (stats.items_new or stats.items_updated or (match_stats and match_stats.decisions)):
+        return target, run
+
+    # 按涉及分区聚合，避免单目标采集加载全库 14 个游戏分区内容并锁全表商品。
+    # 先结束旧事务：可重复读下，取到聚合锁后仍读旧快照，看不到上一轮刚写入的证据。
+    agg_communities = {target.community, *backfilled_communities}
+    await session.commit()
+    agg = await _aggregate_with_retry(session, communities=agg_communities)
+    # 重试前的回滚会让已加载的对象过期，异步会话里不能再懒加载。
+    target = await session.get(CollectTarget, target_id)
+    run = await session.get(CollectRun, run_id)
+    logger.info(
+        "aggregation: events_created=%s evidences=%s revisions=%s stages=%s",
+        agg.events_created, agg.evidences_added, agg.revisions_written, agg.stage_advances,
+    )
+    if hasattr(redis, "enqueue_job"):
+        for event_id in agg.touched_event_ids:
+            await redis.enqueue_job("summarize_event", event_id, _queue_name=AI_QUEUE_NAME)
+        foreign = target.platform in ("youtube", "kuro_global", "x", "steam") or (
+            target.platform == "game_official" and get_community(target.community).official_notice_region == "global"
+        )
+        if foreign:
+            for content_id in stats.touched_content_ids:
+                await redis.enqueue_job("translate_content", content_id, _queue_name=AI_QUEUE_NAME)
+        if stats.touched_content_ids:
+            await enqueue_review_jobs(redis, stats.touched_content_ids)
+    return target, run
+
+
+async def _finalize_collection_run(
+    session,
+    redis,
+    target: CollectTarget,
+    run: CollectRun,
+    *,
+    target_id: int,
+    run_id: int,
+    collector,
+    stats: IngestStats | None,
+    items_fetched: int,
+    items_filtered: int,
+    error_text: str | None,
+    postprocess_errors: list[str],
+    retry_at: datetime | None,
+) -> dict:
+    if not session.is_active:
+        # 可选回填/匹配可能吞掉了数据库异常，但失败事务不能继续写健康记录。
+        await session.rollback()
+        target = await session.get(CollectTarget, target_id)
+        run = await session.get(CollectRun, run_id)
+    if collector is not None:
+        from app.services.custom_policy import record_collection_requests
+
+        try:
+            await record_collection_requests(session, target.platform, getattr(collector, "request_count", 0))
+        except Exception:  # noqa: BLE001 - 计数失败不能挡住本轮的健康记录
+            logger.warning("collection request accounting failed", exc_info=True)
+            await session.rollback()
+            target = await session.get(CollectTarget, target_id)
+            run = await session.get(CollectRun, run_id)
+
+    now = utcnow()
+    target.last_run_at = now
+    run.finished_at = now
+    run.items_found = stats.items_found if stats else 0
+    run.items_new = stats.items_new if stats else 0
+    run.items_fetched = items_fetched
+    run.items_filtered = items_filtered
+    run.items_updated = stats.items_updated if stats else 0
+    run.parse_failed = stats.parse_failed if stats else 0
+    run.official_items = stats.official_items if stats else 0
+    run.community_items = stats.community_items if stats else 0
+    run.duration_ms = max(0, int((now - run.started_at).total_seconds() * 1000))
+
+    errors = ([error_text] if error_text else []) + postprocess_errors + (stats.errors[:3] if stats else [])
+    run.error = "; ".join(errors) or None
+    all_parse_failed = bool(stats and stats.items_found and stats.parse_failed == stats.items_found)
+    if retry_at is not None:
+        run.status = RunStatus.SKIPPED
+        # 冷却不累加失败；X 在冷却结束后随机恢复，避免所有账号同时到期。
+        if target.platform == "x":
+            target.next_run_at = max(
+                retry_at + timedelta(seconds=random.uniform(60, 600)),
+                next_run_with_jitter(target, now),
+            )
+        else:
+            target.next_run_at = max(retry_at, now + timedelta(minutes=target.interval_minutes))
+    elif stats is not None and not all_parse_failed:
+        run.status = RunStatus.PARTIAL if errors or stats.parse_failed else RunStatus.SUCCESS
+        target.last_success_at = now
+        target.consecutive_failures = 0
+        target.last_error = run.error
+    else:
+        run.status = RunStatus.FAILED
+        target.consecutive_failures += 1
+        target.last_error = run.error
+    if retry_at is None:
+        # 调度前的预约只防重复投递；完成后按本轮结果恢复周期或退避。
+        target.next_run_at = next_run_with_jitter(target, now)
+
+    from app.services.statistics import record_collection_stat
+
+    await record_collection_stat(session, run)
+    await session.commit()
+    if hasattr(redis, "delete"):
+        try:
+            await redis.delete(*(f"statistics:v1:{days}" for days in (7, 30, 90, 365)))
+        except Exception:  # noqa: BLE001 - 缓存失效失败不阻断采集结果
+            logger.warning("statistics cache invalidation failed", exc_info=True)
+    return {
+        "run_id": run.id,
+        "status": run.status,
+        "items_found": run.items_found,
+        "items_new": run.items_new,
+        "error": run.error,
+        "retry_at": target.next_run_at if retry_at is not None else None,
+    }
+
+
 async def _run_collection_unlocked(redis, target_id: int) -> dict:
     """执行一次采集。redis 为 arq Redis 池（复用连接，也用于平台间隔）。"""
     settings = get_settings()
@@ -379,8 +798,11 @@ async def _run_collection_unlocked(redis, target_id: int) -> dict:
         if _is_merch_source(target):
             # 这些账号过去可能已通过社区搜索入库；即便本轮都是抽奖而被过滤，
             # 已核验的账号身份也要同步更新，避免被商品发现的官方身份筛选漏掉。
-            await session.execute(update(Source).where(Source.platform == "bilibili",
-                Source.external_id == target.target_value, Source.identity != "official").values(identity="official"))
+            await session.execute(update(Source).where(
+                Source.platform == "bilibili",
+                Source.external_id == target.target_value,
+                Source.identity != "official",
+            ).values(identity="official"))
 
         run = CollectRun(target_id=target.id, started_at=utcnow(), status=RunStatus.RUNNING)
         session.add(run)
@@ -401,48 +823,17 @@ async def _run_collection_unlocked(redis, target_id: int) -> dict:
                 raise CollectError(f"no collector for platform {target.platform}")
             collector = collector_factory()
             from app.services.custom_policy import claim_collection_budget
+            from app.communities import sync_communities
+
             product = await session.scalar(select(Product).where(Product.monitor_target_id == target.id))
             await claim_collection_budget(session, target.platform, low_priority=product is not None)
-            if isinstance(collector, RssCollector):
-                collector.source_config = {**(target.config or {}), "name": target.display_name, "feed_url": target.target_value}
-            if isinstance(collector, WebPageCollector):
-                collector.source_config = {
-                    **(target.config or {}),
-                    "name": target.display_name,
-                    "is_official": target.is_official,
-                }
-            if isinstance(collector, GithubCollector):
-                collector.source_config = {
-                    **(target.config or {}),
-                    "name": target.display_name,
-                    "is_official": target.is_official,
-                }
-            if isinstance(collector, MiyousheCollector):
-                collector.set_community(target.community)
-            from app.communities import sync_communities
             await sync_communities(session)
             domain = get_community(target.community).domain
             is_news = domain == "news"
-            if isinstance(collector, BilibiliCollector):
-                if hasattr(collector, "set_cookies"):
-                    from app.services.bilibili_session import get_db_cookies
+            await _configure_collector_for_target(
+                collector, session, target, redis=redis, product=product, is_news=is_news
+            )
 
-                    collector.set_cookies(await get_db_cookies(session))
-                if is_news:
-                    collector.newest_first = True
-                elif target.target_type == "keyword_search":
-                    # 周边要找的是新出现的开箱，默认排序每次都拿回同一批老视频。
-                    collector.search_by_date = product is not None
-                    watch_terms = product.watch_terms if product is not None else None
-                    collector.detail_filter = lambda item: bool(
-                        filter_relevant([dict(item)], target, product_watch_terms=watch_terms)[0])
-            if isinstance(collector, XCollector):
-                collector.redis = redis
-            if isinstance(collector, XiaoheiheCollector):
-                from app.services.settings import get_effective_xiaoheihe
-
-                collector.redis = redis
-                collector.configure(await get_effective_xiaoheihe(session))
             async def fetch():
                 if isinstance(collector, XCollector):
                     return await collector.fetch(target.target_type, target.target_value, settings.collect_limit)
@@ -455,103 +846,14 @@ async def _run_collection_unlocked(redis, target_id: int) -> dict:
                 )
                 async with platform_slot(redis, target.platform, min_interval):
                     return await collector.fetch(target.target_type, target.target_value, settings.collect_limit)
+
             fetch_result = await fetch_with_fallback(collector, session, target.platform, fetch)
             proxy_url = collector.proxy_url
-            if isinstance(collector, RssCollector):
-                from app.services.rss_body import enrich_items
-                await enrich_items(session, collector, fetch_result.items)
-            if isinstance(collector, WebPageCollector):
-                if collector.last_http_cache:
-                    next_cfg = dict(target.config or {})
-                    if next_cfg.get("_http_cache") != collector.last_http_cache:
-                        next_cfg["_http_cache"] = collector.last_http_cache
-                        target.config = next_cfg
-                if (
-                    target.target_type == "list_watch"
-                    and fetch_result.items
-                    and target.web_config.get("fetch_body", True)
-                ):
-                    item_ids = [str(item.get("id") or "") for item in fetch_result.items if item.get("id")]
-                    existing_ids = set(
-                        (
-                            await session.scalars(
-                                select(RawContent.external_id).where(
-                                    RawContent.platform == "web_page",
-                                    RawContent.external_id.in_(item_ids),
-                                )
-                            )
-                        ).all()
-                    ) if item_ids else set()
-                    await enrich_list_items(
-                        fetch_result.items,
-                        existing_ids=existing_ids,
-                        proxy_url=proxy_url,
-                    )
-            if isinstance(collector, GithubCollector) and collector.last_http_cache:
-                next_cfg = dict(target.config or {})
-                if next_cfg.get("_http_cache") != collector.last_http_cache:
-                    next_cfg["_http_cache"] = collector.last_http_cache
-                    target.config = next_cfg
-            if isinstance(collector, GithubCollector) and fetch_result.fetch_kind == "github_trending" and fetch_result.items:
-                from app.collectors.github_trending import enrich_trending_items_with_readme
-                from app.models import ContentVersion
-
-                ext_ids = [str(item.get("id") or "") for item in fetch_result.items if item.get("id")]
-                existing_rows = (
-                    await session.execute(
-                        select(RawContent.external_id, ContentVersion.normalized_json)
-                        .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
-                        .where(RawContent.platform == "github", RawContent.external_id.in_(ext_ids))
-                    )
-                ).all() if ext_ids else []
-                existing_readme_by_repo = {
-                    str(((norm or {}).get("extra") or {}).get("repo") or "").lower(): str(
-                        ((norm or {}).get("extra") or {}).get("readme") or ""
-                    )
-                    for _ext, norm in existing_rows
-                    if ((norm or {}).get("extra") or {}).get("readme")
-                }
-                # 复用已入库仓库的 README，既免重复抓网，也防止后续版本更新时把已存 README 冲空
-                for item in fetch_result.items:
-                    rkey = str(item.get("repo") or "").lower()
-                    if rkey in existing_readme_by_repo and not item.get("readme"):
-                        item["readme"] = existing_readme_by_repo[rkey]
-                await enrich_trending_items_with_readme(
-                    fetch_result.items,
-                    skip_repos=set(existing_readme_by_repo),
-                    proxy_url=proxy_url,
-                )
-            items_fetched = len(fetch_result.items)
-            fetch_result.items, filtered_out = filter_relevant(
-                fetch_result.items, target,
-                product_watch_terms=product.watch_terms if product is not None else None,
+            await _enrich_fetched_items(session, collector, target, fetch_result, proxy_url)
+            fetch_result.items, items_fetched, items_filtered = await _filter_fetched_items(
+                session, target, fetch_result.items, product
             )
-            if (target.platform == "youtube" or _is_merch_source(target)) and fetch_result.items:
-                # 标题后续改成另一游戏时，也不能经新分区目标更新已有异区证据。
-                other_owned = set((await session.scalars(select(RawContent.external_id).where(
-                    RawContent.platform == "youtube",
-                    RawContent.external_id.in_([str(item.get("id") or "") for item in fetch_result.items]),
-                    RawContent.community != target.community,
-                    # 已删除分区遗留的内容不算“异区证据”，交给入库时改归当前分区。
-                    RawContent.community.in_(list(COMMUNITIES)),
-                ))).all())
-                kept = [item for item in fetch_result.items if str(item.get("id") or "") not in other_owned]
-                filtered_out += len(fetch_result.items) - len(kept)
-                fetch_result.items = kept
-            items_filtered = filtered_out
-            if not filtered_out and target.target_type in ("keyword_search", "account_videos", "account_dynamics"):
-                # 未配置过滤时也打关键词溯源标
-                label = (
-                    [target.target_value] if target.target_type == "keyword_search"
-                    else [target.display_name or target.target_value]
-                )
-                for item in fetch_result.items:
-                    item.setdefault("_matched_keywords", label)
-            if filtered_out:
-                logger.info(
-                    "target %s: %s items filtered by relevance rules",
-                    target.id, filtered_out,
-                )
+
             from app.services.ingest import target_source_external_id
 
             stats = await ingest_items(
@@ -565,133 +867,20 @@ async def _run_collection_unlocked(redis, target_id: int) -> dict:
                     else False
                 ),
             )
-            if isinstance(collector, GithubCollector) and collector.last_trending_edition:
-                from app.schemas.ids import git_item_id
-                from app.services.git_trending import save_trending_edition
-
-                try:
-                    ed = collector.last_trending_edition
-                    ext_to_repo = {
-                        git_item_id(str(e["repo"]), "trending", "repo"): str(e["repo"]).lower()
-                        for e in ed["entries"]
-                        if e.get("repo")
-                    }
-                    id_rows = (
-                        await session.execute(
-                            select(RawContent.external_id, RawContent.id).where(
-                                RawContent.platform == "github",
-                                RawContent.external_id.in_(list(ext_to_repo)),
-                            )
-                        )
-                    ).all() if ext_to_repo else []
-                    repo_to_id = {ext_to_repo[ext]: rid for ext, rid in id_rows if ext in ext_to_repo}
-                    await save_trending_edition(
-                        session,
-                        community=target.community,
-                        period=ed["period"],
-                        language=ed.get("language") or "",
-                        entries=ed["entries"],
-                        repo_to_content_id=repo_to_id,
-                    )
-                    await session.commit()
-                except Exception as exc:  # noqa: BLE001 - 刊物归档失败不阻断采集主链路
-                    postprocess_errors.append(f"git trending edition failed: {type(exc).__name__}: {exc}")
-                    logger.warning("git trending edition save failed for target %s", target.id, exc_info=True)
-                    await session.rollback()
-                    target = await session.get(CollectTarget, target_id)
-                    run = await session.get(CollectRun, run_id)
-            if isinstance(collector, SteamCollector) and collector.last_snapshot:
-                from app.services.steam import save_steam_snapshot
-
-                try:
-                    await save_steam_snapshot(session, target.community, collector.last_snapshot)
-                    await session.commit()
-                except Exception as exc:  # noqa: BLE001 - 遥测快照落库失败不得阻断官方公告采集
-                    postprocess_errors.append(f"steam snapshot failed: {type(exc).__name__}: {exc}")
-                    logger.warning("steam snapshot save failed for target %s", target.id, exc_info=True)
-                    await session.rollback()
-                    target = await session.get(CollectTarget, target_id)
-                    run = await session.get(CollectRun, run_id)
-            if is_news and hasattr(redis, "enqueue_job"):
-                from app.services.ai_news import pending_news_ids
-
-                # 审核服务临时失败后，下轮仍能补审未完成的候选。
-                external_ids = [str(item.get("bvid") or item.get("id") or "") for item in fetch_result.items]
-                pending_ids = await pending_news_ids(session, external_ids=external_ids)
-                if pending_ids:
-                    await enqueue_review_jobs(redis, pending_ids)
-            if domain == "feed" and stats.touched_content_ids and hasattr(redis, "enqueue_job"):
-                from app.services.content_brief import is_brief_eligible
-                from app.services.queue import enqueue_brief_jobs
-
-                touched_rows = (
-                    await session.execute(
-                        select(RawContent.id, RawContent.platform, RawContent.content_type).where(
-                            RawContent.id.in_(stats.touched_content_ids),
-                            RawContent.hidden.is_(False),
-                        )
-                    )
-                ).all()
-                brief_ids = [
-                    cid for cid, plat, ctype in touched_rows
-                    if is_brief_eligible(target.community, plat, ctype)
-                ]
-                if brief_ids:
-                    await enqueue_brief_jobs(redis, brief_ids)
-            backfilled_communities: set[str] = set()
-            if fetch_result.fetch_kind == "bilibili_dynamics":
-                try:
-                    repair_collector = collector_factory()
-                    configure_collector(repair_collector, proxy_url)
-                    await _backfill_empty_draw_dynamics(
-                        session, repair_collector, touched_communities=backfilled_communities
-                    )
-                except Exception as exc:  # noqa: BLE001 - 回填失败不影响本轮采集
-                    postprocess_errors.append(f"dynamic backfill failed: {type(exc).__name__}: {exc}")
-                    logger.warning("empty DRAW backfill failed", exc_info=True)
-            match_stats = None
-            if stats.touched_content_ids and domain == "game":
-                from app.services.similarity import match_official_contents
-
-                try:
-                    match_stats = await match_official_contents(
-                        session, stats.touched_content_ids
-                    )
-                    logger.info(
-                        "official matching: candidates=%s decisions=%s positives=%s failed=%s",
-                        match_stats.candidates,
-                        match_stats.decisions,
-                        match_stats.positive,
-                        match_stats.failed_batches,
-                    )
-                    if match_stats.failed_batches:
-                        postprocess_errors.append(f"official content matching failed: {match_stats.failed_batches} batches")
-                except Exception as exc:  # noqa: BLE001 - AI 匹配不得阻断采集主链路
-                    postprocess_errors.append(f"official content matching failed: {type(exc).__name__}: {exc}")
-                    logger.exception("official content matching failed")
-            if domain == "game" and (stats.items_new or stats.items_updated or (match_stats and match_stats.decisions)):
-                # 按涉及分区聚合，避免单目标采集加载全库 14 个游戏分区内容并锁全表商品。
-                # 先结束旧事务：可重复读下，取到聚合锁后仍读旧快照，看不到上一轮刚写入的证据。
-                agg_communities = {target.community, *backfilled_communities}
-                await session.commit()
-                agg = await _aggregate_with_retry(session, communities=agg_communities)
-                # 重试前的回滚会让已加载的对象过期，异步会话里不能再懒加载。
-                target = await session.get(CollectTarget, target_id)
-                run = await session.get(CollectRun, run_id)
-                logger.info(
-                    "aggregation: events_created=%s evidences=%s revisions=%s stages=%s",
-                    agg.events_created, agg.evidences_added, agg.revisions_written, agg.stage_advances,
-                )
-                if agg.touched_event_ids and hasattr(redis, "enqueue_job"):
-                    for event_id in agg.touched_event_ids:
-                        await redis.enqueue_job("summarize_event", event_id, _queue_name=AI_QUEUE_NAME)
-                foreign = target.platform in ("youtube", "kuro_global", "x", "steam") or (
-                    target.platform == "game_official" and get_community(target.community).official_notice_region == "global")
-                if foreign and hasattr(redis, "enqueue_job"):
-                    for content_id in stats.touched_content_ids:
-                        await redis.enqueue_job("translate_content", content_id, _queue_name=AI_QUEUE_NAME)
-                if stats.touched_content_ids and hasattr(redis, "enqueue_job"):
-                    await enqueue_review_jobs(redis, stats.touched_content_ids)
+            target, run = await _save_collector_side_artifacts(
+                session, collector, target, run,
+                target_id=target_id, run_id=run_id, postprocess_errors=postprocess_errors,
+            )
+            await _enqueue_feed_and_news_jobs(
+                session, redis, target,
+                domain=domain, is_news=is_news, fetch_items=fetch_result.items, stats=stats,
+            )
+            target, run = await _run_game_postprocess(
+                session, redis, collector_factory, target, run,
+                target_id=target_id, run_id=run_id, domain=domain,
+                fetch_kind=fetch_result.fetch_kind, proxy_url=proxy_url,
+                stats=stats, postprocess_errors=postprocess_errors,
+            )
         except CollectorDeferred as exc:
             retry_at = exc.retry_at
             error_text = str(exc)
@@ -704,76 +893,12 @@ async def _run_collection_unlocked(redis, target_id: int) -> dict:
             target = await session.get(CollectTarget, target_id)
             run = await session.get(CollectRun, run_id)
 
-        if not session.is_active:
-            # 可选回填/匹配可能吞掉了数据库异常，但失败事务不能继续写健康记录。
-            await session.rollback()
-            target = await session.get(CollectTarget, target_id)
-            run = await session.get(CollectRun, run_id)
-        if collector is not None:
-            from app.services.custom_policy import record_collection_requests
-
-            try:
-                await record_collection_requests(session, target.platform, getattr(collector, "request_count", 0))
-            except Exception:  # noqa: BLE001 - 计数失败不能挡住本轮的健康记录
-                logger.warning("collection request accounting failed", exc_info=True)
-                await session.rollback()
-                target = await session.get(CollectTarget, target_id)
-                run = await session.get(CollectRun, run_id)
-        now = utcnow()
-        target.last_run_at = now
-        run.finished_at = now
-        run.items_found = stats.items_found if stats else 0
-        run.items_new = stats.items_new if stats else 0
-        run.items_fetched = items_fetched
-        run.items_filtered = items_filtered
-        run.items_updated = stats.items_updated if stats else 0
-        run.parse_failed = stats.parse_failed if stats else 0
-        run.official_items = stats.official_items if stats else 0
-        run.community_items = stats.community_items if stats else 0
-        run.duration_ms = max(0, int((now - run.started_at).total_seconds() * 1000))
-
-        errors = ([error_text] if error_text else []) + postprocess_errors + (stats.errors[:3] if stats else [])
-        run.error = "; ".join(errors) or None
-        all_parse_failed = bool(stats and stats.items_found and stats.parse_failed == stats.items_found)
-        if retry_at is not None:
-            run.status = RunStatus.SKIPPED
-            # 冷却不累加失败；X 在冷却结束后随机恢复，避免所有账号同时到期。
-            if target.platform == "x":
-                target.next_run_at = max(
-                    retry_at + timedelta(seconds=random.uniform(60, 600)),
-                    next_run_with_jitter(target, now),
-                )
-            else:
-                target.next_run_at = max(retry_at, now + timedelta(minutes=target.interval_minutes))
-        elif stats is not None and not all_parse_failed:
-            run.status = RunStatus.PARTIAL if errors or stats.parse_failed else RunStatus.SUCCESS
-            target.last_success_at = now
-            target.consecutive_failures = 0
-            target.last_error = run.error
-        else:
-            run.status = RunStatus.FAILED
-            target.consecutive_failures += 1
-            target.last_error = run.error
-        if retry_at is None:
-            # 调度前的预约只防重复投递；完成后按本轮结果恢复周期或退避。
-            target.next_run_at = next_run_with_jitter(target, now)
-        from app.services.statistics import record_collection_stat
-
-        await record_collection_stat(session, run)
-        await session.commit()
-        if hasattr(redis, "delete"):
-            try:
-                await redis.delete(*(f"statistics:v1:{days}" for days in (7, 30, 90, 365)))
-            except Exception:  # noqa: BLE001 - 缓存失效失败不阻断采集结果
-                logger.warning("statistics cache invalidation failed", exc_info=True)
-        return {
-            "run_id": run.id,
-            "status": run.status,
-            "items_found": run.items_found,
-            "items_new": run.items_new,
-            "error": run.error,
-            "retry_at": target.next_run_at if retry_at is not None else None,
-        }
+        return await _finalize_collection_run(
+            session, redis, target, run,
+            target_id=target_id, run_id=run_id, collector=collector,
+            stats=stats, items_fetched=items_fetched, items_filtered=items_filtered,
+            error_text=error_text, postprocess_errors=postprocess_errors, retry_at=retry_at,
+        )
 
 
 def next_run_with_jitter(target: CollectTarget, now: datetime | None = None) -> datetime:

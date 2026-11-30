@@ -3,6 +3,9 @@
 from sqlalchemy import MetaData
 from sqlalchemy.orm import DeclarativeBase
 
+# 默认内置分区标识（定义于纯叶基类模块，避免 ORM 模型层反向拉起 FastAPI / DB 依赖）。
+DEFAULT_COMMUNITY = "wuwa"
+
 convention = {
     "ix": "ix_%(column_0_label)s",
     "uq": "uq_%(table_name)s_%(column_0_name)s",

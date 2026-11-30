@@ -21,19 +21,14 @@ from app.communities import COMMUNITIES
 from app.models.enums import Community, Platform
 from app.schemas.ids import git_item_id, rss_id, web_id
 from app.services.collect import _COLLECTORS
-from app.services.html import sanitize_html
+from app.services.html import sanitize_html, strip_html_plain
 
 SERVER_APP_DIR = Path(__file__).resolve().parents[1] / "app"
 SERVER_TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# 历史存量两节点循环依赖（棘轮清单：只允许减少，不允许新增；清理任意一对后必须同步移除此处）
-KNOWN_LEGACY_CYCLES: frozenset[tuple[str, str]] = frozenset({
-    ("app.services.bot", "app.services.bot_policy"),
-    ("app.services.collect", "app.services.queue"),
-    ("app.services.events", "app.services.fulfillment"),
-    ("app.services.extract", "app.services.redeem_codes"),
-})
+# 历史存量两节点循环依赖（棘轮清单：已清零，严禁新增任何两节点循环依赖）
+KNOWN_LEGACY_CYCLES: frozenset[tuple[str, str]] = frozenset()
 
 
 def _module_name(path: Path) -> str:
@@ -85,7 +80,7 @@ def test_strict_layer_boundaries() -> None:
         "parsers": {"api", "collectors"},
         "collectors": {"api"},
     }
-    pure_leaf_schemas = {"app.schemas.content", "app.schemas.ids"}
+    pure_leaf_schemas = {"app.schemas.content", "app.schemas.ids", "app.schemas.validators"}
     violations: list[str] = []
     for src_mod, targets in sorted(edges.items()):
         src_layer = _layer(src_mod)
@@ -95,8 +90,8 @@ def test_strict_layer_boundaries() -> None:
         if src_mod in pure_leaf_schemas:
             disallowed = {"api", "services", "collectors", "parsers"}
         elif src_layer == "schemas":
-            # app.schemas.api 属于接口入参校验层，可调用各领域 normalizer，但禁止反依赖路由模块
-            disallowed = {"api"}
+            # app.schemas.api 已将纯校验下沉至 app.schemas.validators，严禁反向依赖路由与服务层
+            disallowed = {"api", "services"}
         else:
             disallowed = forbidden_rules.get(src_layer, set())
         if not disallowed:
@@ -184,6 +179,7 @@ def test_shared_primitives_contracts() -> None:
     assert cleaned is not None
     assert "<script" not in cleaned
     assert 'referrerpolicy="no-referrer" loading="lazy"' in cleaned
+    assert strip_html_plain("<p>你好 <b>世界</b>\n\t测试</p>") == "你好 世界 测试"
 
     parsed_iso = feed_time("2026-11-28T06:00:00Z")
     assert parsed_iso == datetime(2026, 11, 28, 6, 0, tzinfo=timezone.utc)

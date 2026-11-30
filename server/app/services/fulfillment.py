@@ -303,19 +303,23 @@ async def _active_signal_rows(session: AsyncSession, product_id: int) -> list[tu
     )
 
 
+async def _load_fulfillment_hints(session: AsyncSession, raw_ids: set[int]) -> dict[int, dict]:
+    if not raw_ids:
+        return {}
+    result = await session.execute(
+        select(ContentReview.raw_content_id, ContentReview.fulfillment).where(
+            ContentReview.raw_content_id.in_(raw_ids),
+            ContentReview.fulfillment.is_not(None),
+        )
+    )
+    return dict(result.all())
+
+
 async def load_product_signal_data(session: AsyncSession, product_id: int) -> tuple[list, dict]:
     """同一次商品响应共享信号与 AI 提示，避免三轴快照和候选列表各查一遍。"""
     rows = await _active_signal_rows(session, product_id)
     raw_ids = {e.raw_content_id for _, e, _, _ in rows}
-    hints = {}
-    if raw_ids:
-        result = await session.execute(
-            select(ContentReview.raw_content_id, ContentReview.fulfillment).where(
-                ContentReview.raw_content_id.in_(raw_ids),
-                ContentReview.fulfillment.is_not(None),
-            )
-        )
-        hints = dict(result.all())
+    hints = await _load_fulfillment_hints(session, raw_ids)
     return rows, hints
 
 
@@ -347,15 +351,7 @@ async def load_products_signal_data(session: AsyncSession, product_ids: list[int
     for signal, evidence, raw, source, pid in rows:
         grouped[pid].append((signal, evidence, raw, source))
     raw_ids = {evidence.raw_content_id for items in grouped.values() for _, evidence, _, _ in items}
-    hints: dict[int, dict] = {}
-    if raw_ids:
-        result = await session.execute(
-            select(ContentReview.raw_content_id, ContentReview.fulfillment).where(
-                ContentReview.raw_content_id.in_(raw_ids),
-                ContentReview.fulfillment.is_not(None),
-            )
-        )
-        hints = dict(result.all())
+    hints = await _load_fulfillment_hints(session, raw_ids)
     return {pid: (items, hints) for pid, items in grouped.items()}
 
 
@@ -417,58 +413,54 @@ def _axis(
     }
 
 
-async def build_fulfillment_snapshot(
-    session: AsyncSession, product_id: int, *, signal_data: tuple[list, dict] | None = None
-) -> dict:
-    rows, ai_hints = signal_data if signal_data is not None else await load_product_signal_data(session, product_id)
-    verified = [(s, e) for s, e, _, _ in rows if s.review_status == "verified"]
-    candidates = [(s, e) for s, e, _, _ in rows if s.review_status == "candidate"]
-
+def _build_official_axis(verified: list, candidates: list, ai_hints: dict) -> dict:
     official = [(s, e) for s, e in verified if s.actor_type == "official" and s.signal_type in OFFICIAL_TYPES]
     official_candidates = {s.id for s, _ in candidates if s.signal_type in OFFICIAL_TYPES}
     if official:
         priority = {"presale_open": 0, "balance_open": 1, "shipping_started": 2, "delayed": 3, "aftersales_notice": 4}
-        latest_official, _ = max(official, key=lambda item: (
-            item[0].occurred_at or item[0].updated_at, priority[item[0].signal_type], item[0].id))
-        official_state = latest_official.signal_type
-        official_label = SIGNAL_LABELS[latest_official.signal_type]
-        official_summary = latest_official.summary
-        official_updated = latest_official.occurred_at or latest_official.updated_at
+        latest_official, _ = max(
+            official,
+            key=lambda item: (item[0].occurred_at or item[0].updated_at, priority[item[0].signal_type], item[0].id),
+        )
+        state = latest_official.signal_type
+        label = SIGNAL_LABELS[latest_official.signal_type]
+        summary = latest_official.summary
+        updated = latest_official.occurred_at or latest_official.updated_at
     else:
-        latest_official = None
-        official_state = "no_verified_signal"
-        official_label = "暂无官方履约公告"
-        official_summary = "持续监测官方来源，发现明确公告后自动更新"
-        official_updated = None
+        state = "no_verified_signal"
+        label = "暂无官方履约公告"
+        summary = "持续监测官方来源，发现明确公告后自动更新"
+        updated = None
+    return _axis(
+        "official", "官方履约", state, label, summary,
+        {s.id for s, _ in official}, official_candidates, updated,
+        _ai_preview(candidates, ai_hints, "presale_open")
+        + _ai_preview(candidates, ai_hints, "shipping_started")
+        + _ai_preview(candidates, ai_hints, "balance_open"),
+    )
 
+
+def _build_consumer_axis(verified: list, candidates: list, ai_hints: dict) -> tuple[dict, int, int]:
     receipt_by_source = {}
     for signal, evidence in verified:
-        if (
-            signal.signal_type == "consumer_received"
-            and evidence.acquisition_type == "self_purchase"
-        ):
+        if signal.signal_type == "consumer_received" and evidence.acquisition_type == "self_purchase":
             receipt_by_source.setdefault(evidence.independent_source_key, signal)
     receipt_sources = set(receipt_by_source)
     receipt_ids = {signal.id for signal in receipt_by_source.values()}
     receipt_candidates = {s.id for s, _ in candidates if s.signal_type == "consumer_received"}
-    if len(receipt_sources) >= 3:
-        consumer_state = "multiple_receipts"
-        consumer_label = "多名独立用户到货"
-        consumer_summary = f"已采纳 {len(receipt_sources)} 个独立自购账号的到货证据"
-    elif receipt_sources:
-        consumer_state = "first_receipt" if len(receipt_sources) == 1 else "growing_receipts"
-        consumer_label = "首位普通用户到货" if len(receipt_sources) == 1 else "已有消费者到货"
-        consumer_summary = f"已采纳 {len(receipt_sources)} 个独立自购账号的到货证据"
-    else:
-        consumer_state = "no_verified_receipt"
-        consumer_label = "暂无明确自购到货证据"
-        consumer_summary = "自动识别自购、送测与转发；证据不足时继续跟踪"
-    receipt_times = [
-        s.occurred_at or s.updated_at
-        for s, e in verified
-        if s.id in receipt_ids
-    ]
 
+    if len(receipt_sources) >= 3:
+        state, label = "multiple_receipts", "多名独立用户到货"
+        summary = f"已采纳 {len(receipt_sources)} 个独立自购账号的到货证据"
+    elif receipt_sources:
+        state = "first_receipt" if len(receipt_sources) == 1 else "growing_receipts"
+        label = "首位普通用户到货" if len(receipt_sources) == 1 else "已有消费者到货"
+        summary = f"已采纳 {len(receipt_sources)} 个独立自购账号的到货证据"
+    else:
+        state, label = "no_verified_receipt", "暂无明确自购到货证据"
+        summary = "自动识别自购、送测与转发；证据不足时继续跟踪"
+
+    receipt_times = [s.occurred_at or s.updated_at for s, _ in verified if s.id in receipt_ids]
     sample_sources = {
         evidence.independent_source_key
         for signal, evidence in verified
@@ -477,19 +469,27 @@ async def build_fulfillment_snapshot(
     observation_by_source = {
         evidence.independent_source_key: signal
         for signal, evidence in verified
-        if signal.signal_type == "consumer_received" and evidence.acquisition_type == "unknown"
+        if signal.signal_type == "consumer_received"
+        and evidence.acquisition_type == "unknown"
         and evidence.independent_source_key not in receipt_sources | sample_sources
     }
     if not receipt_sources and observation_by_source:
-        consumer_state = "observed_receipts"
-        consumer_label = "出现实物开箱"
-        consumer_summary = f"已采纳 {len(observation_by_source)} 个独立来源的实物展示，购买方式未注明"
+        state, label = "observed_receipts", "出现实物开箱"
+        summary = f"已采纳 {len(observation_by_source)} 个独立来源的实物展示，购买方式未注明"
         receipt_times = [s.occurred_at or s.updated_at for s in observation_by_source.values()]
     elif not receipt_sources and sample_sources:
-        consumer_state = "seeded_samples"
-        consumer_label = "出现送测样品"
-        consumer_summary = f"已采纳 {len(sample_sources)} 个送测来源，尚无明确自购到货证据"
+        state, label = "seeded_samples", "出现送测样品"
+        summary = f"已采纳 {len(sample_sources)} 个送测来源，尚无明确自购到货证据"
 
+    axis = _axis(
+        "consumer", "消费者样本", state, label, summary,
+        receipt_ids, receipt_candidates, max(receipt_times, default=None),
+        _ai_preview(candidates, ai_hints, "consumer_received"),
+    )
+    return axis, len(sample_sources), len(observation_by_source)
+
+
+def _build_quality_axis(verified: list, candidates: list, ai_hints: dict) -> dict:
     quality_by_source = {}
     for signal, evidence in verified:
         if signal.signal_type == "quality_issue":
@@ -497,74 +497,53 @@ async def build_fulfillment_snapshot(
     quality_sources = set(quality_by_source)
     quality_ids = {signal.id for signal in quality_by_source.values()}
     quality_candidates = {s.id for s, _ in candidates if s.signal_type == "quality_issue"}
+
     if len(quality_sources) >= 2:
-        quality_state = "repeated_issue"
-        quality_label = "多来源反馈质量问题"
-        quality_summary = f"已采纳 {len(quality_sources)} 个独立来源的质量反馈，不代表整体故障率"
+        state, label = "repeated_issue", "多来源反馈质量问题"
+        summary = f"已采纳 {len(quality_sources)} 个独立来源的质量反馈，不代表整体故障率"
     elif quality_sources:
-        quality_state = "isolated_issue"
-        quality_label = "发现单例质量反馈"
-        quality_summary = "当前只有一个可追溯来源，暂不能推断为普遍问题"
+        state, label = "isolated_issue", "发现单例质量反馈"
+        summary = "当前只有一个可追溯来源，暂不能推断为普遍问题"
     else:
-        quality_candidate_sources = {
+        candidate_sources = {
             evidence.independent_source_key
             for signal, evidence in candidates
             if signal.signal_type == "quality_issue"
         }
-        if len(quality_candidate_sources) >= 2:
-            quality_state = "candidate_attention"
-            quality_label = "多账号反馈质量问题"
-            quality_summary = (
-                f"正在自动跟踪 {len(quality_candidate_sources)} 个独立来源，证据尚不充分"
-            )
+        if len(candidate_sources) >= 2:
+            state, label = "candidate_attention", "多账号反馈质量问题"
+            summary = f"正在自动跟踪 {len(candidate_sources)} 个独立来源，证据尚不充分"
         else:
-            quality_state = "no_verified_issue"
-            quality_label = "暂无明确质量风险"
-            quality_summary = "持续识别质量反馈，证据充分后自动更新"
-    quality_times = [
-        s.occurred_at or s.updated_at for s, _ in verified if s.id in quality_ids
-    ]
+            state, label = "no_verified_issue", "暂无明确质量风险"
+            summary = "持续识别质量反馈，证据充分后自动更新"
+
+    quality_times = [s.occurred_at or s.updated_at for s, _ in verified if s.id in quality_ids]
+    return _axis(
+        "quality", "质量风险", state, label, summary,
+        quality_ids, quality_candidates, max(quality_times, default=None),
+        _ai_preview(candidates, ai_hints, "quality_issue"),
+    )
+
+
+async def build_fulfillment_snapshot(
+    session: AsyncSession, product_id: int, *, signal_data: tuple[list, dict] | None = None
+) -> dict:
+    rows, ai_hints = signal_data if signal_data is not None else await load_product_signal_data(session, product_id)
+    verified = [(s, e) for s, e, _, _ in rows if s.review_status == "verified"]
+    candidates = [(s, e) for s, e, _, _ in rows if s.review_status == "candidate"]
+
+    official_axis = _build_official_axis(verified, candidates, ai_hints)
+    consumer_axis, sample_count, observation_count = _build_consumer_axis(verified, candidates, ai_hints)
+    quality_axis = _build_quality_axis(verified, candidates, ai_hints)
 
     verified_times = [s.updated_at for s, _ in verified]
     product = await session.get(Product, product_id)
     snapshot = {
-        "official": _axis(
-            "official",
-            "官方履约",
-            official_state,
-            official_label,
-            official_summary,
-            {s.id for s, _ in official},
-            official_candidates,
-            official_updated,
-            _ai_preview(candidates, ai_hints, "presale_open")
-            + _ai_preview(candidates, ai_hints, "shipping_started")
-            + _ai_preview(candidates, ai_hints, "balance_open"),
-        ),
-        "consumer": _axis(
-            "consumer",
-            "消费者样本",
-            consumer_state,
-            consumer_label,
-            consumer_summary,
-            receipt_ids,
-            receipt_candidates,
-            max(receipt_times, default=None),
-            _ai_preview(candidates, ai_hints, "consumer_received"),
-        ),
-        "quality": _axis(
-            "quality",
-            "质量风险",
-            quality_state,
-            quality_label,
-            quality_summary,
-            quality_ids,
-            quality_candidates,
-            max(quality_times, default=None),
-            _ai_preview(candidates, ai_hints, "quality_issue"),
-        ),
-        "sample_count": len(sample_sources),
-        "observation_count": len(observation_by_source),
+        "official": official_axis,
+        "consumer": consumer_axis,
+        "quality": quality_axis,
+        "sample_count": sample_count,
+        "observation_count": observation_count,
         "automated_count": len({s.id for s, _ in verified if _review_method(s) != "manual"}),
         "manual_count": len({s.id for s, _ in verified if _review_method(s) == "manual"}),
         "automation_mode": "automatic",
@@ -736,19 +715,3 @@ async def capture_content_fulfillment(session: AsyncSession, content_id: int) ->
         await session.scalar(select(Product.id).where(Product.id == product_id).with_for_update())
         result[product_id] = await build_fulfillment_snapshot(session, product_id)
     return result
-
-
-async def refresh_content_fulfillment(
-    session: AsyncSession, snapshots: dict[int, dict], *, reaggregate: bool = False,
-) -> None:
-    if reaggregate and snapshots:
-        from app.services.events import AggStats, _aggregate_product, load_classified_contents
-
-        # 此处持有商品行锁，只加载这些商品所在的分区。
-        products = [product for product_id in snapshots if (product := await session.get(Product, product_id))]
-        contents = await load_classified_contents(session, communities={product.community or DEFAULT_COMMUNITY for product in products})
-        for product in products:
-            await _aggregate_product(session, product, contents, AggStats(), before=snapshots[product.id])
-        return
-    for product_id, before in snapshots.items():
-        await sync_product_signals(session, product_id, before=before)

@@ -39,3 +39,8 @@ def html_to_markdown_text(html_body: str) -> str:
     text = converter.handle(raw)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return text or unescape(bleach.clean(raw, tags=[], strip=True)).strip()
+
+
+def strip_html_plain(value: str) -> str:
+    """剥离全部 HTML 标签并折叠空白，用于摘要、去重与相似度纯文本预处理。"""
+    return re.sub(r"\s+", " ", bleach.clean(value, tags=[], strip=True)).strip()

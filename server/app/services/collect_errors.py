@@ -1,6 +1,20 @@
-"""采集失败原因的分类与对外文案（调度退避、普通用户卡片共用）。"""
+"""采集异常定义与失败原因分类/对外文案（采集器、调度退避与前端错误卡片共用纯叶模块）。"""
 
+from datetime import datetime
 import re
+
+
+class CollectorError(RuntimeError):
+    """采集失败（网络/CLI/风控），用于健康状态更新。"""
+
+
+class CollectorDeferred(CollectorError):
+    """平台冷却或预算上限期间未发出请求；延后调度，不算一次真实采集失败。"""
+
+    def __init__(self, message: str, *, retry_at: datetime):
+        super().__init__(message)
+        self.retry_at = retry_at
+
 
 _CJK = re.compile(r"[\u4e00-\u9fff]")
 PRIVATE_EGRESS_USER_HINT = "该地址无法访问（不允许指向内网或本机地址）"

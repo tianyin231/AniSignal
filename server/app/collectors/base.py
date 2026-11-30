@@ -6,10 +6,10 @@ CLI/HTTP 返回的外层结构在不同平台差异很大，且可能随版本�
 """
 
 from contextlib import asynccontextmanager
-from datetime import datetime
 from typing import Any
 
 from app.schemas.content import FetchResult
+from app.services.collect_errors import CollectorDeferred, CollectorError  # noqa: F401 - 对外重导出
 
 # 常见的"数据列表"包裹字段，按优先级尝试
 _LIST_KEYS = (
@@ -63,18 +63,6 @@ def find_first_list(payload: Any) -> list[dict]:
             if found:
                 return found
     return []
-
-
-class CollectorError(RuntimeError):
-    """采集失败（网络/CLI/风控），用于健康状态更新。"""
-
-
-class CollectorDeferred(CollectorError):
-    """平台冷却期间未发出请求；延后调度，不算一次真实采集失败。"""
-
-    def __init__(self, message: str, *, retry_at: datetime):
-        super().__init__(message)
-        self.retry_at = retry_at
 
 
 USER_AGENT = "AniSignal/0.1 (public content monitor)"

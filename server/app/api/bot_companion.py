@@ -17,7 +17,7 @@ from app.clock import utcnow
 from app.db import get_session
 from app.models import BotDelivery, BotReminder, BotTarget, RawContent
 from app.services.bot_policy import reserve_delivery
-from app.services.bot import image_limit, subscribed_communities
+from app.services.bot import image_limit, prepare_delivery, subscribed_communities
 from app.services.bot_channels import channel_options
 from app.services.bot_briefs import format_detail, publication_label
 from app.services.settings import get_setting, set_setting
@@ -301,7 +301,9 @@ async def claim(body: ClaimBody, session: AsyncSession = Depends(get_session), c
                 continue
             receipt = secrets.token_hex(24)
             try:
-                reserved = await reserve_delivery(session, target, row, now=now, receipt=receipt)
+                reserved = await reserve_delivery(
+                    session, target, row, prepare=prepare_delivery, now=now, receipt=receipt
+                )
             except OperationalError as exc:
                 # 锁冲突只代表这一轮没领到；不把 500 抛给轮询中的插件，消息状态已随事务回滚。
                 logger.warning("Bot outbox claim deferred delivery=%s: %s", after_id, type(exc.orig).__name__)

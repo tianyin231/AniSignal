@@ -13,9 +13,13 @@ from app.clock import utcnow
 from app.models import BotDelivery, BotTarget, ContentSchedule, Event, Evidence, RawContent, RedeemCode
 from app.services import bot
 from app.services.bot_calendar import calendar_brief, upcoming_entries
-from app.services.bot_policy import delivery_congested, reserve_delivery
+from app.services.bot_policy import delivery_congested, reserve_delivery as _reserve_delivery
 from app.services.extract import _push_to_targets
 from app.services.settings import set_setting
+
+
+async def reserve_delivery(session, target_row, row, **kwargs):
+    return await _reserve_delivery(session, target_row, row, prepare=bot.prepare_delivery, **kwargs)
 
 
 async def test_empty_editor_does_not_lose_fresh_official_costume_news(session, monkeypatch):

@@ -23,8 +23,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 
 from app.clock import utcnow
-from app.models.base import Base
-from app.communities import DEFAULT_COMMUNITY
+from app.models.base import Base, DEFAULT_COMMUNITY
 
 
 class RawContent(Base):

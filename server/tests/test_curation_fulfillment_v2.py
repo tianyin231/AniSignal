@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from app.clock import utcnow
 from app.models import AiUsage, ContentReview, ContentVersion, Product, RawContent
-from app.services import curation, fulfillment
+from app.services import curation, events, fulfillment
 from app.services.ingest import ingest_items
 from app.services.settings import set_setting
 from tests.test_fulfillment_automation import make_review
@@ -72,7 +72,7 @@ async def test_successful_review_refreshes_product_even_without_visibility_chang
         assert raw.hidden is False
 
     monkeypatch.setattr(fulfillment, "capture_content_fulfillment", capture)
-    monkeypatch.setattr(fulfillment, "refresh_content_fulfillment", refresh)
+    monkeypatch.setattr(events, "refresh_content_fulfillment", refresh)
     monkeypatch.setattr(curation, "chat", AsyncMock(return_value=(_response(make_review(product_ids=(product.id,))), None)))
     result = await curation.review_contents(session, [raw.id])
     assert result.reviewed == 1

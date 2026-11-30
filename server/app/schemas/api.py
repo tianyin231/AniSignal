@@ -6,7 +6,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, field_validator, model_validator
 
-from app.services.urls import safe_link, safe_link_list, safe_media_url
+from app.schemas.validators import WebParseError, normalize_web_config, safe_link, safe_link_list, safe_media_url
 
 
 def _none_to_list(v):
@@ -118,8 +118,6 @@ class WebPageConfigIn(BaseModel):
 
     @model_validator(mode="after")
     def _validate_web_cfg(self):
-        from app.services.web_parser import WebParseError, normalize_web_config
-
         try:
             cleaned = normalize_web_config(self.model_dump(exclude_none=True))
         except WebParseError as exc:
@@ -132,8 +130,6 @@ class WebPageConfigIn(BaseModel):
         return self
 
     def to_storage_dict(self) -> dict:
-        from app.services.web_parser import normalize_web_config
-
         return normalize_web_config(self.model_dump(exclude_none=True))
 
 

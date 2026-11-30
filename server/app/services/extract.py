@@ -19,8 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import to_naive_utc, utcnow
 from app.communities import feed_community_keys, get_community
-from app.models import BotTarget, ContentSchedule, RawContent, Source, ContentVersion
+from app.models import ContentSchedule, RawContent, Source, ContentVersion
 from app.services.ai import ai_available, chat, get_ai_config, record_usage, retry_allowed
+from app.services.bot_push import push_community_notice as _push_to_targets
 from app.services.redeem_codes import (
     backfill_expiry_from_official_deadline,
     infer_livestream_expiry,
@@ -178,47 +179,6 @@ def _parse_dt(value) -> datetime | None:
     except ValueError:
         return None
     return to_naive_utc(dt)
-
-
-async def _targets_for_community(session: AsyncSession, community: str) -> list[BotTarget]:
-    from app.services.bot import subscribed_communities
-
-    rows = await session.scalars(
-        select(BotTarget).where(BotTarget.enabled.is_(True))
-    )
-    targets = []
-    for target in rows:
-        if not target.config.get("updates_enabled"):
-            continue
-        if community in subscribed_communities(target):
-            targets.append(target)
-    return targets
-
-
-async def _push_to_targets(
-    session: AsyncSession, community: str, kind: str, text: str, dedupe_key: str, *, brief: dict | None = None
-) -> int:
-    from app.services.bot import create_delivery
-    from app.services.bot import matches_target_scope
-    from app.services.bot_channels import annotate_candidates
-    from app.services.bot_preferences import resolve_target
-
-    delivered = 0
-    from app.services.bot_access import target_error
-    if brief:
-        sources = [source for item in brief.get("items", []) for source in (item.get("sources") or [item])]
-        await annotate_candidates(session, sources)
-    for target in await _targets_for_community(session, community):
-        if await target_error(session, target):
-            continue
-        target = await resolve_target(session, target, "updates")
-        if brief and not all(matches_target_scope(target, item) for item in brief.get("items", [])):
-            continue
-        if not brief and any(target.config.get(key) for key in ("channels", "keywords", "exclude_keywords")):
-            continue
-        await create_delivery(session, target, kind, text, f"{dedupe_key}:target:{target.id}", brief=brief)
-        delivered += 1
-    return delivered
 
 
 async def extract_entities(session: AsyncSession, content_id: int, *, notify: bool = True) -> dict:

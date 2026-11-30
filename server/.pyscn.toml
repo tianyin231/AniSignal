@@ -1,0 +1,84 @@
+# pyscn 静态代码质量配置（AniSignal 后端）
+# 在 server/ 目录下运行：uvx pyscn@latest analyze app
+
+[analysis]
+recursive = true
+follow_symlinks = false
+include_patterns = ["**/*.py"]
+exclude_patterns = [
+    "**/test_*.py",
+    "**/*_test.py",
+    "tests/**",
+    "alembic/**",
+    "**/__pycache__/*",
+    "**/*.pyc",
+    "**/.pytest_cache/",
+    ".venv/",
+    "venv/",
+]
+
+[complexity]
+enabled = true
+low_threshold = 9
+medium_threshold = 19
+min_complexity = 1
+report_unchanged = true
+
+[dead_code]
+enabled = true
+min_severity = "warning"
+
+[clones]
+min_lines = 8
+min_nodes = 20
+similarity_threshold = 0.65
+grouping_mode = "complete_linkage"
+
+[cbo]
+low_threshold = 3
+medium_threshold = 7
+include_builtins = false
+include_imports = true
+group_namespace_imports = true
+
+# 与 server/tests/test_architecture.py 单向分层约束对齐：
+# presentation (api) -> application (services/worker/scheduler/seeds/presets) -> infrastructure (collectors/parsers/db/config/clock) & domain (models/schemas)
+[architecture]
+enabled = true
+validate_layers = true
+strict_mode = true
+
+[[architecture.layers]]
+name = "presentation"
+packages = ["app.api"]
+
+[[architecture.layers]]
+name = "application"
+packages = ["app.services", "app.worker", "app.scheduler", "app.seeds", "app.custom_presets"]
+
+[[architecture.layers]]
+name = "domain"
+packages = ["app.models", "app.schemas"]
+
+[[architecture.layers]]
+name = "infrastructure"
+packages = ["app", "app.collectors", "app.parsers", "app.communities", "app.db", "app.config", "app.clock", "app.local", "app.bilibili_login"]
+
+[[architecture.rules]]
+from = "presentation"
+allow = ["presentation", "application", "domain", "infrastructure"]
+
+[[architecture.rules]]
+from = "application"
+allow = ["application", "domain", "infrastructure"]
+deny = ["presentation"]
+
+[[architecture.rules]]
+from = "domain"
+allow = ["domain", "infrastructure"]
+deny = ["presentation", "application"]
+
+[[architecture.rules]]
+from = "infrastructure"
+allow = ["infrastructure", "domain", "application"]
+deny = ["presentation"]

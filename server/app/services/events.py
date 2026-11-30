@@ -1139,7 +1139,7 @@ async def exclude_evidence(
     )
     if evidence is None:
         raise ValueError("evidence_not_found")
-    from app.services.fulfillment import capture_content_fulfillment, refresh_content_fulfillment
+    from app.services.fulfillment import capture_content_fulfillment
 
     snapshots = await capture_content_fulfillment(session, content_id)
 
@@ -1184,3 +1184,26 @@ async def exclude_evidence(
     )
     await refresh_content_fulfillment(session, snapshots)
     return len(other_evidences), not other_evidences
+
+
+async def refresh_content_fulfillment(
+    session: AsyncSession,
+    snapshots: dict[int, dict],
+    *,
+    reaggregate: bool = False,
+) -> None:
+    """原文下架/恢复/删除后同步受影响商品的履约信号与聚合事件。"""
+    if reaggregate and snapshots:
+        # 此处持有商品行锁，只加载这些商品所在的分区。
+        products = [product for product_id in snapshots if (product := await session.get(Product, product_id))]
+        contents = await load_classified_contents(
+            session,
+            communities={product.community or DEFAULT_COMMUNITY for product in products},
+        )
+        for product in products:
+            await _aggregate_product(session, product, contents, AggStats(), before=snapshots[product.id])
+        return
+    from app.services.fulfillment import sync_product_signals
+
+    for product_id, before in snapshots.items():
+        await sync_product_signals(session, product_id, before=before)

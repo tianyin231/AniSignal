@@ -564,6 +564,28 @@ def compute_version_diff(old: SubstantiveVersion, new: SubstantiveVersion) -> di
     emitted_lines = 0
     truncated = False
 
+    def _emit_line(
+        hunk_lines: list[dict],
+        op: str,
+        old_no: int | None,
+        new_no: int | None,
+        text: str,
+        segments: list[dict[str, str]] | None = None,
+    ) -> bool:
+        nonlocal emitted_lines, truncated
+        if emitted_lines >= _MAX_DIFF_LINES:
+            truncated = True
+            return False
+        hunk_lines.append({
+            "op": op,
+            "old_no": old_no,
+            "new_no": new_no,
+            "text": text,
+            "segments": segments,
+        })
+        emitted_lines += 1
+        return True
+
     for group in matcher.get_grouped_opcodes(n=_CONTEXT_LINES):
         hunk_lines: list[dict] = []
         old_start = group[0][1] + 1
@@ -571,45 +593,18 @@ def compute_version_diff(old: SubstantiveVersion, new: SubstantiveVersion) -> di
         for tag, i1, i2, j1, j2 in group:
             if tag == "equal":
                 for offset in range(i2 - i1):
-                    if emitted_lines >= _MAX_DIFF_LINES:
-                        truncated = True
+                    if not _emit_line(hunk_lines, "equal", i1 + offset + 1, j1 + offset + 1, old_lines[i1 + offset]):
                         break
-                    hunk_lines.append({
-                        "op": "equal",
-                        "old_no": i1 + offset + 1,
-                        "new_no": j1 + offset + 1,
-                        "text": old_lines[i1 + offset],
-                        "segments": None,
-                    })
-                    emitted_lines += 1
             elif tag == "delete":
                 removed_lines += i2 - i1
                 for idx in range(i1, i2):
-                    if emitted_lines >= _MAX_DIFF_LINES:
-                        truncated = True
+                    if not _emit_line(hunk_lines, "delete", idx + 1, None, old_lines[idx]):
                         break
-                    hunk_lines.append({
-                        "op": "delete",
-                        "old_no": idx + 1,
-                        "new_no": None,
-                        "text": old_lines[idx],
-                        "segments": None,
-                    })
-                    emitted_lines += 1
             elif tag == "insert":
                 added_lines += j2 - j1
                 for idx in range(j1, j2):
-                    if emitted_lines >= _MAX_DIFF_LINES:
-                        truncated = True
+                    if not _emit_line(hunk_lines, "insert", None, idx + 1, new_lines[idx]):
                         break
-                    hunk_lines.append({
-                        "op": "insert",
-                        "old_no": None,
-                        "new_no": idx + 1,
-                        "text": new_lines[idx],
-                        "segments": None,
-                    })
-                    emitted_lines += 1
             elif tag == "replace":
                 old_block = old_lines[i1:i2]
                 new_block = new_lines[j1:j2]
@@ -623,29 +618,11 @@ def compute_version_diff(old: SubstantiveVersion, new: SubstantiveVersion) -> di
                     old_segs_list[pair_idx] = old_segs
                     new_segs_list[pair_idx] = new_segs
                 for offset, line in enumerate(old_block):
-                    if emitted_lines >= _MAX_DIFF_LINES:
-                        truncated = True
+                    if not _emit_line(hunk_lines, "delete", i1 + offset + 1, None, line, old_segs_list[offset]):
                         break
-                    hunk_lines.append({
-                        "op": "delete",
-                        "old_no": i1 + offset + 1,
-                        "new_no": None,
-                        "text": line,
-                        "segments": old_segs_list[offset],
-                    })
-                    emitted_lines += 1
                 for offset, line in enumerate(new_block):
-                    if emitted_lines >= _MAX_DIFF_LINES:
-                        truncated = True
+                    if not _emit_line(hunk_lines, "insert", None, j1 + offset + 1, line, new_segs_list[offset]):
                         break
-                    hunk_lines.append({
-                        "op": "insert",
-                        "old_no": None,
-                        "new_no": j1 + offset + 1,
-                        "text": line,
-                        "segments": new_segs_list[offset],
-                    })
-                    emitted_lines += 1
             if truncated:
                 break
         if hunk_lines:

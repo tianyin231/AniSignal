@@ -42,6 +42,7 @@ from app.services.ai import AiPoolCoolingDown, ai_available, chat, get_ai_config
 from app.services.classify import HIDDEN_CATEGORIES
 from app.services.ai_news import constrain_news, parse_news
 from app.services.fulfillment_automation import has_current_fulfillment_review, is_grounded_quote, parse_fulfillment_review
+from app.services.html import strip_html_plain as _plain
 
 REVIEW_CONCURRENCY = 2
 # 多个采集目标会同时投递审核；并发上限按 worker 进程共享，避免每批各开一组。
@@ -200,7 +201,8 @@ async def review_contents(
                 stats.failed_batches += 1
                 await session.commit()
                 continue
-            from app.services.fulfillment import capture_content_fulfillment, refresh_content_fulfillment
+            from app.services.events import refresh_content_fulfillment
+            from app.services.fulfillment import capture_content_fulfillment
 
             snapshots = await capture_content_fulfillment(session, content_id)
             stats.reviewed += 1
@@ -920,12 +922,6 @@ def _views(metrics: dict | None) -> int:
 def _title_key(title: str) -> str:
     value = re.sub(r"[\W_《》【】]+", "", title.casefold())
     return value[:40] or title.casefold()[:40]
-
-
-def _plain(value: str) -> str:
-    import bleach
-
-    return re.sub(r"\s+", " ", bleach.clean(value, tags=[], strip=True)).strip()
 
 
 def _excerpt(value: str) -> str | None:

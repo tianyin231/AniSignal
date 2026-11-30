@@ -273,59 +273,54 @@ async def send_admin_emails(ctx, delivery_ids: list[int]) -> dict:
     return stats
 
 
-async def send_morning_notifications(ctx) -> dict:
-    """北京时间 08:00 的全站早报批次。"""
+_LOCK_RELEASE_LUA = (
+    "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0"
+)
+
+
+async def _run_locked_scheduled_job(ctx, key: str, ttl: int, runner) -> dict:
+    """带 Redis 分布式锁执行定时批次任务，避免多副本并发重入。"""
     import secrets
     from app.db import SessionLocal
-    from app.services.notifications import run_scheduled_morning
 
     redis = ctx.get("redis") if isinstance(ctx, dict) else None
-    key = "anisignal:morning-notifications-lock"
     token = secrets.token_hex(16)
-    if redis is not None and not await redis.set(key, token, nx=True, ex=1900):
+    if redis is not None and not await redis.set(key, token, nx=True, ex=ttl):
         return {"status": "busy"}
     try:
         async with SessionLocal() as session:
-            result = await run_scheduled_morning(session)
-            logger.info("morning notifications -> %s", result)
-            return result
+            return await runner(session)
     finally:
         if redis is not None:
             if hasattr(redis, "eval"):
-                await redis.eval(
-                    "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0",
-                    1, key, token,
-                )
+                await redis.eval(_LOCK_RELEASE_LUA, 1, key, token)
             elif hasattr(redis, "release_if_match"):
                 await redis.release_if_match(key, token)
+
+
+async def send_morning_notifications(ctx) -> dict:
+    """北京时间 08:00 的全站早报批次。"""
+    from app.services.notifications import run_scheduled_morning
+
+    async def _run(session) -> dict:
+        result = await run_scheduled_morning(session)
+        logger.info("morning notifications -> %s", result)
+        return result
+
+    return await _run_locked_scheduled_job(ctx, "anisignal:morning-notifications-lock", 1900, _run)
 
 
 async def send_periodic_reports(ctx) -> dict:
     """北京时间 08:30 通用周期报告批次（日报每日触发，周报每周一触发）。"""
-    import secrets
-    from app.db import SessionLocal
     from app.services.periodic_reports import run_scheduled_reports
 
-    redis = ctx.get("redis") if isinstance(ctx, dict) else None
-    key = "anisignal:periodic-reports-lock"
-    token = secrets.token_hex(16)
-    if redis is not None and not await redis.set(key, token, nx=True, ex=1900):
-        return {"status": "busy"}
-    try:
-        async with SessionLocal() as session:
-            result = await run_scheduled_reports(session)
-            if result.get("due"):
-                logger.info("periodic reports -> %s", result)
-            return result
-    finally:
-        if redis is not None:
-            if hasattr(redis, "eval"):
-                await redis.eval(
-                    "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0",
-                    1, key, token,
-                )
-            elif hasattr(redis, "release_if_match"):
-                await redis.release_if_match(key, token)
+    async def _run(session) -> dict:
+        result = await run_scheduled_reports(session)
+        if result.get("due"):
+            logger.info("periodic reports -> %s", result)
+        return result
+
+    return await _run_locked_scheduled_job(ctx, "anisignal:periodic-reports-lock", 1900, _run)
 
 
 async def on_startup(ctx) -> None:

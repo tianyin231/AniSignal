@@ -46,10 +46,8 @@ async def delivery_congested(session, target, now: datetime) -> bool:
     return waiting is not None or await send_interval_pending(session, target.id, target.config, now)
 
 
-async def reserve_delivery(session, target, row, *, now=None, receipt=None, force=False) -> bool:
+async def reserve_delivery(session, target, row, *, prepare, now=None, receipt=None, force=False) -> bool:
     """锁住目标直到 sending 提交完成，保护并发领取与配置的推送间隔。"""
-    from app.services.bot import prepare_delivery
-
     now = now or utcnow()
     async with _target_locks[target.id]:
         # 先结束调用方事务，在拿到目标行锁之后读取最新发送时间。
@@ -66,7 +64,7 @@ async def reserve_delivery(session, target, row, *, now=None, receipt=None, forc
         if row.status == "failed" and row.updated_at > now - timedelta(minutes=5) and not force:
             await session.commit()
             return False
-        if not await prepare_delivery(session, row, target=target, now=now, commit=False):
+        if not await prepare(session, row, target=target, now=now, commit=False):
             await session.commit()
             return False
         config = target.config

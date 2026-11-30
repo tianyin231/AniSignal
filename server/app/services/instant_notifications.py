@@ -1,7 +1,7 @@
 """按事件修订生成即时邮件；开启后生效，队列补偿只重取未发送任务。"""
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import timedelta
 from html import escape
 
 from sqlalchemy import or_, select, update
@@ -9,46 +9,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import utcnow
 from app.config import get_settings
-from app.models import ContentVersion, Event, EventRevision, Evidence, NotificationDelivery, ProductFulfillmentRevision, RawContent, User
+from app.models import ContentVersion, Event, EventRevision, NotificationDelivery, ProductFulfillmentRevision, RawContent, User
 from app.services.email_templates import document
 from app.services.fulfillment_notifications import fulfillment_notification_payload, prepare_user_fulfillment_notifications
 from app.services.mailer import send_email
-from app.services.notifications import _plain, _safe_url, beijing_today, enabled_keywords, load_candidates
+from app.services.notifications import (
+    _business_revision,
+    _important,
+    _matching_items,
+    _plain,
+    _safe_url,
+    beijing_today,
+)
 from app.services.revision_notifications import load_official_revision_events, render_revision_email
 from app.services.settings import get_effective_smtp
-
-_IMPORTANT_OFFICIAL = {"version_update", "presale", "balance", "shipping", "delay"}
-_SUMMARY_NOTES = ("AI 摘要更新", "安全回退摘要更新")
-
-
-def _important(event: Event) -> bool:
-    return event.is_active and (
-        event.importance or (event.identity == "official" and event.category in _IMPORTANT_OFFICIAL)
-    )
-
-
-def _business_revision(revision: EventRevision) -> bool:
-    if revision.note.startswith((*_SUMMARY_NOTES, "人工锁定，", "解除锁定，")):
-        return False
-    if revision.note.startswith("人工编辑字段："):
-        fields = {field.strip() for field in revision.note.split("：", 1)[1].split(",")}
-        return bool(fields - {"summary", "manual_locked"})
-    return True
-
-
-async def _matching_items(session: AsyncSession, user: User, event: Event) -> list[dict]:
-    keywords = await enabled_keywords(session, user.id)
-    if not keywords:
-        return []
-    ids = list(await session.scalars(select(Evidence.raw_content_id).where(
-        Evidence.event_id == event.id, Evidence.role != "excluded",
-    )))
-    items = await load_candidates(
-        session, keywords, datetime(1970, 1, 1), utcnow() + timedelta(seconds=1),
-        content_ids=ids, preferences=user.feed_preferences,
-    )
-    # 正文弱匹配须经过 AI 复核；即时通道只采纳标题和明确采集关注词。
-    return [item for item in items if item["strength"] == "strong"][:5]
 
 
 def _render(event: Event, revision: EventRevision, items: list[dict]) -> tuple[str, str, str]:

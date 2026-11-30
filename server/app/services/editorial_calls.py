@@ -1,6 +1,5 @@
 """资讯编辑调用：先预约、先存回复，再处理业务；重启复用已收到的结果。"""
 
-import hashlib
 import json
 import time
 from datetime import timedelta
@@ -11,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.clock import utcnow
 from app.models import AiUsage, EditorialReceipt, SiteSetting
+from app.schemas.ids import json_fingerprint as fingerprint  # noqa: F401 - 对外重导出
 from app.services.ai import AiPoolCoolingDown, ai_available, chat, get_ai_config
 from app.services.settings import get_setting
 
@@ -32,10 +32,6 @@ DEFAULT_POLICY = {
 
 class EditorialDeferred(RuntimeError):
     """等待预算、在途请求或人工核对，保持原始内容可读。"""
-
-
-def fingerprint(value) -> str:
-    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
 
 async def get_policy(session) -> dict:
