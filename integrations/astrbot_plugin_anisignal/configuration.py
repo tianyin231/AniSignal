@@ -56,65 +56,87 @@ def configuration_revision(config):
     return hashlib.sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
+def _coerce_bool(value, _meta, default, label, errors, _field):
+    if isinstance(value, bool):
+        return value
+    errors.append(f"{label}应为开关")
+    return default
+
+
+def _coerce_int(value, meta, default, label, errors, _field):
+    try:
+        if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+            raise ValueError
+        number = int(value)
+    except (TypeError, ValueError):
+        errors.append(f"{label}应为整数")
+        return default
+    slider = meta.get("slider") or {}
+    low, high = slider.get("min", 0), slider.get("max")
+    if number < low or (high is not None and number > high):
+        errors.append(f"{label}超出范围" + (f" {low}～{high}" if high is not None else f"，不能小于 {low}"))
+    return number
+
+
+def _coerce_string(value, meta, default, label, errors, _field):
+    if not isinstance(value, str):
+        errors.append(f"{label}应为文字")
+        return default
+    value = value.strip() if meta.get("type") == "string" else value
+    if meta.get("options") and value not in meta["options"]:
+        errors.append(f"{label}不是可选值：{value}")
+        return default
+    return value
+
+
+def _coerce_list_item(item, label, errors, field):
+    if field == "custom_feed_ids":
+        try:
+            return int(item), True
+        except (TypeError, ValueError):
+            errors.append(f"{label}包含无效监控")
+            return None, False
+    if isinstance(item, str):
+        cleaned = item.strip()
+        return (cleaned, True) if cleaned else (None, False)
+    errors.append(f"{label}包含无效项")
+    return None, False
+
+
+def _coerce_list(value, meta, default, label, errors, field):
+    if not isinstance(value, list):
+        errors.append(f"{label}应为列表")
+        return default
+    items = []
+    for raw_item in value:
+        item, ok = _coerce_list_item(raw_item, label, errors, field)
+        if ok and item not in items:
+            items.append(item)
+    options = meta.get("options")
+    if options and field not in CATALOG_FIELDS and not field.startswith("channel_"):
+        if unknown := [item for item in items if item not in options]:
+            errors.append(f"{label}包含未知选项：{'、'.join(map(str, unknown[:3]))}")
+            items = [item for item in items if item in options]
+    return items
+
+
+_FIELD_COERCERS = {
+    "bool": _coerce_bool,
+    "int": _coerce_int,
+    "string": _coerce_string,
+    "text": _coerce_string,
+    "list": _coerce_list,
+}
+
+
 def _coerce_field(value, meta, label, errors, field):
     kind, default = meta.get("type"), copy.deepcopy(meta.get("default"))
     if value is None:
         return default
-    if kind == "bool":
-        if isinstance(value, bool):
-            return value
-        errors.append(f"{label}应为开关")
-        return default
-    if kind == "int":
-        try:
-            if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
-                raise ValueError
-            number = int(value)
-        except (TypeError, ValueError):
-            errors.append(f"{label}应为整数")
-            return default
-        slider = meta.get("slider") or {}
-        low, high = slider.get("min", 0), slider.get("max")
-        if number < low or (high is not None and number > high):
-            errors.append(f"{label}超出范围" + (f" {low}～{high}" if high is not None else f"，不能小于 {low}"))
-        return number
-    if kind in ("string", "text"):
-        if not isinstance(value, str):
-            errors.append(f"{label}应为文字")
-            return default
-        value = value.strip() if kind == "string" else value
-        if meta.get("options") and value not in meta["options"]:
-            errors.append(f"{label}不是可选值：{value}")
-            return default
-        return value
-    if kind == "list":
-        if not isinstance(value, list):
-            errors.append(f"{label}应为列表")
-            return default
-        items = []
-        for item in value:
-            if field == "custom_feed_ids":
-                try:
-                    item = int(item)
-                except (TypeError, ValueError):
-                    errors.append(f"{label}包含无效监控")
-                    continue
-            elif isinstance(item, str):
-                item = item.strip()
-                if not item:
-                    continue
-            else:
-                errors.append(f"{label}包含无效项")
-                continue
-            if item not in items:
-                items.append(item)
-        options = meta.get("options")
-        if options and field not in CATALOG_FIELDS and not field.startswith("channel_"):
-            if unknown := [item for item in items if item not in options]:
-                errors.append(f"{label}包含未知选项：{'、'.join(map(str, unknown[:3]))}")
-                items = [item for item in items if item in options]
-        return items
-    return copy.deepcopy(value)
+    coercer = _FIELD_COERCERS.get(kind)
+    if coercer is None:
+        return copy.deepcopy(value)
+    return coercer(value, meta, default, label, errors, field)
 
 
 def normalize_view_target(raw, items, index):
