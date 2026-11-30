@@ -2,6 +2,11 @@
 
 本文件记录 **AniSignal 情报助手（DeepSeek Harness 插件）** 的版本变更。源码在 [AniSignal 主仓库](https://github.com/tianyin231/AniSignal) 的 `integrations/dsh_plugin_anisignal` 中维护，发版后同步至本仓库。
 
+## v1.15.1 (2026-11-30)
+
+- **适配 AniSignal v1.4.0 新监控来源标签**：在 DSH 设置面板的「我的监控与公共监控」选源区补充通用网页监测（单页变更、列表更新）与开源仓库版本监控（GitHub 版本）类型标签，与主站及 AstrBot 插件保持一致。
+- **双插件版本对齐**：版本号与 AstrBot 插件对齐至 `v1.15.1`，同步适配 AniSignal v1.4.0。
+
 ## v1.15.0 (2026-11-24)
 
 - **官方公告修订提醒（抓暗改）**：在 DSH 插件设置面板新增「官方公告修订提醒（抓暗改）」开关（`revisions_enabled`，默认关闭，遵守免打扰），监测到官方原文实质改字、改时间或换图时即时推送，自动跳过风控抓漏。

@@ -258,13 +258,19 @@ def update_catalog(config, catalog, identity, *, synced_at="", sync_error=""):
             group = {key: label(value).split(" · ", 1)[-1] for key, value in options.items() if key.startswith(community + ":")}
             metadata.update(options=list(group), labels=list(group.values()))
     feeds = catalog.get("custom_feeds", [])
+    feed_kind_labels = {
+        "xhh_account": "小黑盒账号",
+        "xhh_keyword": "小黑盒关键词",
+        "page_watch": "单页变更",
+        "list_watch": "列表更新",
+        "gh_releases": "GitHub 版本",
+    }
     feed_options = {}
     for row in feeds:
         name = row["name"]
-        if row.get("kind") == "xhh_account" and "小黑盒账号" not in name:
-            name = f"{name} · 小黑盒账号"
-        elif row.get("kind") == "xhh_keyword" and "小黑盒关键词" not in name:
-            name = f"{name} · 小黑盒关键词"
+        kind_label = feed_kind_labels.get(row.get("kind", ""))
+        if kind_label and kind_label not in name:
+            name = f"{name} · {kind_label}"
         feed_options[row["id"]] = f"{name} · {'我的监控' if row['owned'] else '公共监控'}"
     items["subscription"]["items"]["custom_feed_ids"].update(options=list(feed_options), labels=list(feed_options.values()))
     presets = catalog.get("custom_presets", {})

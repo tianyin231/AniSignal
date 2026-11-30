@@ -396,9 +396,14 @@
               h('label', { className: 'anisg-label' }, '我的监控与公共监控'),
               customFeeds.length ? h('div', { className: 'anisg-chips' }, customFeeds.map((feed) => {
                 const selected = (sub.custom_feed_ids || []).includes(feed.id);
-                const source = feed.kind === 'xhh_account' && !feed.name.includes('小黑盒账号')
-                  ? ' · 小黑盒账号'
-                  : (feed.kind === 'xhh_keyword' && !feed.name.includes('小黑盒关键词') ? ' · 小黑盒关键词' : '');
+                const kindLabel = {
+                  xhh_account: '小黑盒账号',
+                  xhh_keyword: '小黑盒关键词',
+                  page_watch: '单页变更',
+                  list_watch: '列表更新',
+                  gh_releases: 'GitHub 版本',
+                }[feed.kind];
+                const source = kindLabel && !feed.name.includes(kindLabel) ? ` · ${kindLabel}` : '';
                 return h('button', {
                   key: feed.id,
                   type: 'button',
