@@ -13,7 +13,12 @@ from redis.asyncio import Redis
 
 from app.api.account import router as account_router
 from app.api.account_bot import router as account_bot_router
+from app.api.account_custom_feeds import router as account_custom_feeds_router
+from app.api.account_webhooks import router as account_webhooks_router
 from app.api.admin import router as admin_router
+from app.api.admin_targets import router as admin_targets_router
+from app.api.admin_events import router as admin_events_router
+from app.api.admin_products import router as admin_products_router
 from app.api.admin_ai import router as admin_ai_router
 from app.api.admin_aihot import router as admin_aihot_router
 from app.api.admin_bilibili import router as admin_bilibili_router
@@ -107,6 +112,9 @@ app.add_middleware(
 
 for _router in (
     admin_router,
+    admin_targets_router,
+    admin_events_router,
+    admin_products_router,
     admin_settings_router,
     admin_proxies_router,
     admin_bilibili_router,
@@ -127,6 +135,8 @@ for _router in (
     custom_router,
     auth_router,
     account_router,
+    account_custom_feeds_router,
+    account_webhooks_router,
     account_bot_router,
     account_reports_router,
     bot_router,

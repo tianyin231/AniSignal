@@ -2,7 +2,8 @@
 
 from sqlalchemy import select
 
-from app.api.admin import set_content_visibility, update_event, update_product
+from app.api.admin_events import set_content_visibility, update_event
+from app.api.admin_products import update_product
 from app.models import CollectTarget, ContentVersion, Event, Evidence, Product, ProductSignal
 from app.schemas.api import EventUpdate, ProductUpdate
 from app.services.events import exclude_evidence, run_aggregation

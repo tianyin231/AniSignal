@@ -120,7 +120,7 @@ def test_same_platform_regional_accounts_can_be_matched_but_same_account_is_not_
 
 
 async def test_published_report_and_bot_edition_follow_confirmed_event_merges(session, session_factory, monkeypatch):
-    from app.api.admin import EventMergeRequest, merge_events
+    from app.api.admin_events import EventMergeRequest, merge_events
     from app.config import get_settings
     from app.models import NewsEdition, NewsGrouping
     from app.services import aihot, native_news, news_reports
