@@ -93,7 +93,7 @@ async def lifespan(app: FastAPI):
         await queue.aclose()
 
 
-app = FastAPI(title="AniSignal API", version="1.3.0", lifespan=lifespan)
+app = FastAPI(title="AniSignal API", version="1.4.0", lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
