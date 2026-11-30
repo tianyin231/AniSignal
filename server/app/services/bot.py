@@ -9,8 +9,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import utcnow
-from app.communities import COMMUNITIES, ensure_communities_synced
-from app.models.enums import COMMUNITY_LABELS
+from app.communities import COMMUNITIES, COMMUNITY_LABELS, ensure_communities_synced
 from app.models import BotDelivery, BotReminder, BotTarget, ContentMatch, ContentSchedule, ContentVersion, Event, Evidence, Product, RawContent, RedeemCode, Source
 from app.services.notifications import group_candidates, is_empty_dynamic_item, load_candidates
 from app.services.bot_briefs import (_published, _source, build_brief, build_shared_brief, changed_points, fallback_items, format_brief,

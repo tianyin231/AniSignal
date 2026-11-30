@@ -24,13 +24,12 @@ from app.services.ai import ai_available, chat, get_ai_config, record_usage, ret
 from app.services.bot_push import push_community_notice as _push_to_targets
 from app.services.redeem_codes import (
     backfill_expiry_from_official_deadline,
-    infer_livestream_expiry,
     is_valid_redeem_code,
     looks_like_livestream_context,
     normalize_code,
     normalize_reward,
     normalize_server,
-    upsert_redeem_code,
+    persist_and_notify_redeem_code,
 )
 
 logger = logging.getLogger(__name__)
@@ -268,39 +267,24 @@ async def extract_entities(session: AsyncSession, content_id: int, *, notify: bo
     new_codes = 0
     post_is_livestream = looks_like_livestream_context(title, text)
     for entry in codes:
-        expiry = entry["expires_at"]
-        expiry_estimated = False
-        if expiry is None and (entry.get("is_livestream") or post_is_livestream):
-            expiry, expiry_estimated = await infer_livestream_expiry(session, community, published)
-
-        row, created, should_notify = await upsert_redeem_code(
+        _, created = await persist_and_notify_redeem_code(
             session,
             content_id=content_id,
-            source_id=raw.source_id,
+            raw=raw,
             community=community,
-            code=entry["code"],
-            expires_at=expiry,
-            expiry_estimated=expiry_estimated,
+            title=title,
+            text=text,
+            published=published,
+            source_published=source_published,
+            entry=entry,
             source_kind="official",
-            server=entry.get("server"),
-            reward=entry.get("reward"),
+            is_livestream=bool(entry.get("is_livestream") or post_is_livestream),
+            notify=notify,
             now=now,
+            push_fn=_push_to_targets,
         )
         if created:
             new_codes += 1
-        if notify and should_notify and (not row.expires_at or row.expires_at > now):
-            source = {"id": content_id, "content_ids": [content_id], "title": title, "text": text,
-                      "url": raw.url, "community": community, "identity": "official", "published_at": source_published}
-            pushed = await _push_to_targets(
-                session,
-                community,
-                "critical",
-                f"🎫 新兑换码：{row.code}\n来自：{title}\n记得尽快兑换，过期作废。",
-                f"code:{community}:{row.code}",
-                brief={"mode": "notice", "code": row.code, "expires_at": min(row.expires_at or now + timedelta(hours=12), now + timedelta(hours=12)).isoformat(),
-                       "items": [{**source, "sources": [source]}]},
-            )
-            logger.info("new redeem code %s pushed to %s targets", row.code, pushed)
 
     # 仅修改明确同主题的日程，不能把同游戏的所有活动一起标成延期。
     from app.services.calendar import schedule_topic

@@ -13,7 +13,6 @@ from datetime import timedelta
 import json
 import logging
 import re
-import time
 from typing import Any
 
 from sqlalchemy import and_, or_, select
@@ -23,14 +22,13 @@ from app.clock import utcnow
 from app.communities import COMMUNITIES, ensure_communities_synced, get_community
 from app.models import ContentBrief, ContentVersion, RawContent, Source
 from app.services.ai import (
-    AiPoolCoolingDown,
     ai_available,
     chat,
     check_ai_budget,
     config_for_task,
     get_ai_config,
-    record_usage,
     retry_allowed,
+    run_tracked_chat,
 )
 
 logger = logging.getLogger(__name__)
@@ -252,43 +250,20 @@ async def brief_content(session: AsyncSession, content_id: int, *, force: bool =
     if not body and not readme and not title:
         return {"status": "skipped", "reason": "empty_content"}
 
-    started = time.monotonic()
-    try:
-        raw_out, usage = await chat(config, system, user_prompt, json_mode=True, task="brief_content")
-        parsed = parse_brief_json(raw_out)
-    except AiPoolCoolingDown as exc:
-        await record_usage(
-            session,
-            task="brief_content",
-            config=config,
-            usage=None,
-            duration_ms=int((time.monotonic() - started) * 1000),
-            ref_id=content_id,
-            status="deferred",
-        )
-        logger.info("brief_content %s deferred: %s", content_id, exc)
-        return {"status": "deferred", "reason": str(exc)[:200]}
-    except Exception as exc:  # noqa: BLE001
-        await record_usage(
-            session,
-            task="brief_content",
-            config=config,
-            usage=None,
-            duration_ms=int((time.monotonic() - started) * 1000),
-            ref_id=content_id,
-            status="failed",
-        )
-        logger.warning("brief_content %s failed: %r", content_id, exc)
-        return {"status": "failed", "reason": str(exc)[:200]}
-
-    await record_usage(
+    parsed, err = await run_tracked_chat(
         session,
         task="brief_content",
         config=config,
-        usage=usage,
-        duration_ms=int((time.monotonic() - started) * 1000),
         ref_id=content_id,
+        system=system,
+        user=user_prompt,
+        json_mode=True,
+        chat_task="brief_content",
+        parse=parse_brief_json,
+        chat_fn=chat,
     )
+    if err is not None:
+        return err
 
     brief = await session.get(ContentBrief, content_id)
     if brief is None:

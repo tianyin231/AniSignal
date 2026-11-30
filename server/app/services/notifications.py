@@ -645,125 +645,18 @@ async def create_delivery(
     return row
 
 
-async def process_delivery(session: AsyncSession, delivery_id: int) -> dict:
-    delivery = await session.get(NotificationDelivery, delivery_id)
-    if delivery is None or delivery.status != "pending":
-        return {"status": "skipped", "reason": "delivery_not_pending"}
-    user = await session.get(User, delivery.user_id)
-    if (
-        user is None
-        or user.status != "active"
-        or not user.is_verified
-        or not user.notification_enabled
-    ):
-        delivery.status = "skipped"
-        delivery.error = "用户未启用通知或邮箱不可用"
-        await session.commit()
-        return {"status": "skipped", "reason": "user_not_eligible"}
-
-    keywords = [] if delivery.kind == "morning" else await enabled_keywords(session, user.id)
-    if delivery.kind == "ai" and not keywords:
-        delivery.status = "skipped"
-        delivery.error = "没有启用中的关键词"
-        await session.commit()
-        return {"status": "skipped", "reason": "no_keywords"}
-
-    if delivery.kind == "morning" and delivery.source == "manual":
-        snapshot = await session.scalar(
-            select(NotificationDelivery)
-            .where(
-                NotificationDelivery.user_id == user.id,
-                NotificationDelivery.kind == "morning",
-                NotificationDelivery.source == "schedule",
-                NotificationDelivery.period_date == delivery.period_date,
-                NotificationDelivery.status == "sent",
-                NotificationDelivery.id != delivery.id,
-                *([NotificationDelivery.created_at >= datetime.fromisoformat(user.feed_preferences["updated_at"])]
-                  if user.feed_preferences and user.feed_preferences.get("updated_at") else []),
-            )
-            .order_by(NotificationDelivery.sent_at.desc())
-        )
-        if snapshot is not None and snapshot.subject and snapshot.body:
-            html_body = snapshot.html_body or notice_email(
-                snapshot.subject,
-                snapshot.body,
-                preheader="今日早报重发",
-            )
-            if not await reserve_email(session, delivery):
-                return {"status": "skipped", "reason": "daily_quota_or_already_claimed"}
-            sent = await send_email(
-                user.email,
-                snapshot.subject,
-                snapshot.body,
-                smtp=await _smtp(session),
-                html_body=html_body,
-            )
-            delivery.subject = snapshot.subject
-            delivery.body = snapshot.body
-            delivery.html_body = html_body
-            delivery.matched_keywords = snapshot.matched_keywords or keywords
-            delivery.content_ids = snapshot.content_ids or []
-            delivery.status = "sent" if sent else "failed"
-            delivery.error = None if sent else "SMTP 发送失败，请查看服务端日志"
-            delivery.sent_at = utcnow() if sent else None
-            await session.commit()
-            return {"status": delivery.status, "items": len(delivery.content_ids)}
-
-    if delivery.kind == "morning":
-        start_at, end_at = morning_window(delivery.period_date)
-    else:
-        end_at = utcnow()
-        start_at = end_at - timedelta(hours=24)
-    candidates = await load_candidates(
-        session, None if delivery.kind == "morning" else keywords, start_at, end_at,
-        preferences=user.feed_preferences,
-    )
-    edition_news = []
-    preferences = user.feed_preferences or {}
-    candidates = [item for item in candidates if item.get("community") != "ai"]
-    if not preferences.get("communities") or "ai" in preferences["communities"]:
-        from app.services.ai_news import load_bot_news
-        from app.services.news_publication import edition_bot_items
-        edition = await edition_bot_items(session, now=end_at + timedelta(minutes=10)) if delivery.kind == "morning" else None
-        news = edition if edition is not None else await load_bot_news(
-            session, None if delivery.kind == "morning" else keywords, start_at, end_at)
-        excluded = [word.casefold() for word in preferences.get("exclude_keywords", [])]
-        edition_news = [item for item in news if not any(word in (item["title"] + " " + item["text"]).casefold() for word in excluded)]
-
-    if delivery.kind == "ai":
-        selected, ai_error = await ai_curate(session, user.id, keywords, candidates)
-        if selected is None:
-            delivery.status = "failed"
-            delivery.error = ai_error
-            await session.commit()
-            return {"status": "failed", "reason": ai_error}
-        items = await group_candidates(session, selected)
-    else:
-        trusted = [
-            item
-            for item in candidates
-            if item["strength"] == "strong" and item["identity"] == "official"
-        ]
-        uncertain = [item for item in candidates if item not in trusted]
-        if uncertain:
-            reviewed, _ = await ai_curate(session, user.id, keywords, uncertain)
-            if reviewed:
-                trusted.extend(reviewed)
-        items = await group_candidates(session, trusted)
-
-    items.extend(edition_news)
-
-    items = items[:MAX_ITEMS]
-    if not items and delivery.source == "schedule" and delivery.kind != "morning":
-        delivery.status = "skipped"
-        delivery.error = "本期没有明确匹配的新信息"
-        delivery.matched_keywords = keywords
-        await session.commit()
-        return {"status": "skipped", "reason": "no_matches"}
-
-    subject, body, html_body = render_email(
-        delivery.kind, delivery.period_date, keywords, items
-    )
+async def _deliver_email_and_finalize(
+    session: AsyncSession,
+    delivery: NotificationDelivery,
+    user: User,
+    *,
+    subject: str,
+    body: str,
+    html_body: str,
+    matched_keywords: list[str],
+    content_ids: list[int],
+    item_count: int,
+) -> dict:
     if not await reserve_email(session, delivery):
         return {"status": "skipped", "reason": "daily_quota_or_already_claimed"}
     sent = await send_email(
@@ -776,15 +669,176 @@ async def process_delivery(session: AsyncSession, delivery_id: int) -> dict:
     delivery.subject = subject
     delivery.body = body
     delivery.html_body = html_body
-    delivery.matched_keywords = sorted(
-        {keyword for item in items for keyword in item["keywords"]}
-    ) or keywords
-    delivery.content_ids = [content_id for item in items for content_id in item["content_ids"]]
+    delivery.matched_keywords = matched_keywords
+    delivery.content_ids = content_ids
     delivery.status = "sent" if sent else "failed"
     delivery.error = None if sent else "SMTP 发送失败，请查看服务端日志"
     delivery.sent_at = utcnow() if sent else None
     await session.commit()
-    return {"status": delivery.status, "items": len(items)}
+    return {"status": delivery.status, "items": item_count}
+
+
+async def _try_resend_morning_snapshot(
+    session: AsyncSession,
+    delivery: NotificationDelivery,
+    user: User,
+    keywords: list[str],
+) -> dict | None:
+    if delivery.kind != "morning" or delivery.source != "manual":
+        return None
+    extra_conds = (
+        [NotificationDelivery.created_at >= datetime.fromisoformat(user.feed_preferences["updated_at"])]
+        if user.feed_preferences and user.feed_preferences.get("updated_at")
+        else []
+    )
+    snapshot = await session.scalar(
+        select(NotificationDelivery)
+        .where(
+            NotificationDelivery.user_id == user.id,
+            NotificationDelivery.kind == "morning",
+            NotificationDelivery.source == "schedule",
+            NotificationDelivery.period_date == delivery.period_date,
+            NotificationDelivery.status == "sent",
+            NotificationDelivery.id != delivery.id,
+            *extra_conds,
+        )
+        .order_by(NotificationDelivery.sent_at.desc())
+    )
+    if snapshot is None or not snapshot.subject or not snapshot.body:
+        return None
+    html_body = snapshot.html_body or notice_email(
+        snapshot.subject,
+        snapshot.body,
+        preheader="今日早报重发",
+    )
+    content_ids = snapshot.content_ids or []
+    return await _deliver_email_and_finalize(
+        session,
+        delivery,
+        user,
+        subject=snapshot.subject,
+        body=snapshot.body,
+        html_body=html_body,
+        matched_keywords=snapshot.matched_keywords or keywords,
+        content_ids=content_ids,
+        item_count=len(content_ids),
+    )
+
+
+async def _load_delivery_edition_news(
+    session: AsyncSession,
+    delivery: NotificationDelivery,
+    preferences: dict,
+    keywords: list[str],
+    start_at: datetime,
+    end_at: datetime,
+) -> list[dict]:
+    if preferences.get("communities") and "ai" not in preferences["communities"]:
+        return []
+    from app.services.ai_news import load_bot_news
+    from app.services.news_publication import edition_bot_items
+
+    edition = await edition_bot_items(session, now=end_at + timedelta(minutes=10)) if delivery.kind == "morning" else None
+    news = edition if edition is not None else await load_bot_news(
+        session, None if delivery.kind == "morning" else keywords, start_at, end_at
+    )
+    excluded = [word.casefold() for word in preferences.get("exclude_keywords", [])]
+    return [
+        item
+        for item in news
+        if not any(word in (item["title"] + " " + item["text"]).casefold() for word in excluded)
+    ]
+
+
+async def _curate_delivery_items(
+    session: AsyncSession,
+    delivery: NotificationDelivery,
+    user: User,
+    keywords: list[str],
+    candidates: list[dict],
+) -> tuple[list[dict] | None, str | None]:
+    if delivery.kind == "ai":
+        selected, ai_error = await ai_curate(session, user.id, keywords, candidates)
+        if selected is None:
+            return None, ai_error
+        return await group_candidates(session, selected), None
+    trusted = [
+        item
+        for item in candidates
+        if item["strength"] == "strong" and item["identity"] == "official"
+    ]
+    uncertain = [item for item in candidates if item not in trusted]
+    if uncertain:
+        reviewed, _ = await ai_curate(session, user.id, keywords, uncertain)
+        if reviewed:
+            trusted.extend(reviewed)
+    return await group_candidates(session, trusted), None
+
+
+async def process_delivery(session: AsyncSession, delivery_id: int) -> dict:
+    delivery = await session.get(NotificationDelivery, delivery_id)
+    if delivery is None or delivery.status != "pending":
+        return {"status": "skipped", "reason": "delivery_not_pending"}
+    user = await session.get(User, delivery.user_id)
+    if user is None or user.status != "active" or not user.is_verified or not user.notification_enabled:
+        delivery.status = "skipped"
+        delivery.error = "用户未启用通知或邮箱不可用"
+        await session.commit()
+        return {"status": "skipped", "reason": "user_not_eligible"}
+
+    keywords = [] if delivery.kind == "morning" else await enabled_keywords(session, user.id)
+    if delivery.kind == "ai" and not keywords:
+        delivery.status = "skipped"
+        delivery.error = "没有启用中的关键词"
+        await session.commit()
+        return {"status": "skipped", "reason": "no_keywords"}
+
+    resent = await _try_resend_morning_snapshot(session, delivery, user, keywords)
+    if resent is not None:
+        return resent
+
+    if delivery.kind == "morning":
+        start_at, end_at = morning_window(delivery.period_date)
+    else:
+        end_at = utcnow()
+        start_at = end_at - timedelta(hours=24)
+
+    candidates = await load_candidates(
+        session, None if delivery.kind == "morning" else keywords, start_at, end_at,
+        preferences=user.feed_preferences,
+    )
+    candidates = [item for item in candidates if item.get("community") != "ai"]
+    edition_news = await _load_delivery_edition_news(
+        session, delivery, user.feed_preferences or {}, keywords, start_at, end_at
+    )
+    items, ai_error = await _curate_delivery_items(session, delivery, user, keywords, candidates)
+    if items is None:
+        delivery.status = "failed"
+        delivery.error = ai_error
+        await session.commit()
+        return {"status": "failed", "reason": ai_error}
+
+    items.extend(edition_news)
+    items = items[:MAX_ITEMS]
+    if not items and delivery.source == "schedule" and delivery.kind != "morning":
+        delivery.status = "skipped"
+        delivery.error = "本期没有明确匹配的新信息"
+        delivery.matched_keywords = keywords
+        await session.commit()
+        return {"status": "skipped", "reason": "no_matches"}
+
+    subject, body, html_body = render_email(delivery.kind, delivery.period_date, keywords, items)
+    return await _deliver_email_and_finalize(
+        session,
+        delivery,
+        user,
+        subject=subject,
+        body=body,
+        html_body=html_body,
+        matched_keywords=sorted({keyword for item in items for keyword in item["keywords"]}) or keywords,
+        content_ids=[content_id for item in items for content_id in item["content_ids"]],
+        item_count=len(items),
+    )
 
 
 async def _smtp(session: AsyncSession) -> dict:

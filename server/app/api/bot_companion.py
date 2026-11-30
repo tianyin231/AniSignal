@@ -63,7 +63,7 @@ async def subscription(body: SubscriptionBody, session: AsyncSession = Depends(g
             config[body.action] = body.value.replace("，", ",").split(",")
         elif body.action == "community":
             config["scope_mode"] = "legacy"
-            from app.models.enums import COMMUNITY_LABELS
+            from app.communities import COMMUNITY_LABELS
             config["communities"] = None
             config["channels"] = []
             config["community"] = next((k for k, v in COMMUNITY_LABELS.items() if v == body.value), body.value)

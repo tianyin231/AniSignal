@@ -160,6 +160,109 @@ def _merge_topics(extra: dict | None, brief: dict | None, *, limit: int = 5) -> 
     )[:limit]
 
 
+async def _resolve_revised_page_ids(
+    session: AsyncSession,
+    matching,
+    active_conditions: list,
+    latest_score,
+    published,
+    offset: int,
+    limit: int,
+) -> tuple[list[int], int, dict]:
+    from app.services.content_diff import load_revision_summaries
+
+    cand_query = matching(RawContent.id, RawContent.platform, active_conditions=active_conditions)
+    if latest_score is not None:
+        cand_query = cand_query.order_by(func.coalesce(latest_score, 0).desc())
+    cand_rows = list(
+        (await session.execute(cand_query.order_by(published.desc(), RawContent.id.desc()).limit(250))).all()
+    )
+    candidate_ids = [cid for cid, _plat in cand_rows]
+    candidate_platforms = {cid: plat for cid, plat in cand_rows}
+    rev_summaries = await load_revision_summaries(session, candidate_ids, platforms=candidate_platforms)
+    verified_ids = [
+        cid
+        for cid in candidate_ids
+        if (summary := rev_summaries.get(cid)) is not None and summary.revision_count > 0
+    ]
+    return verified_ids[offset : offset + limit], len(verified_ids), rev_summaries
+
+
+async def _resolve_topic_page_ids(
+    session: AsyncSession,
+    ordered_query,
+    clean_topic: str,
+    offset: int,
+    limit: int,
+) -> tuple[list[int], int]:
+    from app.services.content_brief import load_briefs_map
+
+    # 主题/AI 标签存在 JSON 中，在 SQLite（ASCII 转义）与 MySQL 间按候选精确匹配保证一致性；
+    # 两阶段先取排序后的 ID 再水合 normalized_json，避免大 JSON 进 MySQL sort_buffer
+    needle = clean_topic.casefold()
+    cand_ids = list(await session.scalars(ordered_query.limit(500)))
+    norm_map = dict(
+        (
+            await session.execute(
+                select(RawContent.id, ContentVersion.normalized_json)
+                .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
+                .where(RawContent.id.in_(cand_ids))
+            )
+        ).all()
+    ) if cand_ids else {}
+    cand_briefs = await load_briefs_map(session, cand_ids)
+    matched_ids: list[int] = []
+    for cid in cand_ids:
+        extra = (norm_map.get(cid) or {}).get("extra") or {}
+        item_topics = [str(t).strip() for t in (extra.get("topics") or []) if str(t).strip()]
+        brief_tags = [str(t).strip() for t in ((cand_briefs.get(cid) or {}).get("tags") or []) if str(t).strip()]
+        if any(t.casefold() == needle for t in (*item_topics, *brief_tags)):
+            matched_ids.append(cid)
+    return matched_ids[offset : offset + limit], len(matched_ids)
+
+
+def _build_public_content_item(
+    raw: RawContent,
+    source_name: str | None,
+    source_identity: str | None,
+    version: ContentVersion | None,
+    briefs_map: dict,
+    rev_summaries: dict,
+) -> PublicContentItem:
+    normalized = version.normalized_json if version else None
+    extra = (normalized or {}).get("extra") or {}
+    text = (version.text if version else None) or str((normalized or {}).get("text") or "")
+    raw_media = (normalized or {}).get("media") or []
+    media = [m for m in raw_media if isinstance(m, str)] if isinstance(raw_media, list) else []
+    brief_data = briefs_map.get(raw.id)
+    rev = rev_summaries.get(raw.id)
+    return PublicContentItem(
+        id=raw.id,
+        platform=raw.platform,
+        content_type=raw.content_type,
+        external_id=raw.external_id,
+        url=raw.url,
+        title=(version.title if version else None) or raw.external_id,
+        text_excerpt=_excerpt(text),
+        published_at=raw.published_at,
+        collected_at=raw.collected_at,
+        source_name=source_name,
+        identity=source_identity or "unknown",
+        category=version.category,
+        metrics=None,
+        cover=media[0] if media else None,
+        media_list=media[:3],
+        media_count=len(media),
+        topics=_merge_topics(extra, brief_data, limit=5),
+        brief=brief_data,
+        preview_mode="partial" if extra.get("truncated") else _preview_mode(text, media, raw.url),
+        matched_keywords=(raw.matched_keywords or []),
+        community=(raw.community or DEFAULT_COMMUNITY),
+        revision_count=rev.revision_count if rev else 0,
+        has_source_revision=rev.has_source_revision if rev else False,
+    )
+
+
 @router.get("/contents", response_model=PublicContentList)
 async def list_contents(
     request: Request,
@@ -295,48 +398,11 @@ async def list_contents(
         ordered_query = page_query.order_by(published.desc(), RawContent.id.desc())
         rev_summaries: dict[int, RevisionSummary] = {}
         if filter_revised:
-            cand_query = matching(RawContent.id, RawContent.platform, active_conditions=active_conditions)
-            if latest_score is not None:
-                cand_query = cand_query.order_by(func.coalesce(latest_score, 0).desc())
-            cand_rows = list(
-                (await session.execute(cand_query.order_by(published.desc(), RawContent.id.desc()).limit(250))).all()
+            page_ids, total, rev_summaries = await _resolve_revised_page_ids(
+                session, matching, active_conditions, latest_score, published, offset, limit
             )
-            candidate_ids = [cid for cid, _plat in cand_rows]
-            candidate_platforms = {cid: plat for cid, plat in cand_rows}
-            rev_summaries = await load_revision_summaries(
-                session, candidate_ids, platforms=candidate_platforms
-            )
-            verified_ids = [
-                cid for cid in candidate_ids
-                if (summary := rev_summaries.get(cid)) is not None and summary.revision_count > 0
-            ]
-            total = len(verified_ids)
-            page_ids = verified_ids[offset : offset + limit]
         elif clean_topic:
-            # 主题/AI 标签存在 JSON 中，在 SQLite（ASCII 转义）与 MySQL 间按候选精确匹配保证一致性；
-            # 两阶段先取排序后的 ID 再水合 normalized_json，避免大 JSON 进 MySQL sort_buffer
-            needle = clean_topic.casefold()
-            cand_ids = list(await session.scalars(ordered_query.limit(500)))
-            norm_map = dict(
-                (
-                    await session.execute(
-                        select(RawContent.id, ContentVersion.normalized_json)
-                        .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
-                        .where(RawContent.id.in_(cand_ids))
-                    )
-                ).all()
-            ) if cand_ids else {}
-            cand_rows = [(cid, norm_map.get(cid)) for cid in cand_ids]
-            cand_briefs = await load_briefs_map(session, cand_ids)
-            matched_ids: list[int] = []
-            for cid, norm in cand_rows:
-                extra = (norm or {}).get("extra") or {}
-                item_topics = [str(t).strip() for t in (extra.get("topics") or []) if str(t).strip()]
-                brief_tags = [str(t).strip() for t in ((cand_briefs.get(cid) or {}).get("tags") or []) if str(t).strip()]
-                if any(t.casefold() == needle for t in (*item_topics, *brief_tags)):
-                    matched_ids.append(cid)
-            total = len(matched_ids)
-            page_ids = matched_ids[offset : offset + limit]
+            page_ids, total = await _resolve_topic_page_ids(session, ordered_query, clean_topic, offset, limit)
         else:
             page_ids = list(await session.scalars(ordered_query.limit(limit).offset(offset)))
             total = await session.scalar(matching(func.count(), active_conditions=active_conditions)) or 0
@@ -361,48 +427,13 @@ async def list_contents(
                     session, list(multi_platforms), platforms=multi_platforms
                 )
 
-        candidates: list[PublicContentItem] = []
-        for raw, source_name, source_identity, version in (page_rows[raw_id] for raw_id in page_ids):
-            normalized = version.normalized_json if version else None
-            extra = (normalized or {}).get("extra") or {}
-            text = (version.text if version else None) or str((normalized or {}).get("text") or "")
-            raw_media = (normalized or {}).get("media") or []
-            media = [m for m in raw_media if isinstance(m, str)] if isinstance(raw_media, list) else []
-            brief_data = briefs_map.get(raw.id)
-            merged_topics = _merge_topics(extra, brief_data, limit=5)
-            rev = rev_summaries.get(raw.id)
-            candidates.append(
-                PublicContentItem(
-                    id=raw.id,
-                    platform=raw.platform,
-                    content_type=raw.content_type,
-                    external_id=raw.external_id,
-                    url=raw.url,
-                    title=(version.title if version else None) or raw.external_id,
-                    text_excerpt=_excerpt(text),
-                    published_at=raw.published_at,
-                    collected_at=raw.collected_at,
-                    source_name=source_name,
-                    identity=source_identity or "unknown",
-                    category=version.category,
-                    metrics=None,
-                    cover=media[0] if media else None,
-                    media_list=media[:3],
-                    media_count=len(media),
-                    topics=merged_topics,
-                    brief=brief_data,
-                    preview_mode="partial" if extra.get("truncated") else _preview_mode(text, media, raw.url),
-                    matched_keywords=(raw.matched_keywords or []),
-                    community=(raw.community or DEFAULT_COMMUNITY),
-                    revision_count=rev.revision_count if rev else 0,
-                    has_source_revision=rev.has_source_revision if rev else False,
-                )
-            )
-
-        metrics_map = await _latest_metrics(session, [i.id for i in candidates])
-        for item in candidates:
+        items = [
+            _build_public_content_item(*page_rows[raw_id], briefs_map, rev_summaries)
+            for raw_id in page_ids
+        ]
+        metrics_map = await _latest_metrics(session, [item.id for item in items])
+        for item in items:
             item.metrics = metrics_map.get(item.id)
-        items = candidates
 
         if is_xiaoheihe:
             return PublicContentList(items=items, total=total, feed_status=await xiaoheihe_feed_status(session))

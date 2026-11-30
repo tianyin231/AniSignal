@@ -382,6 +382,76 @@ def _looks_like_spa_shell(raw_html: str, extracted_text: str) -> bool:
     return bool(_SPA_SHELL_RE.search(raw_html))
 
 
+def _extract_auto_page_text(
+    root, url: str, ignore_patterns: list[str] | tuple[str, ...]
+) -> tuple[str, str]:
+    """自动多引擎级联提取正文：trafilatura → readability-lxml → 去噪 DOM。"""
+    cleaned_html = lxml_html.tostring(root, encoding="unicode")
+    has_table = _has_meaningful_table(root)
+
+    traf_text = ""
+    try:
+        doc = trafilatura.bare_extraction(
+            cleaned_html,
+            url=url,
+            include_tables=True,
+            include_formatting=True,
+            include_links=False,
+            include_comments=False,
+            favor_recall=True,
+            with_metadata=True,
+            config=_TRAF_CONFIG,
+        )
+        if doc is not None and getattr(doc, "text", None):
+            traf_text = normalize_text(doc.text, ignore_patterns=ignore_patterns)
+    except Exception:  # noqa: BLE001
+        traf_text = ""
+
+    readability_text = ""
+    if len(traf_text) < 80 or (has_table and "|" not in traf_text):
+        try:
+            summary_html = ReadabilityDocument(cleaned_html).summary(html_partial=True)
+            readability_text = normalize_text(
+                html_to_clean_text(summary_html, base_url=url),
+                ignore_patterns=ignore_patterns,
+            )
+        except Exception:  # noqa: BLE001
+            readability_text = ""
+
+    # 选优：若 trafilatura 漏掉表格而 readability 完整保留，或 trafilatura 过短时切 readability
+    prefer_readability = bool(
+        readability_text
+        and (
+            (has_table and "|" not in traf_text and "|" in readability_text)
+            or (len(traf_text) < 80 and len(readability_text) > len(traf_text) + 40)
+        )
+    )
+    if traf_text and not prefer_readability:
+        chosen_text, extractor = traf_text, "trafilatura"
+    elif readability_text:
+        chosen_text, extractor = readability_text, "readability"
+    else:
+        for chrome in _CHROME_TAGS:
+            _drop_nodes(list(root.xpath(f".//{chrome}")))
+        containers = root.xpath(".//main | .//article | .//*[@role='main']")
+        target_nodes = containers if containers else (root.xpath(".//body") or [root])
+        dom_html = "\n".join(lxml_html.tostring(n, encoding="unicode") for n in target_nodes)
+        chosen_text = normalize_text(html_to_clean_text(dom_html, base_url=url), ignore_patterns=ignore_patterns)
+        extractor = "dom"
+
+    if not chosen_text and has_table:
+        dom_html = lxml_html.tostring(root, encoding="unicode")
+        chosen_text = normalize_text(html_to_clean_text(dom_html, base_url=url), ignore_patterns=ignore_patterns)
+        extractor = "dom"
+    return chosen_text, extractor
+
+
+def _append_unique_media(media: list[str], candidates: list[str]) -> None:
+    for img_url in candidates:
+        if img_url not in media and len(media) < MAX_MEDIA_ITEMS:
+            media.append(img_url)
+
+
 def extract_page(
     body: bytes | str,
     url: str,
@@ -410,108 +480,23 @@ def extract_page(
     root = _parse_dom(raw_text)
     _strip_noise_tags(root)
     if exclude_selector:
-        excluded = _select_elements(root, exclude_selector)
-        _drop_nodes(excluded)
+        _drop_nodes(_select_elements(root, exclude_selector))
 
-    media: list[str] = []
-    if meta["image"]:
-        media.append(meta["image"])
-
-    # 路径 1：显式 CSS / XPath 选择器精准监控
+    media: list[str] = [meta["image"]] if meta["image"] else []
     if selector:
         matched = _select_elements(root, selector)
         if not matched:
             raise WebParseError(f"页面未匹配到选择器：{selector}")
         fragments = [lxml_html.tostring(node, encoding="unicode") for node in matched]
-        text = normalize_text(
+        chosen_text = normalize_text(
             html_to_clean_text("\n".join(fragments), base_url=url),
             ignore_patterns=ignore_patterns,
         )
-        for img_url in _collect_images(matched, url):
-            if img_url not in media and len(media) < MAX_MEDIA_ITEMS:
-                media.append(img_url)
-        return ExtractedPage(
-            url=url,
-            title=meta["title"],
-            text=text,
-            published_at=meta["published_at"],
-            author=meta["author"],
-            site_name=meta["site_name"],
-            media=media,
-            extractor="selector",
-            detected_feeds=detected_feeds,
-            spa_warning=_looks_like_spa_shell(raw_text, text),
-        )
-
-    # 路径 2：自动多引擎级联（trafilatura → readability-lxml → 去噪 DOM）
-    cleaned_html = lxml_html.tostring(root, encoding="unicode")
-    has_table = _has_meaningful_table(root)
-
-    traf_text = ""
-    try:
-        doc = trafilatura.bare_extraction(
-            cleaned_html,
-            url=url,
-            include_tables=True,
-            include_formatting=True,
-            include_links=False,
-            include_comments=False,
-            favor_recall=True,
-            with_metadata=True,
-            config=_TRAF_CONFIG,
-        )
-        if doc is not None and getattr(doc, "text", None):
-            traf_text = normalize_text(doc.text, ignore_patterns=ignore_patterns)
-    except Exception:  # noqa: BLE001
-        traf_text = ""
-
-    readability_text = ""
-    need_readability = (
-        len(traf_text) < 80
-        or (has_table and "|" not in traf_text)
-    )
-    if need_readability:
-        try:
-            summary_html = ReadabilityDocument(cleaned_html).summary(html_partial=True)
-            readability_text = normalize_text(
-                html_to_clean_text(summary_html, base_url=url),
-                ignore_patterns=ignore_patterns,
-            )
-        except Exception:  # noqa: BLE001
-            readability_text = ""
-
-    # 选优：若 trafilatura 漏掉表格而 readability 完整保留，或 trafilatura 过短时切 readability
-    if traf_text and not (
-        readability_text
-        and (
-            (has_table and "|" not in traf_text and "|" in readability_text)
-            or (len(traf_text) < 80 and len(readability_text) > len(traf_text) + 40)
-        )
-    ):
-        chosen_text, extractor = traf_text, "trafilatura"
-    elif readability_text:
-        chosen_text, extractor = readability_text, "readability"
+        _append_unique_media(media, _collect_images(matched, url))
+        extractor = "selector"
     else:
-        for chrome in _CHROME_TAGS:
-            _drop_nodes(list(root.xpath(f".//{chrome}")))
-        containers = root.xpath(".//main | .//article | .//*[@role='main']")
-        target_nodes = containers if containers else (root.xpath(".//body") or [root])
-        dom_html = "\n".join(lxml_html.tostring(n, encoding="unicode") for n in target_nodes)
-        chosen_text = normalize_text(
-            html_to_clean_text(dom_html, base_url=url),
-            ignore_patterns=ignore_patterns,
-        )
-        extractor = "dom"
-
-    # 若正文仍为空且页面含有效表格（例如极简定价表），直接从去噪主区域补提一次
-    if not chosen_text and has_table:
-        dom_html = lxml_html.tostring(root, encoding="unicode")
-        chosen_text = normalize_text(html_to_clean_text(dom_html, base_url=url), ignore_patterns=ignore_patterns)
-        extractor = "dom"
-
-    for img_url in _collect_images([root], url):
-        if img_url not in media and len(media) < MAX_MEDIA_ITEMS:
-            media.append(img_url)
+        chosen_text, extractor = _extract_auto_page_text(root, url, ignore_patterns)
+        _append_unique_media(media, _collect_images([root], url))
 
     return ExtractedPage(
         url=url,
@@ -562,6 +547,43 @@ def _canonical_article_url(raw_href: str, base_url: str) -> str | None:
     return cleaned or abs_url
 
 
+def _extract_jsonld_cover(img, base_url: str) -> str | None:
+    cover = None
+    if isinstance(img, str):
+        cover = urljoin(base_url, img)
+    elif isinstance(img, dict) and isinstance(img.get("url"), str):
+        cover = urljoin(base_url, img["url"])
+    elif isinstance(img, list) and img and isinstance(img[0], str):
+        cover = urljoin(base_url, img[0])
+    if cover and urlsplit(cover).scheme not in {"http", "https"}:
+        return None
+    return cover
+
+
+def _jsonld_item_to_link(
+    obj: dict, base_url: str, base_clean: str, link_pattern: str, seen: set[str]
+) -> DiscoveredLink | None:
+    inner = obj.get("item") if isinstance(obj.get("item"), dict) else obj
+    raw_url = inner.get("url") or inner.get("@id") or obj.get("url") or ""
+    if not isinstance(raw_url, str):
+        return None
+    canon = _canonical_article_url(raw_url, base_url)
+    if not canon or canon == base_clean or canon in seen or not _match_link_pattern(canon, link_pattern):
+        return None
+    title = str(inner.get("headline") or inner.get("name") or obj.get("name") or "").strip()
+    if len(title) < 4:
+        return None
+    seen.add(canon)
+    pub = _parse_datetime(str(inner.get("datePublished") or inner.get("dateModified") or ""))
+    return DiscoveredLink(
+        url=canon,
+        title=unescape(title)[:240],
+        published_at=pub,
+        excerpt=unescape(str(inner.get("description") or "")).strip()[:400],
+        cover=_extract_jsonld_cover(inner.get("image"), base_url),
+    )
+
+
 def _extract_jsonld_links(html_text: str, base_url: str, *, link_pattern: str) -> list[DiscoveredLink]:
     sel = Selector(text=html_text)
     results: list[DiscoveredLink] = []
@@ -582,36 +604,9 @@ def _extract_jsonld_links(html_text: str, base_url: str, *, link_pattern: str) -
                 if key in obj:
                     visit(obj[key])
         if types & {"listitem", "newsarticle", "blogposting", "article", "posting", "creativework"}:
-            inner = obj.get("item") if isinstance(obj.get("item"), dict) else obj
-            raw_url = inner.get("url") or inner.get("@id") or obj.get("url") or ""
-            if isinstance(raw_url, str):
-                canon = _canonical_article_url(raw_url, base_url)
-                if canon and canon != base_clean and canon not in seen and _match_link_pattern(canon, link_pattern):
-                    title = str(inner.get("headline") or inner.get("name") or obj.get("name") or "").strip()
-                    if len(title) >= 4:
-                        seen.add(canon)
-                        pub = _parse_datetime(
-                            str(inner.get("datePublished") or inner.get("dateModified") or "")
-                        )
-                        img = inner.get("image")
-                        cover = None
-                        if isinstance(img, str):
-                            cover = urljoin(base_url, img)
-                        elif isinstance(img, dict) and isinstance(img.get("url"), str):
-                            cover = urljoin(base_url, img["url"])
-                        elif isinstance(img, list) and img and isinstance(img[0], str):
-                            cover = urljoin(base_url, img[0])
-                        if cover and urlsplit(cover).scheme not in {"http", "https"}:
-                            cover = None
-                        results.append(
-                            DiscoveredLink(
-                                url=canon,
-                                title=unescape(title)[:240],
-                                published_at=pub,
-                                excerpt=unescape(str(inner.get("description") or "")).strip()[:400],
-                                cover=cover,
-                            )
-                        )
+            link = _jsonld_item_to_link(obj, base_url, base_clean, link_pattern, seen)
+            if link is not None:
+                results.append(link)
         if "@graph" in obj:
             visit(obj["@graph"])
 
@@ -668,6 +663,71 @@ def _find_card_context(anchor) -> tuple[str, datetime | None, str | None]:
     return title, pub, cover
 
 
+def _is_list_candidate_url(
+    canon: str, *, base_clean: str, base_host: str, link_pattern: str, explicit_rule: bool, seen: set[str]
+) -> bool:
+    if not canon or canon == base_clean or canon in seen or not _match_link_pattern(canon, link_pattern):
+        return False
+    # 过滤常见的标签/分类/分页筛选链接（如 ?label=copilot），除非用户显式匹配查询参数
+    parsed = urlsplit(canon)
+    if parsed.query and "?" not in link_pattern:
+        q_keys = {part.split("=", 1)[0].lower() for part in parsed.query.split("&") if part}
+        if q_keys and q_keys.issubset(_FILTER_QUERY_KEYS):
+            return False
+    if explicit_rule:
+        return True
+    # 无显式规则时，用 courlan 过滤掉分页/登录/标签/站外导航等非内容链接
+    cand_host = (parsed.hostname or "").lower()
+    if base_host and cand_host and cand_host != base_host and not cand_host.endswith("." + base_host):
+        return False
+    if is_not_crawlable(canon) or is_navigation_page(canon):
+        return False
+    return not (parsed.path in {"", "/"} and not parsed.query)
+
+
+def _anchor_to_discovered_link(
+    anchor,
+    *,
+    url: str,
+    base_clean: str,
+    base_host: str,
+    link_pattern: str,
+    explicit_rule: bool,
+    min_title_len: int,
+    seen: set[str],
+) -> DiscoveredLink | None:
+    canon = _canonical_article_url(anchor.get("href") or "", url)
+    if not canon or not _is_list_candidate_url(
+        canon, base_clean=base_clean, base_host=base_host, link_pattern=link_pattern, explicit_rule=explicit_rule, seen=seen
+    ):
+        return None
+    title, pub, raw_cover = _find_card_context(anchor)
+    title = unescape(title).strip()
+    if len(title) < min_title_len or title.casefold() in _BOILERPLATE_ANCHOR_TEXTS:
+        return None
+    cover = None
+    if raw_cover:
+        abs_cov = urljoin(url, raw_cover)
+        if urlsplit(abs_cov).scheme in {"http", "https"}:
+            cover = abs_cov
+    seen.add(canon)
+    return DiscoveredLink(url=canon, title=title[:240], published_at=pub, cover=cover)
+
+
+def _resolve_list_scopes(root, selector: str) -> list:
+    if selector:
+        scopes = _select_elements(root, selector)
+        if not scopes:
+            raise WebParseError(f"列表页未匹配到选择器：{selector}")
+        return scopes
+    for chrome in _CHROME_TAGS:
+        _drop_nodes(list(root.xpath(f".//{chrome}")))
+    scopes = root.xpath(".//main | .//*[@role='main']")
+    if not scopes or not any(scope.xpath(".//a[@href]") for scope in scopes):
+        return root.xpath(".//body") or [root]
+    return scopes
+
+
 def extract_list(
     body: bytes | str,
     url: str,
@@ -687,7 +747,6 @@ def extract_list(
 
     results: list[DiscoveredLink] = []
     seen: set[str] = set()
-
     # 若未指定局部选择器，优先吸收 JSON-LD 中的结构化文章列表
     if not selector:
         for item in _extract_jsonld_links(raw_text, url, link_pattern=link_pattern):
@@ -701,62 +760,25 @@ def extract_list(
         _drop_nodes(_select_elements(root, exclude_selector))
 
     explicit_rule = bool(selector or link_pattern)
-    if selector:
-        scopes = _select_elements(root, selector)
-        if not scopes:
-            raise WebParseError(f"列表页未匹配到选择器：{selector}")
-    else:
-        for chrome in _CHROME_TAGS:
-            _drop_nodes(list(root.xpath(f".//{chrome}")))
-        scopes = root.xpath(".//main | .//*[@role='main']")
-        if not scopes or not any(scope.xpath(".//a[@href]") for scope in scopes):
-            scopes = root.xpath(".//body") or [root]
-
+    scopes = _resolve_list_scopes(root, selector)
     min_title_len = 2 if explicit_rule else 5
     for scope in scopes:
         anchors = [scope] if str(getattr(scope, "tag", "")).lower() == "a" else scope.xpath(".//a[@href]")
         for anchor in anchors:
-            canon = _canonical_article_url(anchor.get("href") or "", url)
-            if not canon or canon == base_clean or canon in seen:
-                continue
-            if not _match_link_pattern(canon, link_pattern):
-                continue
-            # 过滤常见的标签/分类/分页筛选链接（如 ?label=copilot），除非用户显式匹配查询参数
-            parsed_cand = urlsplit(canon)
-            if parsed_cand.query and "?" not in link_pattern:
-                q_keys = {part.split("=", 1)[0].lower() for part in parsed_cand.query.split("&") if part}
-                if q_keys and q_keys.issubset(_FILTER_QUERY_KEYS):
-                    continue
-            # 无显式规则时，用 courlan 过滤掉分页/登录/标签/站外导航等非内容链接
-            if not explicit_rule:
-                cand_host = (urlsplit(canon).hostname or "").lower()
-                if base_host and cand_host and cand_host != base_host and not cand_host.endswith("." + base_host):
-                    continue
-                if is_not_crawlable(canon) or is_navigation_page(canon):
-                    continue
-                parsed = urlsplit(canon)
-                if parsed.path in {"", "/"} and not parsed.query:
-                    continue
-            title, pub, raw_cover = _find_card_context(anchor)
-            title = unescape(title).strip()
-            if len(title) < min_title_len or title.casefold() in _BOILERPLATE_ANCHOR_TEXTS:
-                continue
-            cover = None
-            if raw_cover:
-                abs_cov = urljoin(url, raw_cover)
-                if urlsplit(abs_cov).scheme in {"http", "https"}:
-                    cover = abs_cov
-            seen.add(canon)
-            results.append(
-                DiscoveredLink(
-                    url=canon,
-                    title=title[:240],
-                    published_at=pub,
-                    cover=cover,
-                )
-            )
             if len(results) >= limit:
                 break
+            discovered = _anchor_to_discovered_link(
+                anchor,
+                url=url,
+                base_clean=base_clean,
+                base_host=base_host,
+                link_pattern=link_pattern,
+                explicit_rule=explicit_rule,
+                min_title_len=min_title_len,
+                seen=seen,
+            )
+            if discovered is not None:
+                results.append(discovered)
         if len(results) >= limit:
             break
 

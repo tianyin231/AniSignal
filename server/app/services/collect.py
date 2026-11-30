@@ -143,6 +143,103 @@ def _is_merch_source(target: CollectTarget) -> bool:
             and target.target_value in official_merch_bilibili_sources())
 
 
+def _extract_item_views(item: dict) -> int:
+    return int(
+        item.get("view_count")
+        or item.get("view")
+        or item.get("click")
+        or (item.get("statistics") or {}).get("view")
+        or 0
+    )
+
+
+def _target_base_keywords(target: CollectTarget) -> list[str]:
+    if target.target_type == "keyword_search":
+        return [target.target_value]
+    return [target.display_name or target.target_value]
+
+
+def _match_co_terms(item: dict, target: CollectTarget, co_terms: list[str]) -> list[str]:
+    haystack = str(item.get("title") or "").casefold()
+    if target.platform == "youtube":
+        return [t for t in co_terms if _source_alias_hit(haystack, t)]
+    return [t for t in co_terms if t.casefold() in haystack]
+
+
+def _filter_merch_items(items: list[dict], target: CollectTarget) -> list[dict]:
+    community, _name = official_merch_bilibili_sources()[target.target_value]
+    # 周边号可能同时发其他游戏，不能沿用 core 来源豁免共现词的规则。
+    # B站动态没有 title 字段，须使用补全后的正文识别所属游戏。
+    kept = []
+    for item in items:
+        body = "\n".join(str(item.get(field) or "") for field in ("title", "text", "description"))
+        if target.community == community and text_communities(body) == {community} and _MERCH_UPDATE.search(body):
+            kept.append(item)
+    return kept
+
+
+def _filter_youtube_game_items(
+    items: list[dict], target: CollectTarget, co_terms: list[str],
+) -> tuple[list[dict], list[str]]:
+    # raw_content 只能属于一个分区；多游戏标题不可由最先运行的目标抢归属。
+    meta = get_community(target.community)
+    aliases = (*meta.game_names, *meta.source_aliases)
+    uses_game_terms = any(
+        unicodedata.normalize("NFKC", term).casefold() == unicodedata.normalize("NFKC", alias).casefold()
+        for term in co_terms
+        for alias in aliases
+    )
+    if not uses_game_terms:
+        return items, co_terms
+    filtered_items = [
+        item
+        for item in items
+        if youtube_title_communities(str(item.get("title") or "")) == {meta.key}
+        # 同一系列的独立游戏不能借母系列名称混进来。
+        and not any(_source_alias_hit(str(item.get("title") or ""), term) for term in meta.source_exclusions)
+    ]
+    return filtered_items, list(dict.fromkeys([*co_terms, *aliases]))
+
+
+def _filter_news_items(items: list[dict], target: CollectTarget, co_terms: list[str]) -> list[dict]:
+    from app.services.ai_news import is_news_candidate
+
+    kept = []
+    for item in items:
+        if target.platform == "x":
+            # 英文原帖没有视频标题；全文交给资讯审核，不套中文标题词表。
+            body = str(item.get("text") or "").casefold()
+            if co_terms and not any(term.casefold() in body for term in co_terms):
+                continue
+        elif target.platform not in ("rss", "web_page", "github") and not is_news_candidate(str(item.get("title") or "")):
+            continue
+        item["_matched_keywords"] = [target.target_value]
+        kept.append(item)
+    return kept
+
+
+def _filter_standard_items(
+    items: list[dict],
+    target: CollectTarget,
+    co_terms: list[str],
+    *,
+    require_co_terms: bool,
+) -> list[dict]:
+    # 社区视频简介常带整段频道标签或往期游戏名，仅按标题信号匹配共现词。
+    min_views = target.min_views or 0
+    base_keywords = _target_base_keywords(target)
+    kept: list[dict] = []
+    for item in items:
+        hit_terms = _match_co_terms(item, target, co_terms)
+        if require_co_terms and co_terms and not hit_terms:
+            continue
+        if min_views > 0 and _extract_item_views(item) < min_views:
+            continue
+        item["_matched_keywords"] = sorted({*base_keywords, *hit_terms})
+        kept.append(item)
+    return kept
+
+
 def filter_relevant(
     items: list[dict], target: CollectTarget, *, product_watch_terms: list[str] | None = None,
 ) -> tuple[list[dict], int]:
@@ -153,112 +250,30 @@ def filter_relevant(
     """
     original_count = len(items)
     if _is_merch_source(target):
-        community, _name = official_merch_bilibili_sources()[target.target_value]
-        # 周边号可能同时发其他游戏，不能沿用 core 来源豁免共现词的规则。
-        # B站动态没有 title 字段，须使用补全后的正文识别所属游戏。
-        kept = []
-        for item in items:
-            body = "\n".join(str(item.get(field) or "") for field in ("title", "text", "description"))
-            if target.community == community and text_communities(body) == {community} and _MERCH_UPDATE.search(body):
-                kept.append(item)
-        items = kept
+        items = _filter_merch_items(items, target)
     if product_watch_terms is not None:
         # 只过滤显式关联的商品目标。搜索引擎的宽泛相关结果不等于商品证据。
-        items = [item for item in items if matches_product_text(
-            str(item.get("title") or ""),
-            str(item.get("text") or item.get("description") or item.get("desc") or item.get("summary") or ""),
-            product_watch_terms,
-        )]
+        items = [
+            item
+            for item in items
+            if matches_product_text(
+                str(item.get("title") or ""),
+                str(item.get("text") or item.get("description") or item.get("desc") or item.get("summary") or ""),
+                product_watch_terms,
+            )
+        ]
     co_terms = [t for t in (target.co_terms or []) if t]
     if target.platform == "youtube" and co_terms:
-        # raw_content 只能属于一个分区；多游戏标题不可由最先运行的目标抢归属。
-        meta = get_community(target.community)
-        aliases = (*meta.game_names, *meta.source_aliases)
-        uses_game_terms = any(
-            unicodedata.normalize("NFKC", term).casefold() == unicodedata.normalize("NFKC", alias).casefold()
-            for term in co_terms for alias in aliases
-        )
-        if uses_game_terms:
-            items = [item for item in items if
-                youtube_title_communities(str(item.get("title") or "")) == {meta.key}
-                # 同一系列的独立游戏不能借母系列名称混进来。
-                and not any(_source_alias_hit(str(item.get("title") or ""), term) for term in meta.source_exclusions)
-            ]
-            co_terms = list(dict.fromkeys([*co_terms, *aliases]))
+        items, co_terms = _filter_youtube_game_items(items, target, co_terms)
     if target.target_type in ("notices", "page_watch", "trending"):
         return items, original_count - len(items)
-    is_news = get_community(target.community).domain == "news"
-    if is_news:
-        from app.services.ai_news import is_news_candidate
-
-        kept = []
-        for item in items:
-            if target.platform == "x":
-                # 英文原帖没有视频标题；全文交给资讯审核，不套中文标题词表。
-                body = str(item.get("text") or "").casefold()
-                if co_terms and not any(term.casefold() in body for term in co_terms):
-                    continue
-            elif target.platform not in ("rss", "web_page", "github") and not is_news_candidate(str(item.get("title") or "")):
-                continue
-            item["_matched_keywords"] = [target.target_value]
-            kept.append(item)
+    if get_community(target.community).domain == "news":
+        kept = _filter_news_items(items, target, co_terms)
         return kept, original_count - len(kept)
-    if getattr(target, "tier", "general") == "core":
-        # 核心关键词目标（商品/联名等特定内容）：豁免共现词；
-        # min_views > 0 时仍作为兜底门槛（管理员可为核心词设下限）
-        kept = []
-        min_views = target.min_views or 0
-        for item in items:
-            keywords = [target.target_value] if target.target_type == "keyword_search" else [
-                target.display_name or target.target_value
-            ]
-            haystack = str(item.get("title") or "").casefold()
-            hit_terms = [t for t in co_terms if (
-                _source_alias_hit(haystack, t) if target.platform == "youtube" else t.casefold() in haystack
-            )]
-            item["_matched_keywords"] = sorted({*keywords, *hit_terms})
-            views = int(
-                item.get("view_count")
-                or item.get("view")
-                or item.get("click")
-                or (item.get("statistics") or {}).get("view")
-                or 0
-            )
-            if min_views > 0 and views < min_views:
-                continue
-            kept.append(item)
-        return kept, original_count - len(kept)
-    min_views = target.min_views or 0
-    kept: list[dict] = []
-    filtered = original_count - len(items)
-    for item in items:
-        # 社区视频简介常带整段频道标签或往期游戏名，拿简介匹配会把其他
-        # 游戏的视频误判为鸣潮信息；标题信号更精确，也与后台字段说明一致。
-        haystack = str(item.get("title") or "").casefold()
-        hit_terms = [t for t in co_terms if (
-            _source_alias_hit(haystack, t) if target.platform == "youtube" else t.casefold() in haystack
-        )]
-        if co_terms and not hit_terms:
-            filtered += 1
-            continue
-        if min_views > 0:
-            views = int(
-                item.get("view_count")
-                or item.get("view")
-                or item.get("click")
-                or (item.get("statistics") or {}).get("view")
-                or 0
-            )
-            if views < min_views:
-                filtered += 1
-                continue
-        # 关键词溯源：目标关键词 + 命中的共现词（多词共同命中一起记录）
-        keywords = [target.target_value] if target.target_type == "keyword_search" else [
-            target.display_name or target.target_value
-        ]
-        item["_matched_keywords"] = sorted({*keywords, *hit_terms})
-        kept.append(item)
-    return kept, filtered
+    # 核心关键词目标（商品/联名等特定内容）豁免共现词，但保留 min_views 兜底门槛。
+    require_co_terms = getattr(target, "tier", "general") != "core"
+    kept = _filter_standard_items(items, target, co_terms, require_co_terms=require_co_terms)
+    return kept, original_count - len(kept)
 
 
 async def _backfill_empty_draw_dynamics(

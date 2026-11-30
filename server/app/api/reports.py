@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth import get_current_user, get_optional_user
-from app.api.deps import require_admin
+from app.api.deps import delete_owned_record, require_admin
 from app.communities import COMMUNITIES, ensure_communities_synced
 from app.db import get_session
 from app.models import PeriodicReport, ReportSubscription, User, UserWebhook
@@ -365,11 +365,7 @@ async def delete_subscription(
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ):
-    sub = await session.get(ReportSubscription, sub_id)
-    if sub is None or sub.user_id != user.id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "报告订阅不存在")
-    await session.delete(sub)
-    await session.commit()
+    await delete_owned_record(session, ReportSubscription, sub_id, user.id, "报告订阅不存在")
 
 
 @account_router.post("/subscriptions/{sub_id}/send")

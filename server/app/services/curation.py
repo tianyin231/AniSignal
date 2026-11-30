@@ -129,6 +129,76 @@ async def missing_review_ids(session: AsyncSession, *, now: datetime | None = No
     return list(await session.scalars(query))
 
 
+async def _persist_review_outcome(
+    session: AsyncSession,
+    *,
+    config: dict,
+    candidate: dict,
+    decision: dict,
+    is_news: bool,
+    hidden_ids: list[int],
+) -> bool:
+    """校验内容版本未漂移后落库审核结果与履约刷新；版本漂移时返回 False 以便重试。"""
+    content_id = candidate["id"]
+    raw = await session.get(RawContent, content_id, populate_existing=True, with_for_update=True)
+    if raw and raw.content_hash != candidate["content_hash"]:
+        # 新版入队可能被当前任务去重，必须让当前任务延迟重试。
+        await session.commit()
+        return False
+    current_version = await session.scalar(
+        select(ContentVersion.version)
+        .where(ContentVersion.raw_content_id == content_id)
+        .order_by(ContentVersion.version.desc())
+        .limit(1)
+        .with_for_update()
+    )
+    if current_version != candidate["content_version"]:
+        await session.commit()
+        return False
+
+    from app.services.events import refresh_content_fulfillment
+    from app.services.fulfillment import capture_content_fulfillment
+
+    snapshots = await capture_content_fulfillment(session, content_id)
+    row = await session.get(ContentReview, content_id)
+    if row is None:
+        row = ContentReview(raw_content_id=content_id, model=config["model"])
+        session.add(row)
+    row.relevant = decision["relevant"]
+    row.promotional = decision["promotional"]
+    row.violation = decision["violation"]
+    row.quality_score = decision["quality_score"]
+    row.category_hint = decision["category_hint"]
+    row.reason = decision["reason"]
+    row.links = decision["links"]
+    fulfillment = decision.get("fulfillment")
+    row.fulfillment = {**fulfillment, "content_version": candidate["content_version"]} if fulfillment else None
+    if is_news:
+        news = constrain_news(decision.get("news"), candidate)
+        row.news = {**news, "content_hash": candidate["content_hash"], "content_version": candidate["content_version"]} if news else None
+    row.model = config["model"]
+    row.updated_at = utcnow()
+    if raw is not None:
+        # 官方账号来自预先审核的采集目标，不因相关性误判下架（新角色/新活动常超出模型知识库）
+        should_hide = bool(
+            decision["violation"]
+            or (not decision["relevant"] and candidate.get("identity") != "official")
+        )
+        if is_news:
+            should_hide = bool(
+                should_hide or not decision["relevant"] or decision["promotional"]
+                or not row.news or not row.news["newsworthy"]
+            )
+        if should_hide and not raw.hidden:
+            hidden_ids.append(content_id)
+        raw.hidden = should_hide
+        if snapshots:
+            await refresh_content_fulfillment(session, snapshots, reaggregate=not should_hide)
+    # 每条审核与商品刷新完成就释放锁，不让慢模型占着整批商品锁。
+    await session.commit()
+    return True
+
+
 async def review_contents(
     session: AsyncSession, content_ids: list[int], *, force: bool = False
 ) -> ReviewStats:
@@ -170,79 +240,22 @@ async def review_contents(
             if failed or decision is None or (is_news and decision.get("news") is None):
                 stats.failed_batches += 1
                 await record_usage(
-                    session,
-                    task="review_content",
-                    config=config,
-                    usage=usage,
-                    duration_ms=duration_ms,
-                    ref_id=content_id,
-                    status="failed",
+                    session, task="review_content", config=config, usage=usage,
+                    duration_ms=duration_ms, ref_id=content_id, status="failed",
                 )
                 await session.commit()
                 continue
             await record_usage(
-                session,
-                task="review_content",
-                config=config,
-                usage=usage,
-                duration_ms=duration_ms,
-                ref_id=content_id,
+                session, task="review_content", config=config, usage=usage,
+                duration_ms=duration_ms, ref_id=content_id,
             )
-            raw = await session.get(RawContent, content_id, populate_existing=True, with_for_update=True)
-            if raw and raw.content_hash != candidate["content_hash"]:
-                # 新版入队可能被当前任务去重，必须让当前任务延迟重试。
+            if await _persist_review_outcome(
+                session, config=config, candidate=candidate, decision=decision,
+                is_news=is_news, hidden_ids=hidden_ids,
+            ):
+                stats.reviewed += 1
+            else:
                 stats.failed_batches += 1
-                await session.commit()
-                continue
-            current_version = await session.scalar(select(ContentVersion.version).where(
-                ContentVersion.raw_content_id == content_id,
-            ).order_by(ContentVersion.version.desc()).limit(1).with_for_update())
-            if current_version != candidate["content_version"]:
-                stats.failed_batches += 1
-                await session.commit()
-                continue
-            from app.services.events import refresh_content_fulfillment
-            from app.services.fulfillment import capture_content_fulfillment
-
-            snapshots = await capture_content_fulfillment(session, content_id)
-            stats.reviewed += 1
-            row = await session.get(ContentReview, content_id)
-            if row is None:
-                row = ContentReview(raw_content_id=content_id, model=config["model"])
-                session.add(row)
-            row.relevant = decision["relevant"]
-            row.promotional = decision["promotional"]
-            row.violation = decision["violation"]
-            row.quality_score = decision["quality_score"]
-            row.category_hint = decision["category_hint"]
-            row.reason = decision["reason"]
-            row.links = decision["links"]
-            fulfillment = decision.get("fulfillment")
-            row.fulfillment = {**fulfillment, "content_version": candidate["content_version"]} if fulfillment else None
-            if is_news:
-                news = constrain_news(decision.get("news"), candidate)
-                row.news = {**news, "content_hash": candidate["content_hash"], "content_version": candidate["content_version"]} if news else None
-            row.model = config["model"]
-            row.updated_at = utcnow()
-            if raw is not None:
-                # 官方账号来自预先审核的采集目标，不因相关性误判下架（新角色/新活动
-                # 常超出模型知识库，见 _REVIEW_SYSTEM_PROMPT 的词表规则）
-                should_hide = bool(
-                    decision["violation"]
-                    or (not decision["relevant"] and candidate.get("identity") != "official")
-                )
-                if is_news:
-                    should_hide = bool(
-                        should_hide or not decision["relevant"] or decision["promotional"]
-                        or not row.news or not row.news["newsworthy"]
-                    )
-                if should_hide and not raw.hidden:
-                    hidden_ids.append(content_id)
-                raw.hidden = should_hide
-                if snapshots:
-                    await refresh_content_fulfillment(session, snapshots, reaggregate=not should_hide)
-            # 每条审核与商品刷新完成就释放锁，不让慢模型占着整批商品锁。
-            await session.commit()
     await session.commit()
     # 审核带出了 AI 提取的外链中文名，外链聚合面板需要重建
     from app.services.public_cache import invalidate_official_links_cache
@@ -251,6 +264,20 @@ async def review_contents(
     if hidden_ids:
         logger.info("content review auto-hidden %s items: %s", len(hidden_ids), hidden_ids)
     return stats
+
+
+async def _read_image_data_url(resp, max_bytes: int) -> str | None:
+    if resp.status_code != 200:
+        return None
+    mime = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
+    if not mime.startswith("image/"):
+        return None
+    buf = bytearray()
+    async for chunk in resp.aiter_bytes():
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            return None
+    return f"data:{mime};base64," + base64.b64encode(bytes(buf)).decode()
 
 
 async def _cover_data_url(url: str) -> str | None:
@@ -264,32 +291,19 @@ async def _cover_data_url(url: str) -> str | None:
 
     max_bytes = 4 * 1024 * 1024
     try:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(15.0), follow_redirects=False
-        ) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0), follow_redirects=False) as client:
             target = url
             for _ in range(5):
                 await public_feed_url(target)
                 async with client.stream(
                     "GET", target, headers={"User-Agent": "Mozilla/5.0 (compatible; AniSignal/1.0)"}
                 ) as resp:
-                    if resp.is_redirect:
-                        location = resp.headers.get("location", "")
-                        if not location:
-                            return None
-                        target = urljoin(target, location)
-                        continue
-                    if resp.status_code != 200:
+                    if not resp.is_redirect:
+                        return await _read_image_data_url(resp, max_bytes)
+                    location = resp.headers.get("location", "")
+                    if not location:
                         return None
-                    mime = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
-                    if not mime.startswith("image/"):
-                        return None
-                    buf = bytearray()
-                    async for chunk in resp.aiter_bytes():
-                        buf.extend(chunk)
-                        if len(buf) > max_bytes:
-                            return None
-                    return f"data:{mime};base64," + base64.b64encode(bytes(buf)).decode()
+                    target = urljoin(target, location)
         return None
     except Exception:  # noqa: BLE001 - 封面抓不到或命中私网拦截就退回纯文本审核
         return None
@@ -402,6 +416,36 @@ async def review_recent_contents(
     return await review_contents(session, ids, force=not only_missing)
 
 
+def _build_trending_item(raw, source_name, source_identity, version, metrics, delta_view) -> tuple[dict, str]:
+    normalized = version.normalized_json if version else None
+    media = (normalized or {}).get("media") or []
+    text = (version.text if version else None) or str((normalized or {}).get("text") or "")
+    excerpt = text.strip()
+    if "<" in excerpt and ">" in excerpt:
+        excerpt = re.sub(r"<[^>]+>", "", unescape(excerpt))
+    item = {
+        "id": raw.id,
+        "platform": raw.platform,
+        "content_type": raw.content_type,
+        "external_id": raw.external_id,
+        "url": raw.url,
+        "title": (version.title if version else None) or raw.external_id,
+        "text_excerpt": excerpt[:140] + ("…" if len(excerpt) > 140 else ""),
+        "published_at": raw.published_at,
+        "collected_at": raw.collected_at,
+        "source_name": source_name,
+        "identity": source_identity or "unknown",
+        "category": version.category,
+        "metrics": metrics,
+        "cover": media[0] if isinstance(media, list) and media else None,
+        "preview_mode": "full" if text and text.strip() else ("partial" if media else "external_only"),
+        "matched_keywords": (raw.matched_keywords or []),
+        "community": (raw.community or DEFAULT_COMMUNITY),
+        "delta_view": delta_view,
+    }
+    return item, text
+
+
 async def select_trending(
     session: AsyncSession, limit: int = 10, community: str = DEFAULT_COMMUNITY, hours: int = 24,
     *, item_filter: Callable[[dict], bool] | None = None, exclude: tuple[str, ...] = (), where: Sequence = (),
@@ -440,9 +484,7 @@ async def select_trending(
     first_snapshot = aliased(MetricSnapshot)
     last_snapshot = aliased(MetricSnapshot)
     # 直接使用原生整数列 view_count 算播放增量，彻底消除对 50 万+ JSON 列的 JSON_EXTRACT。
-    first_view = func.coalesce(first_snapshot.view_count, 0)
-    last_view = func.coalesce(last_snapshot.view_count, 0)
-    delta = last_view - first_view
+    delta = func.coalesce(last_snapshot.view_count, 0) - func.coalesce(first_snapshot.view_count, 0)
     # 两阶段查 ID：ORDER BY 仅在排序缓冲区放整数字段，避免 MySQL 256 KiB sort_buffer 溢出（1038）
     id_query = (
         select(delta.label("delta_view"), last_snapshot.id.label("last_snap_id"), RawContent.id)
@@ -478,53 +520,119 @@ async def select_trending(
             ).all()
         }
         snaps = dict(
-            (
-                await session.execute(
-                    select(MetricSnapshot.id, MetricSnapshot.metrics).where(
-                        MetricSnapshot.id.in_(snap_ids)
-                    )
-                )
-            ).all()
+            (await session.execute(select(MetricSnapshot.id, MetricSnapshot.metrics).where(MetricSnapshot.id.in_(snap_ids)))).all()
         )
         for delta_view, last_snap_id, cid in chunk:
             pair = hydrated.get(cid)
             if pair is None:
                 continue
             raw, source_name, source_identity, version = pair
-            metrics = snaps.get(last_snap_id)
-            normalized = version.normalized_json if version else None
-            media = (normalized or {}).get("media") or []
-            text = (version.text if version else None) or str((normalized or {}).get("text") or "")
-            excerpt = text.strip()
-            if "<" in excerpt and ">" in excerpt:
-                excerpt = re.sub(r"<[^>]+>", "", unescape(excerpt))
-            item = {
-                "id": raw.id,
-                "platform": raw.platform,
-                "content_type": raw.content_type,
-                "external_id": raw.external_id,
-                "url": raw.url,
-                "title": (version.title if version else None) or raw.external_id,
-                "text_excerpt": excerpt[:140] + ("…" if len(excerpt) > 140 else ""),
-                "published_at": raw.published_at,
-                "collected_at": raw.collected_at,
-                "source_name": source_name,
-                "identity": source_identity or "unknown",
-                "category": version.category,
-                "metrics": metrics,
-                "cover": media[0] if isinstance(media, list) and media else None,
-                "preview_mode": (
-                    "full" if text and text.strip() else ("partial" if media else "external_only")
-                ),
-                "matched_keywords": (raw.matched_keywords or []),
-                "community": (raw.community or DEFAULT_COMMUNITY),
-                "delta_view": delta_view,
-            }
+            item, text = _build_trending_item(raw, source_name, source_identity, version, snaps.get(last_snap_id), delta_view)
             if item_filter is None or item_filter({**item, "text": text}):
                 items.append(item)
                 if len(items) == limit:
                     return items
     return items
+
+
+def _build_highlight_candidate(
+    raw, source, version, review, metrics: dict, event_groups: dict, now
+) -> HighlightCandidate | None:
+    normalized = version.normalized_json or {}
+    media = normalized.get("media") or []
+    cover = next((item for item in media if isinstance(item, str) and item), None)
+    if not cover:
+        return None
+    identity = source.identity if source else "unknown"
+    is_official = identity == "official"
+    category = version.category or (review.category_hint if review else None)
+    text = f"{version.title or ''} {version.text or ''}"
+    if category in HIDDEN_CATEGORIES or any(term in text for term in _PROMOTION_TERMS):
+        return None
+    if review and (not review.relevant or review.promotional):
+        return None
+    item_metrics = metrics.get(raw.id)
+    views = _views(item_metrics)
+    if not is_official and (raw.platform not in ("bilibili", "youtube") or views < COMMUNITY_MIN_VIEWS):
+        return None
+
+    published = raw.published_at or raw.collected_at
+    age_hours = max(0.0, (now - published).total_seconds() / 3600)
+    freshness = max(0.0, 1 - age_hours / (HIGHLIGHT_WINDOW.total_seconds() / 3600))
+    quality = review.quality_score if review else (60 if is_official else 50)
+    score = (
+        quality * 0.75 + freshness * 25
+        if is_official
+        else quality * 0.45 + math.log10(views + 1) * 8 + freshness * 15
+    )
+    title = (version.title or raw.external_id).strip()
+    duplicate_id = review.duplicate_of_raw_id if review else None
+    group = (
+        f"event:{event_groups[raw.id]}"
+        if raw.id in event_groups
+        else f"duplicate:{min(raw.id, duplicate_id)}"
+        if duplicate_id
+        else f"title:{_title_key(title)}"
+    )
+    return HighlightCandidate(
+        item={
+            "id": raw.id,
+            "platform": raw.platform,
+            "content_type": raw.content_type,
+            "external_id": raw.external_id,
+            "url": raw.url,
+            "title": title,
+            "text_excerpt": _excerpt(version.text or str(normalized.get("text") or "")),
+            "published_at": raw.published_at,
+            "collected_at": raw.collected_at,
+            "source_name": source.name if source else None,
+            "identity": identity,
+            "category": category,
+            "metrics": item_metrics,
+            "cover": cover,
+            "preview_mode": "full" if (version.text or "").strip() else "partial",
+            "matched_keywords": raw.matched_keywords or [],
+            "community": getattr(raw, "community", None) or DEFAULT_COMMUNITY,
+        },
+        score=score,
+        group=group,
+        official=is_official,
+    )
+
+
+def _select_mixed_highlights(
+    official: list[HighlightCandidate], community: list[HighlightCandidate], limit: int
+) -> list[dict]:
+    official.sort(key=lambda item: item.score, reverse=True)
+    community.sort(key=lambda item: item.score, reverse=True)
+    selected: list[HighlightCandidate] = []
+    used_groups: set[str] = set()
+
+    def pick(pool: list[HighlightCandidate], count: int) -> None:
+        for candidate in pool:
+            if len([item for item in selected if item.official == candidate.official]) >= count:
+                break
+            if candidate.group in used_groups:
+                continue
+            selected.append(candidate)
+            used_groups.add(candidate.group)
+
+    pick(official, min(3, limit))
+    pick(community, min(2, limit))
+    for candidate in sorted([*official, *community], key=lambda item: item.score, reverse=True):
+        if len(selected) >= limit:
+            break
+        if candidate.group in used_groups or candidate in selected:
+            continue
+        selected.append(candidate)
+        used_groups.add(candidate.group)
+
+    selected.sort(key=lambda item: item.score, reverse=True)
+    first_official = next((item for item in selected if item.official), None)
+    if first_official is not None:
+        selected.remove(first_official)
+        selected.insert(0, first_official)
+    return [candidate.item for candidate in selected[:limit]]
 
 
 async def select_highlights(
@@ -580,104 +688,13 @@ async def select_highlights(
     metrics = await _latest_metrics(session, content_ids)
     event_groups = await _event_groups(session, content_ids)
     official: list[HighlightCandidate] = []
-    community: list[HighlightCandidate] = []
+    community_pool: list[HighlightCandidate] = []
     now = utcnow()
-
     for raw, source, version, review in rows:
-        normalized = version.normalized_json or {}
-        media = normalized.get("media") or []
-        cover = next((item for item in media if isinstance(item, str) and item), None)
-        if not cover:
-            continue
-        identity = source.identity if source else "unknown"
-        is_official = identity == "official"
-        category = version.category or (review.category_hint if review else None)
-        text = f"{version.title or ''} {version.text or ''}"
-        if category in HIDDEN_CATEGORIES or any(term in text for term in _PROMOTION_TERMS):
-            continue
-        if review and (not review.relevant or review.promotional):
-            continue
-
-        item_metrics = metrics.get(raw.id)
-        views = _views(item_metrics)
-        if not is_official:
-            if raw.platform not in ("bilibili", "youtube") or views < COMMUNITY_MIN_VIEWS:
-                continue
-
-        published = raw.published_at or raw.collected_at
-        age_hours = max(0.0, (now - published).total_seconds() / 3600)
-        freshness = max(0.0, 1 - age_hours / (HIGHLIGHT_WINDOW.total_seconds() / 3600))
-        quality = review.quality_score if review else (60 if is_official else 50)
-        score = (
-            quality * 0.75 + freshness * 25
-            if is_official
-            else quality * 0.45 + math.log10(views + 1) * 8 + freshness * 15
-        )
-        title = (version.title or raw.external_id).strip()
-        duplicate_id = review.duplicate_of_raw_id if review else None
-        group = (
-            f"event:{event_groups[raw.id]}"
-            if raw.id in event_groups
-            else f"duplicate:{min(raw.id, duplicate_id)}"
-            if duplicate_id
-            else f"title:{_title_key(title)}"
-        )
-        candidate = HighlightCandidate(
-            item={
-                "id": raw.id,
-                "platform": raw.platform,
-                "content_type": raw.content_type,
-                "external_id": raw.external_id,
-                "url": raw.url,
-                "title": title,
-                "text_excerpt": _excerpt(version.text or str(normalized.get("text") or "")),
-                "published_at": raw.published_at,
-                "collected_at": raw.collected_at,
-                "source_name": source.name if source else None,
-                "identity": identity,
-                "category": category,
-                "metrics": item_metrics,
-                "cover": cover,
-                "preview_mode": "full" if (version.text or "").strip() else "partial",
-                "matched_keywords": raw.matched_keywords or [],
-                "community": getattr(raw, "community", None) or DEFAULT_COMMUNITY,
-            },
-            score=score,
-            group=group,
-            official=is_official,
-        )
-        (official if is_official else community).append(candidate)
-
-    official.sort(key=lambda item: item.score, reverse=True)
-    community.sort(key=lambda item: item.score, reverse=True)
-    selected: list[HighlightCandidate] = []
-    used_groups: set[str] = set()
-
-    def pick(pool: list[HighlightCandidate], count: int) -> None:
-        for candidate in pool:
-            if len([item for item in selected if item.official == candidate.official]) >= count:
-                break
-            if candidate.group in used_groups:
-                continue
-            selected.append(candidate)
-            used_groups.add(candidate.group)
-
-    pick(official, min(3, limit))
-    pick(community, min(2, limit))
-    for candidate in sorted([*official, *community], key=lambda item: item.score, reverse=True):
-        if len(selected) >= limit:
-            break
-        if candidate.group in used_groups or candidate in selected:
-            continue
-        selected.append(candidate)
-        used_groups.add(candidate.group)
-
-    selected.sort(key=lambda item: item.score, reverse=True)
-    first_official = next((item for item in selected if item.official), None)
-    if first_official is not None:
-        selected.remove(first_official)
-        selected.insert(0, first_official)
-    return [candidate.item for candidate in selected[:limit]]
+        candidate = _build_highlight_candidate(raw, source, version, review, metrics, event_groups, now)
+        if candidate is not None:
+            (official if candidate.official else community_pool).append(candidate)
+    return _select_mixed_highlights(official, community_pool, limit)
 
 
 async def _review_candidates(

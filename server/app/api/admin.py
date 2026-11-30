@@ -556,6 +556,82 @@ async def create_target(
     return target
 
 
+async def _validate_updated_target_value(
+    session: AsyncSession, target: CollectTarget, raw_value: str
+) -> str:
+    # 目标类型不能改，格式按既有的 (platform, target_type) 组合判
+    try:
+        next_value = validate_target_value(target.platform, target.target_type, raw_value)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    if target.platform == "youtube":
+        next_value = await _resolve_youtube_value(session, next_value)
+    if target.platform == "xiaoheihe" and target.target_type == "account_dynamics" and not next_value.isdecimal():
+        from app.collectors.base import CollectorError
+        from app.collectors.xiaoheihe import resolve_account_uid
+
+        try:
+            next_value = await resolve_account_uid(next_value, session=session)
+        except CollectorError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    if target.platform == "web_page":
+        from app.collectors.base import CollectorError
+        from app.collectors.web_page import public_web_url
+
+        try:
+            await public_web_url(next_value)
+        except CollectorError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    return next_value
+
+
+def _apply_target_config_update(target: CollectTarget, body: CollectTargetUpdate) -> None:
+    has_config_update = (
+        body.is_official is not None
+        or (body.web_config is not None and target.platform == "web_page")
+        or (body.repo_config is not None and target.platform == "github")
+    )
+    if not has_config_update:
+        return
+    next_cfg = dict(target.config or {})
+    if body.is_official is not None:
+        if body.is_official and target.target_type not in ("keyword_search", "topic_search"):
+            next_cfg["is_official"] = True
+        else:
+            next_cfg.pop("is_official", None)
+    if body.web_config is not None and target.platform == "web_page":
+        web_dict = body.web_config.to_storage_dict()
+        if web_dict:
+            next_cfg["web"] = web_dict
+        else:
+            next_cfg.pop("web", None)
+        next_cfg.pop("_http_cache", None)
+    if body.repo_config is not None and target.platform == "github":
+        try:
+            repo_dict = body.repo_config.to_storage_dict(str(target.target_type))
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+        if repo_dict:
+            next_cfg["repo"] = repo_dict
+        else:
+            next_cfg.pop("repo", None)
+        next_cfg.pop("_http_cache", None)
+    target.config = next_cfg
+
+
+def _apply_target_enable_state(target: CollectTarget, bound_product: Product | None, enabled: bool) -> None:
+    from app.clock import utcnow
+
+    was_disabled = not target.enabled
+    target.enabled = enabled
+    if enabled and (was_disabled or target.next_run_at is None):
+        target.next_run_at = utcnow()
+    if enabled and bound_product and bound_product.monitor_status == "archived":
+        bound_product.monitor_status = "watching"
+        bound_product.archived_at = None
+        bound_product.monitor_started_at = utcnow()
+
+
 @router.put("/collect-targets/{target_id}", response_model=CollectTargetOut)
 async def update_target(
     target_id: int,
@@ -571,13 +647,15 @@ async def update_target(
     if target.platform == "game_official" and (body.target_value or target.target_value) != (body.community or target.community):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "游戏官网公告目标必须与所属游戏分区一致")
     if target.platform == "x":
-        body.target_value = _x_target_value(body.target_value or target.target_value, target.target_type,
-                                          body.interval_minutes if body.interval_minutes is not None else target.interval_minutes)
+        body.target_value = _x_target_value(
+            body.target_value or target.target_value,
+            target.target_type,
+            body.interval_minutes if body.interval_minutes is not None else target.interval_minutes,
+        )
     bound_product = await session.scalar(select(Product).where(Product.monitor_target_id == target.id))
     if bound_product and body.community is not None and body.community != bound_product.community:
         raise HTTPException(status.HTTP_409_CONFLICT, "该目标已关联商品，请从商品管理修改所属分区")
-    old_value = target.target_value
-    old_official = target.is_official
+    old_value, old_official = target.target_value, target.is_official
     if body.display_name is not None:
         target.display_name = body.display_name
     if body.interval_minutes is not None:
@@ -588,31 +666,7 @@ async def update_target(
     next_value = target.target_value
     value_changed = False
     if body.target_value is not None and body.target_value != target.target_value:
-        # 目标类型不能改，格式按既有的 (platform, target_type) 组合判
-        try:
-            next_value = validate_target_value(
-                target.platform, target.target_type, body.target_value
-            )
-        except ValueError as exc:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
-        if target.platform == "youtube":
-            next_value = await _resolve_youtube_value(session, next_value)
-        if target.platform == "xiaoheihe" and target.target_type == "account_dynamics" and not next_value.isdecimal():
-            from app.collectors.base import CollectorError
-            from app.collectors.xiaoheihe import resolve_account_uid
-
-            try:
-                next_value = await resolve_account_uid(next_value, session=session)
-            except CollectorError as exc:
-                raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
-        if target.platform == "web_page":
-            from app.collectors.base import CollectorError
-            from app.collectors.web_page import public_web_url
-
-            try:
-                await public_web_url(next_value)
-            except CollectorError as exc:
-                raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+        next_value = await _validate_updated_target_value(session, target, body.target_value)
         value_changed = next_value != target.target_value
     if value_changed or next_community != target.community or body.tier is not None or body.co_terms is not None:
         await _ensure_no_target_conflict(
@@ -638,35 +692,7 @@ async def update_target(
         target.tier = body.tier
     if body.community is not None:
         target.community = body.community
-    if (
-        body.is_official is not None
-        or (body.web_config is not None and target.platform == "web_page")
-        or (body.repo_config is not None and target.platform == "github")
-    ):
-        next_cfg = dict(target.config or {})
-        if body.is_official is not None:
-            if body.is_official and target.target_type not in ("keyword_search", "topic_search"):
-                next_cfg["is_official"] = True
-            else:
-                next_cfg.pop("is_official", None)
-        if body.web_config is not None and target.platform == "web_page":
-            web_dict = body.web_config.to_storage_dict()
-            if web_dict:
-                next_cfg["web"] = web_dict
-            else:
-                next_cfg.pop("web", None)
-            next_cfg.pop("_http_cache", None)
-        if body.repo_config is not None and target.platform == "github":
-            try:
-                repo_dict = body.repo_config.to_storage_dict(str(target.target_type))
-            except ValueError as exc:
-                raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
-            if repo_dict:
-                next_cfg["repo"] = repo_dict
-            else:
-                next_cfg.pop("repo", None)
-            next_cfg.pop("_http_cache", None)
-        target.config = next_cfg
+    _apply_target_config_update(target, body)
     if body.min_views is not None:
         target.min_views = body.min_views
     if get_community(target.community).domain == "news" or not supports_view_threshold(target.platform, target.target_type):
@@ -674,14 +700,7 @@ async def update_target(
     if body.co_terms is not None:
         target.co_terms = body.co_terms
     if body.enabled is not None:
-        was_disabled = not target.enabled
-        target.enabled = body.enabled
-        if body.enabled and (was_disabled or target.next_run_at is None):
-            target.next_run_at = utcnow()
-        if body.enabled and bound_product and bound_product.monitor_status == "archived":
-            bound_product.monitor_status = "watching"
-            bound_product.archived_at = None
-            bound_product.monitor_started_at = utcnow()
+        _apply_target_enable_state(target, bound_product, body.enabled)
     await session.flush()
     if value_changed or old_official != target.is_official or body.enabled is not None:
         touched_ext_ids = {target_source_external_id(target.platform, target.target_value)}

@@ -29,63 +29,48 @@ async def check_bilibili_session(ctx) -> dict:
         return await check_status(session)
 
 
-async def summarize_event(ctx, event_id: int) -> dict:
-    """AI 事件摘要（未配置 LLM 时安全跳过）。"""
+async def _run_retryable_session_job(runner, ref_id: int, *, defer: int = 65) -> dict:
     from app.db import SessionLocal
-    from app.services.ai import summarize_event as run
 
     async with SessionLocal() as session:
-        result = await run(session, event_id)
+        result = await runner(session, ref_id)
     if result.get("status") == "deferred":
-        raise Retry(defer=65)
+        raise Retry(defer=defer)
     return result
+
+
+async def summarize_event(ctx, event_id: int) -> dict:
+    """AI 事件摘要（未配置 LLM 时安全跳过）。"""
+    from app.services.ai import summarize_event as run
+
+    return await _run_retryable_session_job(run, event_id)
 
 
 async def translate_content(ctx, content_id: int) -> dict:
     """AI 内容机翻（外语平台 → 简体中文）。"""
-    from app.db import SessionLocal
     from app.services.ai import translate_content as run
 
-    async with SessionLocal() as session:
-        result = await run(session, content_id)
-    if result.get("status") == "deferred":
-        raise Retry(defer=65)
-    return result
+    return await _run_retryable_session_job(run, content_id)
 
 
 async def brief_content(ctx, content_id: int) -> dict:
     """AI 主题流 / 开源项目中文结构化解读。"""
-    from app.db import SessionLocal
     from app.services.content_brief import brief_content as run
 
-    async with SessionLocal() as session:
-        result = await run(session, content_id)
-    if result.get("status") == "deferred":
-        raise Retry(defer=65)
-    return result
+    return await _run_retryable_session_job(run, content_id)
 
 
 async def brief_pending_contents(ctx) -> dict:
     """补偿尚未生成或版本过期的主题流 / 开源项目 AI 中文解读。"""
-    import secrets
-    from app.db import SessionLocal
     from app.services.content_brief import brief_pending_contents as run
 
-    token = secrets.token_hex(16)
-    key = "anisignal:brief-pending-lock"
-    if not await ctx["redis"].set(key, token, nx=True, ex=1900):
-        return {"status": "busy"}
-    try:
-        async with SessionLocal() as session:
-            result = await run(session, limit=12)
+    async def _run(session) -> dict:
+        result = await run(session, limit=12)
         if result.get("ok") or result.get("failed"):
             logger.info("brief_pending_contents -> %s", result)
         return result
-    finally:
-        await ctx["redis"].eval(
-            "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0",
-            1, key, token,
-        )
+
+    return await _run_locked_scheduled_job(ctx, "anisignal:brief-pending-lock", 1900, _run)
 
 
 async def repair_ai_item(ctx, task: str, ref_id: int, only_missing: bool = True) -> dict:
@@ -97,22 +82,15 @@ async def repair_ai_item(ctx, task: str, ref_id: int, only_missing: bool = True)
 
 
 async def send_instant_notifications(ctx) -> dict:
-    import secrets
-    from app.db import SessionLocal
     from app.services.instant_notifications import run_instant_notifications
     from app.services.webhooks import run_webhook_notifications
 
-    token = secrets.token_hex(16)
-    key = "anisignal:instant-notifications-lock"
-    if not await ctx["redis"].set(key, token, nx=True, ex=1900):
-        return {"status": "busy"}
-    try:
-        async with SessionLocal() as session:
-            result = await run_instant_notifications(session)
-            result["webhooks"] = await run_webhook_notifications(session)
-            return result
-    finally:
-        await ctx["redis"].eval("if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0", 1, key, token)
+    async def _run(session) -> dict:
+        result = await run_instant_notifications(session)
+        result["webhooks"] = await run_webhook_notifications(session)
+        return result
+
+    return await _run_locked_scheduled_job(ctx, "anisignal:instant-notifications-lock", 1900, _run)
 
 
 async def review_contents(ctx, content_ids: list[int]) -> dict:
@@ -159,22 +137,16 @@ async def review_pending_news(ctx) -> dict:
 
 
 async def news_editorial_sweep(ctx) -> dict:
-    import secrets
-    from app.db import SessionLocal
     from app.services.news_editorial import group_pending_news, score_pending_news
     from app.services.news_publication import compose_news_edition
 
-    redis, key, token = ctx["redis"], "anisignal:news-editorial-lock", secrets.token_hex(16)
-    if not await redis.set(key, token, nx=True, ex=1900):
-        return {"status": "busy"}
-    try:
-        async with SessionLocal() as session:
-            grouped = await group_pending_news(session, limit=4)
-            scored = await score_pending_news(session, limit=4)
-            issue = await compose_news_edition(session)
-            return {"grouping": grouped, "scoring": scored, "edition": str(issue.day) if issue else None}
-    finally:
-        await redis.eval("if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0", 1, key, token)
+    async def _run(session) -> dict:
+        grouped = await group_pending_news(session, limit=4)
+        scored = await score_pending_news(session, limit=4)
+        issue = await compose_news_edition(session)
+        return {"grouping": grouped, "scoring": scored, "edition": str(issue.day) if issue else None}
+
+    return await _run_locked_scheduled_job(ctx, "anisignal:news-editorial-lock", 1900, _run)
 
 
 async def review_pending_fulfillment(ctx) -> dict:
@@ -203,26 +175,15 @@ async def collect_custom_feeds(ctx) -> dict:
 
 async def product_monitor_sweep(ctx) -> dict:
     """官方内容里发现周边候选，并把安静期满的商品归档。"""
-    import secrets
-
-    from app.db import SessionLocal
     from app.services.product_discovery import run_product_monitor_loop
 
-    token = secrets.token_hex(16)
-    key = "anisignal:product-monitor-lock"
-    if not await ctx["redis"].set(key, token, nx=True, ex=1900):
-        return {"status": "busy"}
-    try:
-        async with SessionLocal() as session:
-            result = await run_product_monitor_loop(session)
-            if result["discover"]["created"] or result["archive"]["archived"]:
-                logger.info("product_monitor_sweep -> %s", result)
-            return result
-    finally:
-        await ctx["redis"].eval(
-            "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0",
-            1, key, token,
-        )
+    async def _run(session) -> dict:
+        result = await run_product_monitor_loop(session)
+        if result["discover"]["created"] or result["archive"]["archived"]:
+            logger.info("product_monitor_sweep -> %s", result)
+        return result
+
+    return await _run_locked_scheduled_job(ctx, "anisignal:product-monitor-lock", 1900, _run)
 
 
 async def retention_sweep(ctx) -> dict:
@@ -238,25 +199,18 @@ async def retention_sweep(ctx) -> dict:
 
 async def extract_entities_sweep(ctx) -> dict:
     """官方内容实体抽取轮询：日程与兑换码（每轮限量）。"""
-    from app.db import SessionLocal
     from app.services.extract import sweep_extractions
     from app.services.redeem_codes import sweep_community_codes
-    import secrets
 
-    token = secrets.token_hex(16)
-    key = "anisignal:extract-sweep-lock"
-    if not await ctx["redis"].set(key, token, nx=True, ex=1900):
-        return {"status": "busy"}
-    try:
-        async with SessionLocal() as session:
-            result = await sweep_extractions(session)
-            community_codes = await sweep_community_codes(session)
-            result["community_codes"] = community_codes
-            if result["candidates"] or community_codes["candidates"]:
-                logger.info("extract_entities_sweep -> %s", result)
-            return result
-    finally:
-        await ctx["redis"].eval("if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0", 1, key, token)
+    async def _run(session) -> dict:
+        result = await sweep_extractions(session)
+        community_codes = await sweep_community_codes(session)
+        result["community_codes"] = community_codes
+        if result["candidates"] or community_codes["candidates"]:
+            logger.info("extract_entities_sweep -> %s", result)
+        return result
+
+    return await _run_locked_scheduled_job(ctx, "anisignal:extract-sweep-lock", 1900, _run)
 
 
 async def send_admin_emails(ctx, delivery_ids: list[int]) -> dict:
@@ -354,19 +308,10 @@ async def on_shutdown(ctx) -> None:
 
 
 async def send_bot_notifications(ctx):
-    from app.db import SessionLocal
     from app.services.bot import run_bot_notifications
 
     # 固定 job ID 不足以阻止不同分钟的任务重叠，批次另持 Redis 锁。
-    import secrets
-    token = secrets.token_hex(16)
-    if not await ctx["redis"].set("anisignal:bot-sweep-lock", token, nx=True, ex=1900):
-        return {"status": "busy"}
-    try:
-        async with SessionLocal() as session:
-            return await run_bot_notifications(session)
-    finally:
-        await ctx["redis"].eval("if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end return 0", 1, "anisignal:bot-sweep-lock", token)
+    return await _run_locked_scheduled_job(ctx, "anisignal:bot-sweep-lock", 1900, run_bot_notifications)
 
 
 from app.services.queue import AI_QUEUE_NAME, FAST_QUEUE_NAME

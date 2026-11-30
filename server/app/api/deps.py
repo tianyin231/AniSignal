@@ -76,3 +76,18 @@ async def require_admin(
             return
 
     raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid admin token")
+
+
+async def delete_owned_record(
+    session: AsyncSession,
+    model,
+    record_id: int,
+    user_id: int,
+    not_found_detail: str,
+) -> None:
+    """删除当前登录用户归属的单条记录，不存在或越权统一返回 404。"""
+    row = await session.get(model, record_id)
+    if row is None or row.user_id != user_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, not_found_detail)
+    await session.delete(row)
+    await session.commit()

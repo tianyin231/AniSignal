@@ -14,7 +14,7 @@ from app.api.auth import get_current_user, sync_hidden_cookie
 from app.clock import utcnow
 from app.communities import COMMUNITIES, DEFAULT_COMMUNITY
 from app.db import get_session
-from app.api.deps import get_queue
+from app.api.deps import delete_owned_record, get_queue
 from app.models import (
     ContentVersion,
     CustomFeed,
@@ -498,11 +498,7 @@ async def delete_keyword(
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ):
-    row = await session.get(UserKeyword, keyword_id)
-    if row is None or row.user_id != user.id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "关键词不存在")
-    await session.delete(row)
-    await session.commit()
+    await delete_owned_record(session, UserKeyword, keyword_id, user.id, "关键词不存在")
 
 
 @router.get("/feed", response_model=PublicContentList)
@@ -732,6 +728,62 @@ async def _ensure_safe_custom_target(kind: str, target: str) -> None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, user_facing_error("web_page", str(exc))) from exc
 
 
+def _parse_custom_min_views(min_views):
+    if min_views is None:
+        return None
+    try:
+        parsed_views = int(min_views)
+        if isinstance(min_views, bool) or (isinstance(min_views, float) and min_views != parsed_views):
+            raise ValueError
+        if not 0 <= parsed_views <= 10_000_000:
+            raise ValueError
+        return parsed_views
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "播放量门槛需为 0 至 10000000 的整数") from None
+
+
+def _validate_custom_filters(filters, effective_kind: str) -> dict | None:
+    if filters is None:
+        return None
+    is_web = effective_kind in {"page_watch", "list_watch"}
+    is_git_rel = effective_kind == "gh_releases"
+    if is_web:
+        allowed_keys = {"include", "exclude", "selector", "exclude_selector", "link_pattern", "ignore_patterns"}
+    elif is_git_rel:
+        allowed_keys = {"include", "exclude", "include_prerelease"}
+    else:
+        allowed_keys = {"include", "exclude"}
+    if not isinstance(filters, dict) or (set(filters) - allowed_keys):
+        raise HTTPException(400, "筛选规则包含不支持的配置项")
+    cleaned_filters: dict = {}
+    for kw_key in ("include", "exclude"):
+        if kw_key in filters:
+            values = filters[kw_key]
+            if (
+                not isinstance(values, list)
+                or len(values) > 10
+                or any(not isinstance(term, str) or not 1 <= len(term.strip()) <= 64 for term in values)
+            ):
+                raise HTTPException(400, "包含词、排除词各最多 10 个，每个 1 至 64 字")
+            cleaned_filters[kw_key] = list(dict.fromkeys(term.strip() for term in values))
+    if is_web:
+        from app.services.web_parser import WebParseError, normalize_web_config
+
+        web_raw = {k: filters[k] for k in ("selector", "exclude_selector", "link_pattern", "ignore_patterns") if k in filters and filters[k]}
+        if web_raw:
+            try:
+                cleaned_filters.update(normalize_web_config(web_raw))
+            except WebParseError as exc:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
+    if is_git_rel and "include_prerelease" in filters and filters["include_prerelease"] is not None:
+        from app.collectors.github import normalize_repo_config
+
+        cleaned_filters.update(
+            normalize_repo_config({"include_prerelease": filters["include_prerelease"]}, target_type=effective_kind)
+        )
+    return cleaned_filters
+
+
 def _validate_custom_payload(body: dict, *, partial: bool = False, default_kind: str = "") -> dict:
     from app.services.custom_feeds import CUSTOM_SPECS
 
@@ -754,59 +806,11 @@ def _validate_custom_payload(body: dict, *, partial: bool = False, default_kind:
     max_target_len = 255 if effective_kind in {"feed", "page_watch", "list_watch"} else 128
     if ("target_value" in body or not partial) and not 1 <= len(target) <= max_target_len:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"监控目标需为 1 至 {max_target_len} 字")
-    min_views = body.get("min_views")
-    if min_views is not None:
-        try:
-            parsed_views = int(min_views)
-            if isinstance(min_views, bool) or (isinstance(min_views, float) and min_views != parsed_views):
-                raise ValueError
-            if not 0 <= parsed_views <= 10_000_000:
-                raise ValueError
-            min_views = parsed_views
-        except (TypeError, ValueError, OverflowError):
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "播放量门槛需为 0 至 10000000 的整数")
+    min_views = _parse_custom_min_views(body.get("min_views"))
     interval = body.get("interval_minutes")
     if interval is not None and (type(interval) is not int or not 1 <= interval <= 1440):
         raise HTTPException(400, "采集周期需为 1 至 1440 分钟的整数")
-    filters = body.get("filters")
-    if filters is not None:
-        is_web = effective_kind in {"page_watch", "list_watch"}
-        is_git_rel = effective_kind == "gh_releases"
-        if is_web:
-            allowed_keys = {"include", "exclude", "selector", "exclude_selector", "link_pattern", "ignore_patterns"}
-        elif is_git_rel:
-            allowed_keys = {"include", "exclude", "include_prerelease"}
-        else:
-            allowed_keys = {"include", "exclude"}
-        if not isinstance(filters, dict) or (set(filters) - allowed_keys):
-            raise HTTPException(400, "筛选规则包含不支持的配置项")
-        cleaned_filters: dict = {}
-        for kw_key in ("include", "exclude"):
-            if kw_key in filters:
-                values = filters[kw_key]
-                if (
-                    not isinstance(values, list)
-                    or len(values) > 10
-                    or any(not isinstance(term, str) or not 1 <= len(term.strip()) <= 64 for term in values)
-                ):
-                    raise HTTPException(400, "包含词、排除词各最多 10 个，每个 1 至 64 字")
-                cleaned_filters[kw_key] = list(dict.fromkeys(term.strip() for term in values))
-        if is_web:
-            from app.services.web_parser import WebParseError, normalize_web_config
-
-            web_raw = {k: filters[k] for k in ("selector", "exclude_selector", "link_pattern", "ignore_patterns") if k in filters and filters[k]}
-            if web_raw:
-                try:
-                    cleaned_filters.update(normalize_web_config(web_raw))
-                except WebParseError as exc:
-                    raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from None
-        if is_git_rel and "include_prerelease" in filters and filters["include_prerelease"] is not None:
-            from app.collectors.github import normalize_repo_config
-
-            cleaned_filters.update(
-                normalize_repo_config({"include_prerelease": filters["include_prerelease"]}, target_type=effective_kind)
-            )
-        filters = cleaned_filters
+    filters = _validate_custom_filters(body.get("filters"), effective_kind)
     return {
         "name": name,
         "kind": kind,
@@ -1047,11 +1051,7 @@ async def delete_custom_feed(
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ):
-    feed = await session.get(CustomFeed, feed_id)
-    if feed is None or feed.user_id != user.id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "监控不存在")
-    await session.delete(feed)
-    await session.commit()
+    await delete_owned_record(session, CustomFeed, feed_id, user.id, "监控不存在")
 
 
 @router.post("/web-page/preview")
@@ -1338,11 +1338,7 @@ async def delete_webhook(
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ):
-    wh = await session.get(UserWebhook, webhook_id)
-    if wh is None or wh.user_id != user.id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Webhook 不存在")
-    await session.delete(wh)
-    await session.commit()
+    await delete_owned_record(session, UserWebhook, webhook_id, user.id, "Webhook 不存在")
 
 
 @router.post("/webhooks/{webhook_id}/test")

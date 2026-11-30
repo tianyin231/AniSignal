@@ -100,6 +100,71 @@ async def visible_records(session, *, now=None, days=30):
         and not (row.current and row.event and not row.event.is_active)]
 
 
+def _story_row_matches(row, *, kind: str, topic: str, q_folded: str) -> bool:
+    if kind != "all" and row.news["kind"] != kind:
+        return False
+    if topic and topic not in row.news["topics"]:
+        return False
+    if not q_folded:
+        return True
+    haystack = " ".join((
+        row.news["headline"],
+        row.news["summary"],
+        row.version.title or "",
+        row.version.text or "",
+        row.source.name if row.source and row.source.name else "",
+    )).casefold()
+    return q_folded in haystack
+
+
+def _build_story_developments(rows: list, policy: dict) -> list[dict]:
+    occurrences: dict[int, list] = {}
+    for row in rows:
+        event_id = row.grouping.event_id if row.current and row.event else -row.raw.id
+        occurrences.setdefault(event_id, []).append(row)
+    developments: list[dict] = []
+    for event_id, members in occurrences.items():
+        rep = representative(members)
+        score, eligible = max(
+            (selected_score(r, policy) for r in members),
+            key=lambda value: (value[1], value[0] or 0),
+        )
+        copy = source_item(rep)
+        if rep.event and rep.event.manual_locked:
+            copy["headline"] = rep.event.title
+            copy["summary"] = rep.event.summary or copy["summary"]
+        developments.append({
+            **copy,
+            "event_id": event_id if event_id > 0 else None,
+            "score": score,
+            "selected": eligible,
+            "sources": [source_item(r) for r in members],
+            "occurred_at": min(r.published_at for r in members),
+            "latest_at": max(r.published_at for r in members),
+        })
+    developments.sort(key=lambda item: (item["occurred_at"], item["id"]), reverse=True)
+    return developments
+
+
+def _compute_story_trend(rows: list, heat: float, now, complete: bool) -> tuple[str, float | None, datetime]:
+    previous_heat, _ = heat_at(rows, now - timedelta(hours=6))
+    established = all(r.source and r.source.first_seen_at <= now - timedelta(hours=54) for r in rows)
+    comparable = complete and established
+    trend_pct = round((heat - previous_heat) / previous_heat * 100, 1) if comparable and previous_heat else None
+    first_at = min(r.published_at for r in rows)
+    if first_at > now - timedelta(hours=6):
+        trend = "new"
+    elif not comparable or trend_pct is None:
+        trend = "unknown"
+    elif trend_pct > 10:
+        trend = "up"
+    elif trend_pct < -10:
+        trend = "down"
+    else:
+        trend = "flat"
+    return trend, trend_pct, first_at
+
+
 async def list_stories(session, *, q="", topic="", kind="all", hours=168, sort="time", selected=False, now=None,
                        exclude_platforms=()):
     now = now or utcnow()
@@ -108,65 +173,51 @@ async def list_stories(session, *, q="", topic="", kind="all", hours=168, sort="
     if exclude_platforms:
         # 账号屏蔽的平台在归组前剔除：只由这些平台报道的事件整条消失，其余事件保留其他来源。
         records = [row for row in records if row.raw.platform not in exclude_platforms]
-    pools = {}
+    pools: dict[tuple[str, int], list] = {}
     for row in records:
         if row.current and row.grouping.relation == "ROUNDUP":
             continue
         key = ("story", row.grouping.story_id or row.grouping.event_id) if row.current and row.event else ("content", row.raw.id)
         pools.setdefault(key, []).append(row)
     targets = list(await session.scalars(select(CollectTarget).where(CollectTarget.community == "ai", CollectTarget.enabled.is_(True))))
-    complete = bool(targets) and all(t.last_success_at and not t.consecutive_failures
-        and t.last_success_at >= now - timedelta(minutes=max(90, t.interval_minutes * 3)) for t in targets)
+    complete = bool(targets) and all(
+        t.last_success_at and not t.consecutive_failures
+        and t.last_success_at >= now - timedelta(minutes=max(90, t.interval_minutes * 3))
+        for t in targets
+    )
+    cutoff = now - timedelta(hours=hours)
+    q_folded = q.casefold()
     result = []
     for (key_type, key_id), rows in pools.items():
-        recent = [r for r in rows if r.published_at >= now - timedelta(hours=hours)]
-        if not recent:
+        if not any(r.published_at >= cutoff for r in rows):
             continue
-        matched = [r for r in rows if (kind == "all" or r.news["kind"] == kind)
-            and (not topic or topic in r.news["topics"])
-            and (not q or q.casefold() in " ".join((r.news["headline"], r.news["summary"],
-                r.version.title or "", r.version.text or "", r.source.name if r.source and r.source.name else "")).casefold())]
-        if not matched:
+        if not any(_story_row_matches(r, kind=kind, topic=topic, q_folded=q_folded) for r in rows):
             continue
         # 筛选在事件归组后应用，命中后仍保留该事件的其他有效来源与进展。
-        occurrences = {}
-        for row in rows:
-            event_id = row.grouping.event_id if row.current and row.event else -row.raw.id
-            occurrences.setdefault(event_id, []).append(row)
-        developments = []
-        for event_id, members in occurrences.items():
-            rep = representative(members)
-            score, eligible = max((selected_score(r, policy) for r in members), key=lambda value: (value[1], value[0] or 0))
-            copy = source_item(rep)
-            if rep.event and rep.event.manual_locked:
-                copy["headline"] = rep.event.title
-                copy["summary"] = rep.event.summary or copy["summary"]
-            developments.append({**copy, "event_id": event_id if event_id > 0 else None,
-                "score": score, "selected": eligible, "sources": [source_item(r) for r in members],
-                "occurred_at": min(r.published_at for r in members),
-                "latest_at": max(r.published_at for r in members)})
-        developments.sort(key=lambda item: (item["occurred_at"], item["id"]), reverse=True)
+        developments = _build_story_developments(rows, policy)
         eligible = any(item["selected"] for item in developments)
         if selected and not eligible:
             continue
-        rep = developments[0]
         heat, participants = heat_at(rows, now)
         if sort == "hot" and participants < 2:
             continue
-        previous_heat, _ = heat_at(rows, now - timedelta(hours=6))
-        established = all(r.source and r.source.first_seen_at <= now - timedelta(hours=54) for r in rows)
-        comparable = complete and established
-        trend_pct = round((heat - previous_heat) / previous_heat * 100, 1) if comparable and previous_heat else None
-        first_at = min(r.published_at for r in rows)
-        trend = ("new" if first_at > now - timedelta(hours=6) else "unknown" if not comparable or trend_pct is None
-            else "up" if trend_pct > 10 else "down" if trend_pct < -10 else "flat")
-        result.append({**rep, "story_id": key_id if key_type == "story" else None,
+        trend, trend_pct, first_at = _compute_story_trend(rows, heat, now, complete)
+        result.append({
+            **developments[0],
+            "story_id": key_id if key_type == "story" else None,
             "sources": [source_item(r) for r in sorted(rows, key=lambda row: row.published_at, reverse=True)],
-            "developments": developments, "report_count": len(rows), "participant_count": participants,
-            "heat": heat, "trend": trend, "trend_pct": trend_pct,
-            "first_at": first_at, "latest_at": max(d["occurred_at"] for d in developments),
-            "updated_at": max(r.review.updated_at for r in rows), "selected": eligible,
-            "score": max((d["score"] for d in developments if d["score"] is not None), default=None)})
+            "developments": developments,
+            "report_count": len(rows),
+            "participant_count": participants,
+            "heat": heat,
+            "trend": trend,
+            "trend_pct": trend_pct,
+            "first_at": first_at,
+            "latest_at": max(d["occurred_at"] for d in developments),
+            "updated_at": max(r.review.updated_at for r in rows),
+            "selected": eligible,
+            "score": max((d["score"] for d in developments if d["score"] is not None), default=None),
+        })
     if sort == "hot":
         result.sort(key=lambda item: (item["heat"], item["latest_at"], item["id"]), reverse=True)
     else:

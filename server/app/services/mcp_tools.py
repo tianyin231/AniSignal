@@ -396,26 +396,50 @@ async def _tool_list_communities(session: AsyncSession, ctx: McpContext, _args: 
     return "\n".join(lines)
 
 
-async def _tool_search_signals(session: AsyncSession, ctx: McpContext, args: dict) -> str:
+def _format_signal_search_results(
+    filtered: list,
+    rev_map: dict,
+    *,
+    base_url: str,
+    hours: int,
+    q: str,
+) -> str:
+    lines = [f"### 检索结果（共 {len(filtered)} 条，近 {hours} 小时" + (f"，关键词：{q}" if q else "") + "）"]
+    for idx, (raw, src_name, src_id, ver) in enumerate(filtered, 1):
+        meta = get_community(raw.community)
+        title = ver.title or raw.external_id
+        role_tag = "官方" if src_id == "official" else "社区"
+        rev = rev_map.get(raw.id)
+        rev_tag = f" · 已修订 {rev.revision_count} 次" if rev and rev.revision_count > 0 else ""
+        excerpt = _clip(ver.text, 180)
+        detail = _content_url(base_url, raw.id)
+        origin = safe_link(raw.url)
+        lines.append(f"\n{idx}. **[{meta.label}·{role_tag}] {title}** (`content_id={raw.id}`{rev_tag})")
+        lines.append(f"   来源：{src_name or raw.platform}（{raw.platform}） · 发布：{_fmt_bj(raw.published_at or raw.collected_at)}")
+        if excerpt:
+            lines.append(f"   摘录：{excerpt}")
+        link_parts = [f"站内详情：{detail}"]
+        if origin:
+            link_parts.append(f"原文：{origin}")
+        lines.append("   " + " | ".join(link_parts))
+    return "\n".join(lines)
+
+
+async def _build_signal_search_stmt(
+    session: AsyncSession,
+    *,
+    comm_list: list[str] | None,
+    exclude_comms: set[str],
+    platform: str,
+    identity: str,
+    q: str,
+    hours: int,
+    sort: str,
+):
     from app.services import settings as settings_service
     from app.services.classify import HIDDEN_CATEGORIES
-    from app.services.content_diff import load_revision_summaries
     from app.services.search import content_search_condition, supports_mysql_fts
 
-    await ensure_communities_synced(session)
-    q = _str_arg(args, "q", max_len=100)
-    raw_comm = _str_arg(args, "community", max_len=40)
-    identity = _str_arg(args, "identity", max_len=20) or "all"
-    if identity not in {"all", "official", "community"}:
-        raise McpToolError("identity 仅支持 all / official / community")
-    platform = _str_arg(args, "platform", max_len=32)
-    hours = _clamp_int(args.get("hours"), 168, 1, 720, "hours")
-    sort = _str_arg(args, "sort", max_len=16) or "time"
-    if sort not in {"time", "hot"}:
-        raise McpToolError("sort 仅支持 time / hot")
-    limit = _clamp_int(args.get("limit"), 10, 1, 25, "limit")
-
-    _comm_slug, comm_list, exclude_comms = _resolve_community_scope(ctx, raw_comm)
     conditions: list[Any] = [
         RawContent.hidden.is_(False),
         func.coalesce(RawContent.published_at, RawContent.collected_at) >= utcnow() - timedelta(hours=hours),
@@ -461,10 +485,37 @@ async def _tool_search_signals(session: AsyncSession, ctx: McpContext, args: dic
             .correlate(RawContent)
             .scalar_subquery()
         )
-        id_stmt = id_stmt.order_by(func.coalesce(latest_view, 0).desc(), RawContent.id.desc())
-    else:
-        id_stmt = id_stmt.order_by(func.coalesce(RawContent.published_at, RawContent.collected_at).desc(), RawContent.id.desc())
+        return id_stmt.order_by(func.coalesce(latest_view, 0).desc(), RawContent.id.desc())
+    return id_stmt.order_by(func.coalesce(RawContent.published_at, RawContent.collected_at).desc(), RawContent.id.desc())
 
+
+async def _tool_search_signals(session: AsyncSession, ctx: McpContext, args: dict) -> str:
+    from app.services.content_diff import load_revision_summaries
+
+    await ensure_communities_synced(session)
+    q = _str_arg(args, "q", max_len=100)
+    raw_comm = _str_arg(args, "community", max_len=40)
+    identity = _str_arg(args, "identity", max_len=20) or "all"
+    if identity not in {"all", "official", "community"}:
+        raise McpToolError("identity 仅支持 all / official / community")
+    platform = _str_arg(args, "platform", max_len=32)
+    hours = _clamp_int(args.get("hours"), 168, 1, 720, "hours")
+    sort = _str_arg(args, "sort", max_len=16) or "time"
+    if sort not in {"time", "hot"}:
+        raise McpToolError("sort 仅支持 time / hot")
+    limit = _clamp_int(args.get("limit"), 10, 1, 25, "limit")
+
+    _comm_slug, comm_list, exclude_comms = _resolve_community_scope(ctx, raw_comm)
+    id_stmt = await _build_signal_search_stmt(
+        session,
+        comm_list=comm_list,
+        exclude_comms=exclude_comms,
+        platform=platform,
+        identity=identity,
+        q=q,
+        hours=hours,
+        sort=sort,
+    )
     cand_ids = list(await session.scalars(id_stmt.limit(limit * 2)))
     fetched = {
         row[0].id: row
@@ -482,9 +533,8 @@ async def _tool_search_signals(session: AsyncSession, ctx: McpContext, args: dic
     excluded_kw = ctx.excluded_keywords
     filtered = []
     for row in rows:
-        raw, src_name, src_id, ver = row
-        haystack = f"{ver.title or ''} {ver.text or ''} {src_name or ''}"
-        if _matches_exclude_keywords(haystack, excluded_kw):
+        raw, src_name, _src_id, ver = row
+        if _matches_exclude_keywords(f"{ver.title or ''} {ver.text or ''} {src_name or ''}", excluded_kw):
             continue
         filtered.append(row)
         if len(filtered) >= limit:
@@ -500,28 +550,7 @@ async def _tool_search_signals(session: AsyncSession, ctx: McpContext, args: dic
         if multi_platforms
         else {}
     )
-
-    lines = [f"### 检索结果（共 {len(filtered)} 条，近 {hours} 小时" + (f"，关键词：{q}" if q else "") + "）"]
-    for idx, (raw, src_name, src_id, ver) in enumerate(filtered, 1):
-        meta = get_community(raw.community)
-        title = ver.title or raw.external_id
-        role_tag = "官方" if src_id == "official" else "社区"
-        rev = rev_map.get(raw.id)
-        rev_tag = f" · 已修订 {rev.revision_count} 次" if rev and rev.revision_count > 0 else ""
-        excerpt = _clip(ver.text, 180)
-        detail = _content_url(ctx.base_url, raw.id)
-        origin = safe_link(raw.url)
-        lines.append(
-            f"\n{idx}. **[{meta.label}·{role_tag}] {title}** (`content_id={raw.id}`{rev_tag})"
-        )
-        lines.append(f"   来源：{src_name or raw.platform}（{raw.platform}） · 发布：{_fmt_bj(raw.published_at or raw.collected_at)}")
-        if excerpt:
-            lines.append(f"   摘录：{excerpt}")
-        link_parts = [f"站内详情：{detail}"]
-        if origin:
-            link_parts.append(f"原文：{origin}")
-        lines.append("   " + " | ".join(link_parts))
-    return "\n".join(lines)
+    return _format_signal_search_results(filtered, rev_map, base_url=ctx.base_url, hours=hours, q=q)
 
 
 async def _tool_get_content_detail(session: AsyncSession, ctx: McpContext, args: dict) -> str:
@@ -602,6 +631,37 @@ async def _tool_get_content_detail(session: AsyncSession, ctx: McpContext, args:
     return "\n".join(lines)
 
 
+def _format_event_fact_bits(facts: list) -> list[str]:
+    fact_bits = []
+    for entry in facts[:4]:
+        if isinstance(entry, dict):
+            label = entry.get("label") or entry.get("key") or entry.get("name") or ""
+            val = entry.get("value") or entry.get("text") or ""
+            if label and val:
+                fact_bits.append(f"{label}：{val}")
+            elif val:
+                fact_bits.append(str(val))
+        elif entry:
+            fact_bits.append(str(entry))
+    return fact_bits
+
+
+def _format_event_list_lines(outs: list, base_url: str) -> str:
+    lines = [f"### 聚合事件（共 {len(outs)} 条）"]
+    for idx, ev in enumerate(outs, 1):
+        meta = get_community(ev.community)
+        star = "★ 重要 · " if ev.importance else ""
+        lines.append(f"\n{idx}. **[{meta.label}] {star}{ev.title}** (`event_id={ev.id}` · {ev.category} · 证据 {ev.evidence_count} 条)")
+        if ev.summary:
+            lines.append(f"   摘要：{_clip(ev.summary, 240)}")
+        if ev.facts:
+            fact_bits = _format_event_fact_bits(ev.facts)
+            if fact_bits:
+                lines.append("   关键事实：" + "；".join(fact_bits))
+        lines.append(f"   更新：{_fmt_bj(ev.updated_at)} · 链接：{_event_url(base_url, ev.id)}")
+    return "\n".join(lines)
+
+
 async def _tool_list_events(session: AsyncSession, ctx: McpContext, args: dict) -> str:
     from app.services.search import event_search_condition, supports_mysql_fts
     from app.services.views import events_to_out
@@ -663,28 +723,61 @@ async def _tool_list_events(session: AsyncSession, ctx: McpContext, args: dict) 
         return "当前条件下没有找到匹配的聚合事件。"
 
     outs = await events_to_out(session, events)
-    lines = [f"### 聚合事件（共 {len(outs)} 条）"]
-    for idx, ev in enumerate(outs, 1):
-        meta = get_community(ev.community)
-        star = "★ 重要 · " if ev.importance else ""
-        lines.append(f"\n{idx}. **[{meta.label}] {star}{ev.title}** (`event_id={ev.id}` · {ev.category} · 证据 {ev.evidence_count} 条)")
-        if ev.summary:
-            lines.append(f"   摘要：{_clip(ev.summary, 240)}")
-        if ev.facts:
-            fact_bits = []
-            for entry in ev.facts[:4]:
-                if isinstance(entry, dict):
-                    label = entry.get("label") or entry.get("key") or entry.get("name") or ""
-                    val = entry.get("value") or entry.get("text") or ""
-                    if label and val:
-                        fact_bits.append(f"{label}：{val}")
-                    elif val:
-                        fact_bits.append(str(val))
-                elif entry:
-                    fact_bits.append(str(entry))
-            if fact_bits:
-                lines.append("   关键事实：" + "；".join(fact_bits))
-        lines.append(f"   更新：{_fmt_bj(ev.updated_at)} · 链接：{_event_url(ctx.base_url, ev.id)}")
+    return _format_event_list_lines(outs, ctx.base_url)
+
+
+def _match_calendar_entry(
+    entry: dict,
+    *,
+    now: datetime,
+    comm_list: list[str] | None,
+    kind_filter: str,
+    status_filter: str,
+    excluded_kw: list[str],
+) -> tuple[bool, dict] | None:
+    if comm_list is not None and entry["community"] not in comm_list:
+        return None
+    if kind_filter != "all" and entry["kind"] != kind_filter:
+        return None
+    if _matches_exclude_keywords(entry["title"], excluded_kw):
+        return None
+    start, end = entry["start_at"], entry.get("end_at")
+    is_upcoming = start > now
+    is_ongoing = (start <= now) and (end is not None and end > now) and entry["kind"] != "deadline"
+    if not (is_upcoming or is_ongoing):
+        return None
+    if status_filter == "ongoing" and not is_ongoing:
+        return None
+    if status_filter == "upcoming" and not is_upcoming:
+        return None
+    if status_filter == "ending_soon":
+        deadline_ts = end if is_ongoing else start
+        if deadline_ts is None or deadline_ts > now + timedelta(hours=72):
+            return None
+    return (is_ongoing, entry)
+
+
+def _format_calendar_lines(matched: list[tuple[bool, dict]], now: datetime, base_url: str) -> str:
+    lines = [f"### 活动与维护日历（北京时间 · 当前 {_fmt_bj(now)}）"]
+    for idx, (is_ongoing, entry) in enumerate(matched, 1):
+        meta = get_community(entry["community"])
+        kind_label = _SCHEDULE_KIND_LABELS.get(entry["kind"], entry["kind"])
+        fmt = "%Y-%m-%d" if entry.get("all_day") else "%Y-%m-%d %H:%M"
+        if is_ongoing:
+            when = f"进行中 · 截止 {_fmt_bj(entry['end_at'], fmt)}"
+        else:
+            verb = "截止" if entry["kind"] == "deadline" else "开始"
+            when = f"未开始 · {_fmt_bj(entry['start_at'], fmt)} {verb}"
+            if entry.get("end_at"):
+                when += f" ~ {_fmt_bj(entry['end_at'], fmt)}"
+        delay_note = "（已延期/时间调整）" if entry.get("delayed") else ""
+        lines.append(f"\n{idx}. **[{meta.label}·{kind_label}] {entry['title']}**{delay_note}")
+        lines.append(f"   时间：{when}")
+        origin = safe_link(entry.get("url"))
+        detail = _content_url(base_url, entry["content_id"]) if entry.get("content_id") else ""
+        links = [x for x in (f"详情：{detail}" if detail else "", f"来源：{origin}" if origin else "") if x]
+        if links:
+            lines.append("   " + " | ".join(links))
     return "\n".join(lines)
 
 
@@ -712,56 +805,23 @@ async def _tool_get_calendar(session: AsyncSession, ctx: McpContext, args: dict)
         window_end=now + timedelta(days=days_ahead),
         exclude=exclude_comms,
     )
-    excluded_kw = ctx.excluded_keywords
-    matched = []
-    for entry in entries:
-        if comm_list is not None and entry["community"] not in comm_list:
-            continue
-        if kind_filter != "all" and entry["kind"] != kind_filter:
-            continue
-        if _matches_exclude_keywords(entry["title"], excluded_kw):
-            continue
-        start, end = entry["start_at"], entry.get("end_at")
-        is_upcoming = start > now
-        is_ongoing = (start <= now) and (end is not None and end > now) and entry["kind"] != "deadline"
-        if not (is_upcoming or is_ongoing):
-            continue
-        if status_filter == "ongoing" and not is_ongoing:
-            continue
-        if status_filter == "upcoming" and not is_upcoming:
-            continue
-        if status_filter == "ending_soon":
-            deadline_ts = end if is_ongoing else start
-            if deadline_ts is None or deadline_ts > now + timedelta(hours=72):
-                continue
-        matched.append((is_ongoing, entry))
-
+    matched = [
+        pair
+        for entry in entries
+        if (pair := _match_calendar_entry(
+            entry,
+            now=now,
+            comm_list=comm_list,
+            kind_filter=kind_filter,
+            status_filter=status_filter,
+            excluded_kw=ctx.excluded_keywords,
+        )) is not None
+    ]
     matched.sort(key=lambda pair: (pair[1]["end_at"] if pair[0] else pair[1]["start_at"], pair[1]["id"]))
     matched = matched[:limit]
     if not matched:
         return "当前时间窗口内暂无符合条件的活动或维护日程。"
-
-    lines = [f"### 活动与维护日历（北京时间 · 当前 {_fmt_bj(now)}）"]
-    for idx, (is_ongoing, entry) in enumerate(matched, 1):
-        meta = get_community(entry["community"])
-        kind_label = _SCHEDULE_KIND_LABELS.get(entry["kind"], entry["kind"])
-        fmt = "%Y-%m-%d" if entry.get("all_day") else "%Y-%m-%d %H:%M"
-        if is_ongoing:
-            when = f"进行中 · 截止 {_fmt_bj(entry['end_at'], fmt)}"
-        else:
-            verb = "截止" if entry["kind"] == "deadline" else "开始"
-            when = f"未开始 · {_fmt_bj(entry['start_at'], fmt)} {verb}"
-            if entry.get("end_at"):
-                when += f" ~ {_fmt_bj(entry['end_at'], fmt)}"
-        delay_note = "（已延期/时间调整）" if entry.get("delayed") else ""
-        lines.append(f"\n{idx}. **[{meta.label}·{kind_label}] {entry['title']}**{delay_note}")
-        lines.append(f"   时间：{when}")
-        origin = safe_link(entry.get("url"))
-        detail = _content_url(ctx.base_url, entry["content_id"]) if entry.get("content_id") else ""
-        links = [x for x in (f"详情：{detail}" if detail else "", f"来源：{origin}" if origin else "") if x]
-        if links:
-            lines.append("   " + " | ".join(links))
-    return "\n".join(lines)
+    return _format_calendar_lines(matched, now, ctx.base_url)
 
 
 async def _tool_list_redeem_codes(session: AsyncSession, ctx: McpContext, args: dict) -> str:
@@ -870,43 +930,48 @@ async def _tool_list_official_revisions(session: AsyncSession, ctx: McpContext, 
     return "\n".join(lines)
 
 
-async def _tool_get_product_fulfillment(session: AsyncSession, ctx: McpContext, args: dict) -> str:
+async def _format_single_product_fulfillment(session: AsyncSession, ctx: McpContext, slug: str) -> str:
     from app.services.fulfillment import list_product_signals
-    from app.services.views import product_to_out, products_to_out
+    from app.services.views import product_to_out
+
+    product = await session.scalar(select(Product).where(Product.slug == slug))
+    if product is None:
+        raise McpToolError(f"未找到商品档案 slug='{slug}'。")
+    out = await product_to_out(session, product)
+    signals = await list_product_signals(session, product.id, verified_only=True, include_notes=False)
+    meta = get_community(product.community)
+    lines = [
+        f"### [{meta.label}] {out.name} (`slug={out.slug}`)",
+        f"- 追踪状态：{out.monitor_status} · 站内页面：{_product_url(ctx.base_url, out.slug, out.community)}",
+        f"- 官方说明：{out.official_status}",
+        f"- 玩家实拍/到货进展：{out.consumer_status}",
+    ]
+    if out.latest_candidate:
+        lines.append(f"- 待核验线索（未证实）：{out.latest_candidate.get('summary')}")
+    if signals:
+        lines.append("\n#### 已核验履约信号（最新 8 条）")
+        for sig in signals[:8]:
+            acq = f"/{sig['acquisition_type']}" if sig.get("acquisition_type") and sig["acquisition_type"] != "unknown" else ""
+            sig_url = safe_link(sig.get("url")) or ""
+            lines.append(
+                f"- [{sig.get('signal_label') or sig.get('signal_type')}{acq}] {sig.get('summary') or ''}（{_fmt_bj(sig.get('occurred_at'))}"
+                + (f" · {sig_url}" if sig_url else "")
+                + "）"
+            )
+    return "\n".join(lines)
+
+
+async def _tool_get_product_fulfillment(session: AsyncSession, ctx: McpContext, args: dict) -> str:
+    from app.services.views import products_to_out
 
     await ensure_communities_synced(session)
     slug = _str_arg(args, "slug", max_len=100)
+    if slug:
+        return await _format_single_product_fulfillment(session, ctx, slug)
+
     q = _str_arg(args, "q", max_len=100)
     raw_comm = _str_arg(args, "community", max_len=40)
     limit = _clamp_int(args.get("limit"), 8, 1, 15, "limit")
-
-    if slug:
-        product = await session.scalar(select(Product).where(Product.slug == slug))
-        if product is None:
-            raise McpToolError(f"未找到商品档案 slug='{slug}'。")
-        out = await product_to_out(session, product)
-        signals = await list_product_signals(session, product.id, verified_only=True, include_notes=False)
-        meta = get_community(product.community)
-        lines = [
-            f"### [{meta.label}] {out.name} (`slug={out.slug}`)",
-            f"- 追踪状态：{out.monitor_status} · 站内页面：{_product_url(ctx.base_url, out.slug, out.community)}",
-            f"- 官方说明：{out.official_status}",
-            f"- 玩家实拍/到货进展：{out.consumer_status}",
-        ]
-        if out.latest_candidate:
-            lines.append(f"- 待核验线索（未证实）：{out.latest_candidate.get('summary')}")
-        if signals:
-            lines.append("\n#### 已核验履约信号（最新 8 条）")
-            for sig in signals[:8]:
-                acq = f"/{sig['acquisition_type']}" if sig.get("acquisition_type") and sig["acquisition_type"] != "unknown" else ""
-                sig_url = safe_link(sig.get("url")) or ""
-                lines.append(
-                    f"- [{sig.get('signal_label') or sig.get('signal_type')}{acq}] {sig.get('summary') or ''}（{_fmt_bj(sig.get('occurred_at'))}"
-                    + (f" · {sig_url}" if sig_url else "")
-                    + "）"
-                )
-        return "\n".join(lines)
-
     _comm_slug, comm_list, exclude_comms = _resolve_community_scope(ctx, raw_comm)
     stmt = select(Product).order_by(Product.id.desc())
     if comm_list is not None:
@@ -937,6 +1002,24 @@ async def _tool_get_product_fulfillment(session: AsyncSession, ctx: McpContext, 
     return "\n".join(lines)
 
 
+def _format_steam_pulse_lines(apps: list[dict], hours: int) -> str:
+    lines = [f"### Steam 实时在线与口碑遥测（窗口 {hours} 小时，共 {len(apps)} 款）"]
+    for idx, app in enumerate(apps[:20], 1):
+        comm_label = get_community(app["community"]).label if app.get("community") else "定制"
+        ccu = f"{app['player_count']:,}" if app.get("player_count") is not None else "未知"
+        peak24 = f"{app['peak_24h']:,}" if app.get("peak_24h") is not None else "-"
+        peak_w = f"{app['peak_window']:,}" if app.get("peak_window") is not None else "-"
+        g_rate = f"{app['global_rate']}%（{app.get('global_score_label') or ''}）" if app.get("global_rate") is not None else "暂无"
+        cn_rate = f"{app['cn_rate']}%" if app.get("cn_rate") is not None else "暂无"
+        price = app.get("price_formatted") or "免费/未收录"
+        discount = f" -{app['discount_percent']}%" if app.get("discount_percent") else ""
+        lines.append(f"\n{idx}. **[{comm_label}] {app['name']}** (`app_id={app['app_id']}`)")
+        lines.append(f"   在线：{ccu} · 24h 峰值：{peak24} · {hours}h 峰值：{peak_w}")
+        lines.append(f"   口碑：全区 {g_rate} · 简中 {cn_rate} · 价格：{price}{discount}")
+        lines.append(f"   商店：{app['store_url']} · 采样：{app['captured_at']}")
+    return "\n".join(lines)
+
+
 async def _tool_get_steam_pulse(session: AsyncSession, ctx: McpContext, args: dict) -> str:
     from app.services.steam import get_steam_app_pulse, get_steam_pulse
 
@@ -960,57 +1043,48 @@ async def _tool_get_steam_pulse(session: AsyncSession, ctx: McpContext, args: di
 
     if not apps:
         return "当前范围内暂无 Steam 遥测快照数据。"
+    return _format_steam_pulse_lines(apps, hours)
 
-    lines = [f"### Steam 实时在线与口碑遥测（窗口 {hours} 小时，共 {len(apps)} 款）"]
-    for idx, app in enumerate(apps[:20], 1):
-        comm_label = get_community(app["community"]).label if app.get("community") else "定制"
-        ccu = f"{app['player_count']:,}" if app.get("player_count") is not None else "未知"
-        peak24 = f"{app['peak_24h']:,}" if app.get("peak_24h") is not None else "-"
-        peak_w = f"{app['peak_window']:,}" if app.get("peak_window") is not None else "-"
-        g_rate = f"{app['global_rate']}%（{app.get('global_score_label') or ''}）" if app.get("global_rate") is not None else "暂无"
-        cn_rate = f"{app['cn_rate']}%" if app.get("cn_rate") is not None else "暂无"
-        price = app.get("price_formatted") or "免费/未收录"
-        discount = f" -{app['discount_percent']}%" if app.get("discount_percent") else ""
-        lines.append(f"\n{idx}. **[{comm_label}] {app['name']}** (`app_id={app['app_id']}`)")
-        lines.append(f"   在线：{ccu} · 24h 峰值：{peak24} · {hours}h 峰值：{peak_w}")
-        lines.append(f"   口碑：全区 {g_rate} · 简中 {cn_rate} · 价格：{price}{discount}")
-        lines.append(f"   商店：{app['store_url']} · 采样：{app['captured_at']}")
+
+async def _format_ai_news_edition(session: AsyncSession, args: dict, limit: int) -> str:
+    from app.services import aihot
+    from app.services.news_publication import read_news_edition
+
+    day_str = _str_arg(args, "day", max_len=16)
+    target_day: date | None = None
+    if day_str:
+        try:
+            target_day = date.fromisoformat(day_str)
+        except ValueError as exc:
+            raise McpToolError("day 应为 YYYY-MM-DD 格式") from exc
+    data = await aihot.edition(target_day) if aihot.enabled() else await read_news_edition(session, day=target_day)
+    items = (data.get("items") or [])[:limit]
+    if not items:
+        return f"暂无 {day_str or '今日'} AI 精选日报成刊数据。"
+    lines = [f"### AI 精选日报（{data.get('day') or day_str or '最新'}，共 {len(items)} 条）"]
+    for idx, it in enumerate(items, 1):
+        headline = it.get("headline") or it.get("title") or "未命名"
+        summary = _clip(it.get("summary"), 220)
+        lines.append(f"\n{idx}. **{headline}**")
+        if summary:
+            lines.append(f"   {summary}")
+        srcs = it.get("sources") or []
+        if srcs:
+            src = srcs[0]
+            lines.append(f"   来源：{src.get('source_name') or src.get('platform') or ''} · {safe_link(src.get('url')) or ''}")
     return "\n".join(lines)
 
 
 async def _tool_get_ai_news(session: AsyncSession, ctx: McpContext, args: dict) -> str:
     from app.services import aihot
-    from app.services.news_publication import list_stories, read_news_edition
+    from app.services.news_publication import list_stories
 
     mode = _str_arg(args, "mode", max_len=16) or "events"
     if mode not in {"events", "edition"}:
         raise McpToolError("mode 仅支持 events 或 edition")
     limit = _clamp_int(args.get("limit"), 10, 1, 20, "limit")
-
     if mode == "edition":
-        day_str = _str_arg(args, "day", max_len=16)
-        target_day: date | None = None
-        if day_str:
-            try:
-                target_day = date.fromisoformat(day_str)
-            except ValueError as exc:
-                raise McpToolError("day 应为 YYYY-MM-DD 格式") from exc
-        data = await aihot.edition(target_day) if aihot.enabled() else await read_news_edition(session, day=target_day)
-        items = (data.get("items") or [])[:limit]
-        if not items:
-            return f"暂无 {day_str or '今日'} AI 精选日报成刊数据。"
-        lines = [f"### AI 精选日报（{data.get('day') or day_str or '最新'}，共 {len(items)} 条）"]
-        for idx, it in enumerate(items, 1):
-            headline = it.get("headline") or it.get("title") or "未命名"
-            summary = _clip(it.get("summary"), 220)
-            lines.append(f"\n{idx}. **{headline}**")
-            if summary:
-                lines.append(f"   {summary}")
-            srcs = it.get("sources") or []
-            if srcs:
-                src = srcs[0]
-                lines.append(f"   来源：{src.get('source_name') or src.get('platform') or ''} · {safe_link(src.get('url')) or ''}")
-        return "\n".join(lines)
+        return await _format_ai_news_edition(session, args, limit)
 
     q = _str_arg(args, "q", max_len=100)
     topic = _str_arg(args, "topic", max_len=32)
@@ -1082,6 +1156,88 @@ async def _tool_get_trending(session: AsyncSession, ctx: McpContext, args: dict)
     return "\n".join(lines)
 
 
+async def _format_keyword_watch_section(
+    session: AsyncSession, ctx: McpContext, keywords: list[UserKeyword], limit: int
+) -> str:
+    if not keywords:
+        return "### 我的关键词关注流\n尚未添加或启用匹配的关注关键词。"
+    title_conds = [func.lower(ContentVersion.title).contains(k.keyword.lower(), autoescape=True) for k in keywords]
+    page_ids = list(
+        await session.scalars(
+            select(RawContent.id)
+            .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
+            .outerjoin(Source, Source.id == RawContent.source_id)
+            .where(
+                or_(*title_conds),
+                RawContent.hidden.is_(False),
+                *preference_conditions(ctx.user.feed_preferences),
+            )
+            .order_by(RawContent.collected_at.desc(), RawContent.id.desc())
+            .limit(limit)
+        )
+    )
+    fetched = {
+        row[0].id: row
+        for row in (
+            await session.execute(
+                select(RawContent, Source.name, ContentVersion)
+                .options(
+                    defer(RawContent.raw_json),
+                    defer(ContentVersion.text),
+                    defer(ContentVersion.normalized_json),
+                )
+                .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
+                .outerjoin(Source, Source.id == RawContent.source_id)
+                .where(RawContent.id.in_(page_ids))
+            )
+        ).all()
+    } if page_ids else {}
+    rows = [fetched[cid] for cid in page_ids if cid in fetched]
+    kw_lines = [f"### 我的关键词关注流（启用词：{', '.join(k.keyword for k in keywords)}）"]
+    if not rows:
+        kw_lines.append("暂无命中关注词的新内容。")
+    for idx, (raw, src_name, ver) in enumerate(rows, 1):
+        meta = get_community(raw.community)
+        title = ver.title or raw.external_id
+        hits = [k.keyword for k in keywords if k.keyword.lower() in title.lower()]
+        kw_lines.append(f"{idx}. **[{meta.label}] {title}** (`content_id={raw.id}` · 命中：{', '.join(hits)})")
+        kw_lines.append(
+            f"   来源：{src_name or raw.platform} · 发布：{_fmt_bj(raw.published_at or raw.collected_at)} · {_content_url(ctx.base_url, raw.id)}"
+        )
+    return "\n".join(kw_lines)
+
+
+async def _format_custom_feeds_section(session: AsyncSession, user_id: int, limit: int) -> str | None:
+    feeds = list(
+        await session.scalars(
+            select(CustomFeed)
+            .where(CustomFeed.user_id == user_id, CustomFeed.enabled.is_(True), CustomFeed.status == "active")
+            .order_by(CustomFeed.id.desc())
+        )
+    )
+    if not feeds:
+        return None
+    feed_map = {f.id: f for f in feeds}
+    c_items = list(
+        await session.scalars(
+            select(CustomFeedItem)
+            .where(CustomFeedItem.feed_id.in_(list(feed_map)))
+            .order_by(func.coalesce(CustomFeedItem.published_at, CustomFeedItem.collected_at).desc(), CustomFeedItem.id.desc())
+            .limit(limit)
+        )
+    )
+    c_lines = [f"### 我的定制监控（共 {len(feeds)} 个启用源）"]
+    if not c_items:
+        c_lines.append("定制监控暂无抓取条目。")
+    for idx, item in enumerate(c_items, 1):
+        feed = feed_map[item.feed_id]
+        url = safe_link(item.url) or ""
+        c_lines.append(
+            f"{idx}. **[{feed.name}] {item.title or item.external_id}** · {_fmt_bj(item.published_at or item.collected_at)} · {url}"
+        )
+    return "\n".join(c_lines)
+
+
 async def _tool_get_my_watch_feed(session: AsyncSession, ctx: McpContext, args: dict) -> str:
     if ctx.user is None:
         raise McpToolError("该工具需要个人认证：请在 MCP 地址或 Authorization Header 中附带账号中心的个人令牌。")
@@ -1101,86 +1257,11 @@ async def _tool_get_my_watch_feed(session: AsyncSession, ctx: McpContext, args: 
     if kw_filter:
         keywords = [k for k in keywords if k.keyword.casefold() == kw_filter.casefold()]
 
-    sections: list[str] = []
-    if keywords:
-        title_conds = [func.lower(ContentVersion.title).contains(k.keyword.lower(), autoescape=True) for k in keywords]
-        page_ids = list(
-            await session.scalars(
-                select(RawContent.id)
-                .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
-                .outerjoin(Source, Source.id == RawContent.source_id)
-                .where(
-                    or_(*title_conds),
-                    RawContent.hidden.is_(False),
-                    *preference_conditions(ctx.user.feed_preferences),
-                )
-                .order_by(RawContent.collected_at.desc(), RawContent.id.desc())
-                .limit(limit)
-            )
-        )
-        fetched = {
-            row[0].id: row
-            for row in (
-                await session.execute(
-                    select(RawContent, Source.name, ContentVersion)
-                    .options(
-                        defer(RawContent.raw_json),
-                        defer(ContentVersion.text),
-                        defer(ContentVersion.normalized_json),
-                    )
-                    .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
-                    .outerjoin(Source, Source.id == RawContent.source_id)
-                    .where(RawContent.id.in_(page_ids))
-                )
-            ).all()
-        } if page_ids else {}
-        rows = [fetched[cid] for cid in page_ids if cid in fetched]
-        kw_lines = [f"### 我的关键词关注流（启用词：{', '.join(k.keyword for k in keywords)}）"]
-        if not rows:
-            kw_lines.append("暂无命中关注词的新内容。")
-        for idx, (raw, src_name, ver) in enumerate(rows, 1):
-            meta = get_community(raw.community)
-            title = ver.title or raw.external_id
-            hits = [k.keyword for k in keywords if k.keyword.lower() in title.lower()]
-            kw_lines.append(
-                f"{idx}. **[{meta.label}] {title}** (`content_id={raw.id}` · 命中：{', '.join(hits)})"
-            )
-            kw_lines.append(
-                f"   来源：{src_name or raw.platform} · 发布：{_fmt_bj(raw.published_at or raw.collected_at)} · {_content_url(ctx.base_url, raw.id)}"
-            )
-        sections.append("\n".join(kw_lines))
-    else:
-        sections.append("### 我的关键词关注流\n尚未添加或启用匹配的关注关键词。")
-
+    sections = [await _format_keyword_watch_section(session, ctx, keywords, limit)]
     if include_custom:
-        feeds = list(
-            await session.scalars(
-                select(CustomFeed)
-                .where(CustomFeed.user_id == ctx.user.id, CustomFeed.enabled.is_(True), CustomFeed.status == "active")
-                .order_by(CustomFeed.id.desc())
-            )
-        )
-        if feeds:
-            feed_map = {f.id: f for f in feeds}
-            c_items = list(
-                await session.scalars(
-                    select(CustomFeedItem)
-                    .where(CustomFeedItem.feed_id.in_(list(feed_map)))
-                    .order_by(func.coalesce(CustomFeedItem.published_at, CustomFeedItem.collected_at).desc(), CustomFeedItem.id.desc())
-                    .limit(limit)
-                )
-            )
-            c_lines = [f"### 我的定制监控（共 {len(feeds)} 个启用源）"]
-            if not c_items:
-                c_lines.append("定制监控暂无抓取条目。")
-            for idx, item in enumerate(c_items, 1):
-                feed = feed_map[item.feed_id]
-                url = safe_link(item.url) or ""
-                c_lines.append(
-                    f"{idx}. **[{feed.name}] {item.title or item.external_id}** · {_fmt_bj(item.published_at or item.collected_at)} · {url}"
-                )
-            sections.append("\n".join(c_lines))
-
+        custom_section = await _format_custom_feeds_section(session, ctx.user.id, limit)
+        if custom_section:
+            sections.append(custom_section)
     return "\n\n".join(sections)
 
 
@@ -1277,148 +1358,166 @@ def list_resources(ctx: McpContext) -> list[dict[str, Any]]:
     return resources
 
 
+async def _res_communities(session: AsyncSession, ctx: McpContext):
+    return [{"slug": key, "label": meta.label, "domain": meta.domain} for key, meta in COMMUNITIES.items() if meta.active]
+
+
+async def _res_highlights(session: AsyncSession, ctx: McpContext):
+    from app.services.curation import select_highlights
+
+    comm_slug, comm_list, exclude_comms = _resolve_community_scope(ctx, "")
+    items = await select_highlights(session, 8, community=comm_slug, exclude=exclude_comms)
+    if comm_list is not None:
+        items = [it for it in items if it.get("community") in comm_list]
+    return [
+        {
+            "content_id": it["id"],
+            "community": it.get("community"),
+            "title": it.get("title"),
+            "identity": it.get("identity"),
+            "source": it.get("source_name"),
+            "published_at": it["published_at"].isoformat() if isinstance(it.get("published_at"), datetime) else None,
+            "url": safe_link(it.get("url")),
+            "detail_url": _content_url(ctx.base_url, it["id"]),
+        }
+        for it in items
+    ]
+
+
+async def _res_calendar(session: AsyncSession, ctx: McpContext):
+    from app.services.calendar import calendar_groups
+
+    comm_slug, comm_list, exclude_comms = _resolve_community_scope(ctx, "")
+    groups = await calendar_groups(session, comm_slug, exclude=exclude_comms)
+    if comm_list is not None:
+        groups = {k: [e for e in v if e.get("community") in comm_list] for k, v in groups.items()}
+    return {
+        group: [
+            {
+                "id": e["id"],
+                "community": e["community"],
+                "kind": e["kind"],
+                "title": e["title"],
+                "start_at": e["start_at"].isoformat() if isinstance(e.get("start_at"), datetime) else None,
+                "end_at": e["end_at"].isoformat() if isinstance(e.get("end_at"), datetime) else None,
+                "all_day": e.get("all_day"),
+                "delayed": e.get("delayed"),
+                "url": safe_link(e.get("url")),
+            }
+            for e in rows
+        ]
+        for group, rows in groups.items()
+    }
+
+
+async def _res_codes(session: AsyncSession, ctx: McpContext):
+    from app.services.redeem_codes import active_redeem_code_conditions
+
+    now = utcnow()
+    _comm_slug, comm_list, exclude_comms = _resolve_community_scope(ctx, "")
+    conds = active_redeem_code_conditions(now)
+    if comm_list is not None:
+        conds.append(RedeemCode.community.in_(comm_list))
+    elif exclude_comms:
+        conds.append(RedeemCode.community.notin_(exclude_comms))
+    rows = (
+        await session.execute(
+            select(RedeemCode, RawContent.url)
+            .join(RawContent, RawContent.id == RedeemCode.raw_content_id)
+            .where(*conds)
+            .order_by(
+                (RedeemCode.source_kind == "official").desc(),
+                RedeemCode.source_count.desc(),
+                RedeemCode.created_at.desc(),
+            )
+            .limit(30)
+        )
+    ).all()
+    return [
+        {
+            "code": code.code,
+            "community": code.community,
+            "expires_at": code.expires_at.isoformat() if code.expires_at else None,
+            "expiry_estimated": bool(code.expiry_estimated),
+            "source_kind": code.source_kind or "official",
+            "source_count": code.source_count or 1,
+            "server": code.server,
+            "reward": code.reward,
+            "url": safe_link(url),
+        }
+        for code, url in rows
+    ]
+
+
+async def _res_revisions(session: AsyncSession, ctx: McpContext):
+    from app.services.revision_notifications import load_official_revision_events
+
+    _comm_slug, comm_list, exclude_comms = _resolve_community_scope(ctx, "")
+    active_comms = comm_list or ([k for k in COMMUNITIES if k not in exclude_comms] if exclude_comms else None)
+    events, _ = await load_official_revision_events(
+        session,
+        since_parsed_at=utcnow() - timedelta(days=14),
+        communities=active_comms,
+        exclude_keywords=ctx.excluded_keywords,
+        limit=30,
+    )
+    return [
+        {
+            "content_id": it["content_id"],
+            "community": it["community"],
+            "title": it["title"],
+            "source": it["source"],
+            "from_version": it["from_version"],
+            "to_version": it["to_version"],
+            "change_label": it["change_label"],
+            "change_lines": it["change_lines"],
+            "parsed_at": it["parsed_at"].isoformat(),
+            "detail_url": it["detail_url"],
+        }
+        for it in events[:20]
+    ]
+
+
+async def _res_account_preferences(session: AsyncSession, ctx: McpContext):
+    if ctx.user is None:
+        raise McpToolError("需要个人认证 Token 才能读取账号偏好资源。")
+    keywords = list(
+        await session.scalars(
+            select(UserKeyword.keyword).where(UserKeyword.user_id == ctx.user.id, UserKeyword.enabled.is_(True))
+        )
+    )
+    feeds = list(
+        await session.scalars(
+            select(CustomFeed).where(
+                CustomFeed.user_id == ctx.user.id, CustomFeed.enabled.is_(True), CustomFeed.status == "active"
+            )
+        )
+    )
+    return {
+        "display_name": ctx.user.display_name,
+        "preferred_communities": ctx.preferred_communities,
+        "exclude_keywords": ctx.excluded_keywords,
+        "keywords": keywords,
+        "custom_feeds": [{"id": f.id, "name": f.name, "platform": f.platform, "kind": f.kind} for f in feeds],
+    }
+
+
+_RESOURCE_HANDLERS = {
+    "anisignal://communities": _res_communities,
+    "anisignal://highlights": _res_highlights,
+    "anisignal://calendar": _res_calendar,
+    "anisignal://codes": _res_codes,
+    "anisignal://revisions": _res_revisions,
+    "anisignal://account/preferences": _res_account_preferences,
+}
+
+
 async def read_resource(session: AsyncSession, ctx: McpContext, uri: str) -> dict[str, Any]:
     await ensure_communities_synced(session)
-
-    if uri == "anisignal://communities":
-        payload = [
-            {"slug": key, "label": meta.label, "domain": meta.domain}
-            for key, meta in COMMUNITIES.items()
-            if meta.active
-        ]
-    elif uri == "anisignal://highlights":
-        from app.services.curation import select_highlights
-
-        comm_slug, comm_list, exclude_comms = _resolve_community_scope(ctx, "")
-        items = await select_highlights(session, 8, community=comm_slug, exclude=exclude_comms)
-        if comm_list is not None:
-            items = [it for it in items if it.get("community") in comm_list]
-        payload = [
-            {
-                "content_id": it["id"],
-                "community": it.get("community"),
-                "title": it.get("title"),
-                "identity": it.get("identity"),
-                "source": it.get("source_name"),
-                "published_at": it["published_at"].isoformat() if isinstance(it.get("published_at"), datetime) else None,
-                "url": safe_link(it.get("url")),
-                "detail_url": _content_url(ctx.base_url, it["id"]),
-            }
-            for it in items
-        ]
-    elif uri == "anisignal://calendar":
-        from app.services.calendar import calendar_groups
-
-        comm_slug, comm_list, exclude_comms = _resolve_community_scope(ctx, "")
-        groups = await calendar_groups(session, comm_slug, exclude=exclude_comms)
-        if comm_list is not None:
-            groups = {k: [e for e in v if e.get("community") in comm_list] for k, v in groups.items()}
-        payload = {
-            group: [
-                {
-                    "id": e["id"],
-                    "community": e["community"],
-                    "kind": e["kind"],
-                    "title": e["title"],
-                    "start_at": e["start_at"].isoformat() if isinstance(e.get("start_at"), datetime) else None,
-                    "end_at": e["end_at"].isoformat() if isinstance(e.get("end_at"), datetime) else None,
-                    "all_day": e.get("all_day"),
-                    "delayed": e.get("delayed"),
-                    "url": safe_link(e.get("url")),
-                }
-                for e in rows
-            ]
-            for group, rows in groups.items()
-        }
-    elif uri == "anisignal://codes":
-        from app.services.redeem_codes import active_redeem_code_conditions
-
-        now = utcnow()
-        _comm_slug, comm_list, exclude_comms = _resolve_community_scope(ctx, "")
-        conds = active_redeem_code_conditions(now)
-        if comm_list is not None:
-            conds.append(RedeemCode.community.in_(comm_list))
-        elif exclude_comms:
-            conds.append(RedeemCode.community.notin_(exclude_comms))
-        rows = (
-            await session.execute(
-                select(RedeemCode, RawContent.url)
-                .join(RawContent, RawContent.id == RedeemCode.raw_content_id)
-                .where(*conds)
-                .order_by(
-                    (RedeemCode.source_kind == "official").desc(),
-                    RedeemCode.source_count.desc(),
-                    RedeemCode.created_at.desc(),
-                )
-                .limit(30)
-            )
-        ).all()
-        payload = [
-            {
-                "code": code.code,
-                "community": code.community,
-                "expires_at": code.expires_at.isoformat() if code.expires_at else None,
-                "expiry_estimated": bool(code.expiry_estimated),
-                "source_kind": code.source_kind or "official",
-                "source_count": code.source_count or 1,
-                "server": code.server,
-                "reward": code.reward,
-                "url": safe_link(url),
-            }
-            for code, url in rows
-        ]
-    elif uri == "anisignal://revisions":
-        from app.services.revision_notifications import load_official_revision_events
-
-        _comm_slug, comm_list, exclude_comms = _resolve_community_scope(ctx, "")
-        active_comms = comm_list or ([k for k in COMMUNITIES if k not in exclude_comms] if exclude_comms else None)
-        events, _ = await load_official_revision_events(
-            session,
-            since_parsed_at=utcnow() - timedelta(days=14),
-            communities=active_comms,
-            exclude_keywords=ctx.excluded_keywords,
-            limit=30,
-        )
-        payload = [
-            {
-                "content_id": it["content_id"],
-                "community": it["community"],
-                "title": it["title"],
-                "source": it["source"],
-                "from_version": it["from_version"],
-                "to_version": it["to_version"],
-                "change_label": it["change_label"],
-                "change_lines": it["change_lines"],
-                "parsed_at": it["parsed_at"].isoformat(),
-                "detail_url": it["detail_url"],
-            }
-            for it in events[:20]
-        ]
-    elif uri == "anisignal://account/preferences":
-        if ctx.user is None:
-            raise McpToolError("需要个人认证 Token 才能读取账号偏好资源。")
-        keywords = list(
-            await session.scalars(
-                select(UserKeyword.keyword).where(UserKeyword.user_id == ctx.user.id, UserKeyword.enabled.is_(True))
-            )
-        )
-        feeds = list(
-            await session.scalars(
-                select(CustomFeed).where(
-                    CustomFeed.user_id == ctx.user.id, CustomFeed.enabled.is_(True), CustomFeed.status == "active"
-                )
-            )
-        )
-        payload = {
-            "display_name": ctx.user.display_name,
-            "preferred_communities": ctx.preferred_communities,
-            "exclude_keywords": ctx.excluded_keywords,
-            "keywords": keywords,
-            "custom_feeds": [{"id": f.id, "name": f.name, "platform": f.platform, "kind": f.kind} for f in feeds],
-        }
-    else:
+    handler = _RESOURCE_HANDLERS.get(uri)
+    if handler is None:
         raise McpToolError(f"未知资源 URI：{uri}")
-
+    payload = await handler(session, ctx)
     return {
         "contents": [
             {

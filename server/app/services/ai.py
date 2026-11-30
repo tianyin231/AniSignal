@@ -479,6 +479,66 @@ def _fallback_summary(event: Event, evidence_count: int) -> str:
     return f"已收录与「{event.title}」相关的 {evidence_count} 条线索，结论以证据原文为准。"
 
 
+async def run_tracked_chat(
+    session: AsyncSession,
+    *,
+    task: str,
+    config: dict,
+    ref_id: int,
+    system: str,
+    user: str,
+    json_mode: bool = False,
+    chat_task: str | None = None,
+    parse=None,
+    chat_fn=None,
+    log_failure: bool = True,
+) -> tuple[object, dict | None]:
+    """统一执行单次 LLM 调用、可选 JSON 解析与用量记账，返回 (结果, 失败字典|None)。"""
+    started = time.monotonic()
+    caller = chat_fn or chat
+    try:
+        kwargs: dict = {"json_mode": json_mode}
+        if chat_task is not None:
+            kwargs["task"] = chat_task
+        raw_out, usage = await caller(config, system, user, **kwargs)
+        result = parse(raw_out) if parse is not None else raw_out
+    except AiPoolCoolingDown as exc:
+        await record_usage(
+            session,
+            task=task,
+            config=config,
+            usage=None,
+            duration_ms=int((time.monotonic() - started) * 1000),
+            ref_id=ref_id,
+            status="deferred",
+        )
+        logger.info("%s %s deferred: %s", task, ref_id, exc)
+        return None, {"status": "deferred", "reason": str(exc)[:200]}
+    except Exception as exc:  # noqa: BLE001
+        await record_usage(
+            session,
+            task=task,
+            config=config,
+            usage=None,
+            duration_ms=int((time.monotonic() - started) * 1000),
+            ref_id=ref_id,
+            status="failed",
+        )
+        if log_failure:
+            logger.warning("%s %s failed: %r", task, ref_id, exc)
+        return None, {"status": "failed", "reason": str(exc)[:200]}
+
+    await record_usage(
+        session,
+        task=task,
+        config=config,
+        usage=usage,
+        duration_ms=int((time.monotonic() - started) * 1000),
+        ref_id=ref_id,
+    )
+    return result, None
+
+
 async def summarize_event(
     session: AsyncSession, event_id: int, *, force: bool = False
 ) -> dict:
@@ -560,25 +620,18 @@ async def summarize_event(
             f"事件标题：{event.title}\n类目：{event.category}\n"
             f"确定的证据数量：{len(evidences)}\n证据列表：\n" + "\n".join(evidences)
         )
-        started = time.monotonic()
-        try:
-            raw_out, usage = await chat(config, system, user, json_mode=True)
-            parsed = json.loads(raw_out)
-        except AiPoolCoolingDown as exc:
-            await record_usage(session, task="summarize_event", config=config, usage=None,
-                               duration_ms=int((time.monotonic() - started) * 1000),
-                               ref_id=event_id, status="deferred")
-            logger.info("summarize_event %s deferred: %s", event_id, exc)
-            return {"status": "deferred", "reason": str(exc)[:200]}
-        except Exception as exc:  # noqa: BLE001
-            await record_usage(session, task="summarize_event", config=config, usage=None,
-                               duration_ms=int((time.monotonic() - started) * 1000),
-                               ref_id=event_id, status="failed")
-            logger.warning("summarize_event %s failed: %r", event_id, exc)
-            return {"status": "failed", "reason": str(exc)[:200]}
-
-        await record_usage(session, task="summarize_event", config=config, usage=usage,
-                           duration_ms=int((time.monotonic() - started) * 1000), ref_id=event_id)
+        parsed, err = await run_tracked_chat(
+            session,
+            task="summarize_event",
+            config=config,
+            ref_id=event_id,
+            system=system,
+            user=user,
+            json_mode=True,
+            parse=json.loads,
+        )
+        if err is not None:
+            return err
 
         summary = str(parsed.get("summary") or "").strip()[:1000]
         used_fallback = not summary or not _summary_supported(
@@ -650,22 +703,17 @@ async def translate_content(session: AsyncSession, content_id: int) -> dict:
 
     system = "你是游戏公告翻译。把用户内容翻译成简体中文，保留专有名词，只输出译文。"
     user = f"标题：{title}\n\n正文：{text[:6000]}"
-    started = time.monotonic()
-    try:
-        translated, usage = await chat(config, system, user)
-    except AiPoolCoolingDown as exc:
-        await record_usage(session, task="translate_content", config=config, usage=None,
-                           duration_ms=int((time.monotonic() - started) * 1000),
-                           ref_id=content_id, status="deferred")
-        logger.info("translate_content %s deferred: %s", content_id, exc)
-        return {"status": "deferred", "reason": str(exc)[:200]}
-    except Exception as exc:  # noqa: BLE001
-        await record_usage(session, task="translate_content", config=config, usage=None,
-                           duration_ms=int((time.monotonic() - started) * 1000),
-                           ref_id=content_id, status="failed")
-        return {"status": "failed", "reason": str(exc)[:200]}
-    await record_usage(session, task="translate_content", config=config, usage=usage,
-                       duration_ms=int((time.monotonic() - started) * 1000), ref_id=content_id)
+    translated, err = await run_tracked_chat(
+        session,
+        task="translate_content",
+        config=config,
+        ref_id=content_id,
+        system=system,
+        user=user,
+        log_failure=False,
+    )
+    if err is not None:
+        return err
 
     existing = await session.get(ContentTranslation, content_id)
     if existing is None:

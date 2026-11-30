@@ -220,6 +220,7 @@ BUILTIN_COMMUNITIES: dict[str, CommunityMeta] = {
 }
 
 COMMUNITIES: dict[str, CommunityMeta] = dict(BUILTIN_COMMUNITIES)
+COMMUNITY_LABELS: dict[str, str] = {k: m.label for k, m in COMMUNITIES.items()}
 # DEFAULT_COMMUNITY 定义于 app.models.base 并在此处重导出，保持对外兼容。
 COMMUNITY_ALL = "all"
 
@@ -234,12 +235,8 @@ _CROSSTALK_EXTRAS = (
 
 
 def _refresh_dependents() -> None:
-    import sys
-
-    enums_mod = sys.modules.get("app.models.enums")
-    if enums_mod is not None and hasattr(enums_mod, "COMMUNITY_LABELS"):
-        enums_mod.COMMUNITY_LABELS.clear()
-        enums_mod.COMMUNITY_LABELS.update({k: m.label for k, m in COMMUNITIES.items()})
+    COMMUNITY_LABELS.clear()
+    COMMUNITY_LABELS.update({k: m.label for k, m in COMMUNITIES.items()})
 
 
 def build_custom_meta(raw: dict) -> CommunityMeta:

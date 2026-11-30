@@ -84,8 +84,8 @@ def test_strict_layer_boundaries() -> None:
     violations: list[str] = []
     for src_mod, targets in sorted(edges.items()):
         src_layer = _layer(src_mod)
-        if src_mod == "app.clock" and targets:
-            violations.append(f"app.clock must stay a pure leaf without app imports: {sorted(targets)}")
+        if src_mod in {"app.clock", "app.models.enums"} and targets:
+            violations.append(f"{src_mod} must stay a pure leaf without app imports: {sorted(targets)}")
             continue
         if src_mod in pure_leaf_schemas:
             disallowed = {"api", "services", "collectors", "parsers"}

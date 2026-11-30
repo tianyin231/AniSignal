@@ -2,8 +2,6 @@
 
 from enum import StrEnum
 
-from app.communities import COMMUNITIES
-
 
 class Platform(StrEnum):
     BILIBILI = "bilibili"
@@ -43,10 +41,6 @@ class Community(StrEnum):
     INFINITYNIKKI = "infinitynikki"
     AI = "ai"
     XIAOHEIHE = "xiaoheihe"
-
-
-# 分区展示名（唯一权威是 communities 注册表，此处派生保持兼容）
-COMMUNITY_LABELS = {key: COMMUNITIES[key].label for key in Community}
 
 
 class TargetType(StrEnum):

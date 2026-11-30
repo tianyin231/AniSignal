@@ -6,8 +6,8 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import select
 
+from app.communities import COMMUNITY_LABELS
 from app.models import ContentSchedule, RawContent
-from app.models.enums import COMMUNITY_LABELS
 from app.services.calendar import calendar_entries
 
 

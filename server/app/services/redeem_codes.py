@@ -477,6 +477,86 @@ async def upsert_redeem_code(
     return existing, False, should_notify
 
 
+async def persist_and_notify_redeem_code(
+    session: AsyncSession,
+    *,
+    content_id: int,
+    raw: RawContent,
+    community: str,
+    title: str,
+    text: str,
+    published: datetime,
+    source_published: str,
+    entry: dict,
+    source_kind: str,
+    is_livestream: bool,
+    notify: bool,
+    now: datetime,
+    push_fn=None,
+) -> tuple[RedeemCode, bool]:
+    """幂等落库单条兑换码，并在满足条件时推送至对应社区 Bot 目标。"""
+    expires_at = entry["expires_at"]
+    expiry_estimated = False
+    if expires_at is None and is_livestream:
+        expires_at, expiry_estimated = await infer_livestream_expiry(session, community, published)
+
+    row, created, should_notify = await upsert_redeem_code(
+        session,
+        content_id=content_id,
+        source_id=raw.source_id,
+        community=community,
+        code=entry["code"],
+        expires_at=expires_at,
+        expiry_estimated=expiry_estimated,
+        source_kind=source_kind,
+        server=entry.get("server"),
+        reward=entry.get("reward"),
+        now=now,
+    )
+    if notify and should_notify and (not row.expires_at or row.expires_at > now):
+        if push_fn is None:
+            from app.services.bot_push import push_community_notice as push_fn
+
+        source = {
+            "id": content_id,
+            "content_ids": [content_id],
+            "title": title,
+            "text": text,
+            "url": raw.url,
+            "community": community,
+            "identity": source_kind,
+            "published_at": source_published,
+        }
+        if source_kind == "community":
+            reward_line = f"\n奖励：{row.reward}" if row.reward else ""
+            expiry_line = (
+                f"\n{'预计' if row.expiry_estimated else ''}截止：{(row.expires_at + timedelta(hours=8)).strftime('%m/%d %H:%M')}（北京时间）"
+                if row.expires_at
+                else ""
+            )
+            message = f"🎫 新兑换码（{row.source_count} 位博主确认）：{row.code}{reward_line}{expiry_line}\n来源：{title}"
+        else:
+            message = f"🎫 新兑换码：{row.code}\n来自：{title}\n记得尽快兑换，过期作废。"
+        pushed = await push_fn(
+            session,
+            community,
+            "critical",
+            message,
+            f"code:{community}:{row.code}",
+            brief={
+                "mode": "notice",
+                "code": row.code,
+                "expires_at": min(row.expires_at or now + timedelta(hours=12), now + timedelta(hours=12)).isoformat(),
+                "items": [{**source, "sources": [source]}],
+            },
+        )
+        if source_kind == "community":
+            logger.info("community redeem code %s (sources=%s) pushed to %s targets", row.code, row.source_count, pushed)
+        else:
+            logger.info("new redeem code %s pushed to %s targets", row.code, pushed)
+    return row, created
+
+
 async def extract_community_codes(
     session: AsyncSession,
     content_id: int,
@@ -484,8 +564,6 @@ async def extract_community_codes(
     notify: bool = True,
 ) -> dict:
     """从单条社区 UP 主强信号帖中抽取兑换码（绝不抽取日程，不影响活动日历）。"""
-    from app.services.bot_push import push_community_notice as _push_to_targets
-
     pair = (
         await session.execute(
             select(RawContent, ContentVersion, Source.identity)
@@ -564,60 +642,25 @@ async def extract_community_codes(
     new_codes = 0
     updated_codes = 0
     for entry in codes:
-        expires_at = entry["expires_at"]
-        expiry_estimated = False
-        if expires_at is None and entry["is_livestream"]:
-            expires_at, expiry_estimated = await infer_livestream_expiry(session, community, published)
-
-        row, created, should_notify = await upsert_redeem_code(
+        _, created = await persist_and_notify_redeem_code(
             session,
             content_id=content_id,
-            source_id=raw.source_id,
+            raw=raw,
             community=community,
-            code=entry["code"],
-            expires_at=expires_at,
-            expiry_estimated=expiry_estimated,
+            title=title,
+            text=text,
+            published=published,
+            source_published=source_published,
+            entry=entry,
             source_kind="community",
-            server=entry["server"],
-            reward=entry["reward"],
+            is_livestream=bool(entry["is_livestream"]),
+            notify=notify,
             now=now,
         )
         if created:
             new_codes += 1
         else:
             updated_codes += 1
-
-        if notify and should_notify and (not row.expires_at or row.expires_at > now):
-            source = {
-                "id": content_id,
-                "content_ids": [content_id],
-                "title": title,
-                "text": text,
-                "url": raw.url,
-                "community": community,
-                "identity": "community",
-                "published_at": source_published,
-            }
-            reward_line = f"\n奖励：{row.reward}" if row.reward else ""
-            expiry_line = (
-                f"\n{'预计' if row.expiry_estimated else ''}截止：{(row.expires_at + timedelta(hours=8)).strftime('%m/%d %H:%M')}（北京时间）"
-                if row.expires_at
-                else ""
-            )
-            pushed = await _push_to_targets(
-                session,
-                community,
-                "critical",
-                f"🎫 新兑换码（{row.source_count} 位博主确认）：{row.code}{reward_line}{expiry_line}\n来源：{title}",
-                f"code:{community}:{row.code}",
-                brief={
-                    "mode": "notice",
-                    "code": row.code,
-                    "expires_at": min(row.expires_at or now + timedelta(hours=12), now + timedelta(hours=12)).isoformat(),
-                    "items": [{**source, "sources": [source]}],
-                },
-            )
-            logger.info("community redeem code %s (sources=%s) pushed to %s targets", row.code, row.source_count, pushed)
 
     raw.extracted_at = utcnow()
     await session.commit()
