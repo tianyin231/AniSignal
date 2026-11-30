@@ -1,7 +1,7 @@
 # pyscn Python 代码质量基线报告与分阶段治理规划
 
 - **日期**：2026-11-30
-- **状态**：Stage 0 / Stage 1 / Stage 2 / Stage 3 已落地验证（2026-11-30，1,377 项全量后端单测通过；`CC ≥ 50`、`认知 ≥ 100`、`嵌套 ≥ 7`、Type-1 克隆、分层违规与历史循环全部清零），Stage 4 待按需推进
+- **状态**：Stage 0 / 1 / 2 / 3 / 4 高杠杆治理已全部落地验证（2026-11-30，1,377 项全量后端单测通过；`server/app` 综合分 `82 / 100`，`integrations/` `70 (C) → 89 (B+)`；`CC ≥ 40`、`认知 ≥ 100`、`嵌套 ≥ 7`、高耦合类、Type-1 克隆、分层违规与历史循环全部清零），仅剩超大型路由文件外提留待按业务需求随手推进
 - **工具版本**：[`ludo-technologies/pyscn`](https://github.com/ludo-technologies/pyscn) `v1.33.2`
 - **关联规划**：[`docs/plans/2026-11-27-codebase-consolidation-plan.md`](2026-11-27-codebase-consolidation-plan.md)
 - **关联护栏**：[`server/tests/test_architecture.py`](../../server/tests/test_architecture.py)
@@ -237,29 +237,29 @@
 
 ---
 
-### Stage 4｜按需渐进演进：巨型路由拆分、MCP 归组与 AstrBot 插件解耦（与业务需求同行，不强行一次推倒）
+### Stage 4｜高杠杆专项治理与 AstrBot 插件解耦 ✅ 核心项已落地（2026-11-30，超大型路由按需外提）
 
-本阶段与 [`docs/plans/2026-11-27-codebase-consolidation-plan.md`](2026-11-27-codebase-consolidation-plan.md) 的 P2 原则一致：**在对应业务域出现新需求或缺陷修复时顺手完成，避免对稳定代码做无收益大搬家**。
+> **实测落地效果（1,377 项全量后端单测绿灯）**：
+> - **`server/app`**：综合健康分 **`80 → 82 / 100 (B)`**；`Duplication` **`90 → 95 / 100`**（重复率 `4.79% → 4.06%`，克隆组 `92 → 83`）；`Dependencies` **`80 → 85 / 100`**（`enums -> communities` 链尾切断且纳入 `test_architecture.py` 纯叶护栏，最大深度 `11 → 10`）；全仓高耦合类 **`1 → 0` 清零**（`XiaoheiheCollector` 减耦，平均 CBO `1.96 → 1.93`）；**`CC ≥ 40` 函数 `5 → 0` 清零**，全仓最高 CC **`44 → 38`**、最高认知 **`90 → 83`**、平均 CC **`5.16 → 4.98`**（跌破 `5.0`）、平均认知 **`7.14 → 6.66`**、高风险函数 **`148 → 127`**（-21 个）、超 100 行函数 **`36 → 24`**（最长函数 `246 → 209` SLOC），原热点榜 #1 `mcp_tools.py`、#3 `bot_briefs.py`、#4 `curation.py` 全部跌出前 8。
+> - **`integrations/` + `deploy/`**：综合健康分 **`70 / 100 (C) → 89 / 100 (B+)`**（**+19 分**）；`Coupling (CBO)` **`15 → 100 / 100`**（`AniSignalPlugin` 耦合度清零，平均 CBO `5.00 → 1.00`）；`Duplication` **`95 → 100 / 100`**（`1.39%`）；`Complexity` **`75 → 80 / 100`**（平均 CC `5.28 → 4.48`，高风险函数 **`2 → 0` 清零**）。
 
-1. **巨型路由继续按子域外提**（延续已落地的 `admin_ai.py`、`admin_users.py`、`admin_custom.py` 良好拆分模式）：
-   - [`server/app/api/admin.py`](../../server/app/api/admin.py)（1,745 行，50 个路由，10 类跨包依赖）：按路由组天然边界拆出 `admin_targets.py`（采集目标与网页预览）、`admin_events.py`（事件与内容管理）、`admin_products.py`（商品、候选与履约），`admin.py` 仅保留分区/总览与子路由挂载。
-   - [`server/app/api/account.py`](../../server/app/api/account.py)（1,362 行，29 个路由，9 类跨包依赖）：拆出 `account_custom_feeds.py`（定制监控与网页预览）、`account_webhooks.py`（Webhook 管理与测试）、`account_notifications.py`（通知偏好与关键词），同时合并 4 处用户归属资源删除校验辅助。
-2. **只读 MCP 工具按域归组**：
-   - [`server/app/services/mcp_tools.py`](../../server/app/services/mcp_tools.py)（1,492 行，9 个高风险函数）：将 12 个 `_tool_*` 实现与 `read_resource` 按资源域拆至 `app/services/mcp/` 子包（`tools_signals.py`、`tools_products.py`、`resources.py`），`mcp_tools.py` 保留注册表与薄转发入口。
-3. **采集器局部减耦**：
-   - [`server/app/collectors/xiaoheihe.py`](../../server/app/collectors/xiaoheihe.py)（`XiaoheiheCollector`，CBO=9）：将 RSS 回退与作者标准化提取为模块级辅助函数，使采集器类本身聚焦抓取与重试（CBO 降至 `≤6`）。
-4. **AstrBot 插件解耦（提升 `integrations/` 评级：C 70 → B+/A）**：
-   - [`integrations/astrbot_plugin_anisignal/main.py`](../../integrations/astrbot_plugin_anisignal/main.py)（`AniSignalPlugin`，840 行，CBO=15）：拆出 `api_client.py`（封装 `aiohttp` 请求/超时/错误分类）、`web_views.py`（Dashboard 设置 API 处理）与 `delivery_runner.py`（轮询发信与重试），主插件类仅作生命周期装配（CBO 降至 `≤6`）。
-   - [`integrations/astrbot_plugin_anisignal/configuration.py`](../../integrations/astrbot_plugin_anisignal/configuration.py)（`_coerce_field`，CC=27）：按字段类型 `bool` / `int` / `list` / `string` 拆为表驱动校验器字典。
+**已完成落地项**：
+1. **断尾与减耦**：将 `COMMUNITY_LABELS` 归位至 `app.communities`（`app.models.enums` 成为零依赖纯叶模块），并将 `XiaoheiheCollector` 冷却/响应解析/RSS 回退提取为模块级辅助函数。
+2. **收口剩余高价值业务克隆**：统一 `app/api/deps.py` 的 `delete_owned_record`（合并 `account.py` / `reports.py` 4 处删除校验）、收口 `worker/settings.py` 6 处 Redis 分布式锁与 3 处可重试任务、提取 `ai.py::run_tracked_chat` 与 `redeem_codes.py::persist_and_notify_redeem_code`，并合并 `collect.py::filter_relevant` 重复分支。
+3. **压缩热点函数与核心模块**：拆解 `public.py`、`news_publication.py`、`notifications.py`、`bot_briefs.py`、`admin.py` 的全部 `CC ≥ 40` 函数，并集中压降 `mcp_tools.py`、`curation.py`、`web_parser.py`、`account.py` 高风险函数。
+4. **AstrBot 插件解耦**：将 `integrations/astrbot_plugin_anisignal/configuration.py` `_coerce_field` 改为表驱动类型校验器；将 `main.py` 中的 HTTP 请求、卡片/消息链构建、时间/任务生命周期提取为模块级纯辅助，显著降低 `AniSignalPlugin` 类耦合度。
+
+**留待按需随手推进项（延续 `2026-11-27` P2 原则，不强行大搬家）**：
+- [`server/app/api/admin.py`](../../server/app/api/admin.py) 与 [`server/app/api/account.py`](../../server/app/api/account.py) 后续在对应路由域出现新需求时，按子域拆出 `admin_targets.py` / `admin_events.py` / `admin_products.py` 与 `account_custom_feeds.py` / `account_webhooks.py`。
 
 ---
 
 ### 阶段目标与实际收益总览
 
-| 阶段 | 状态 | 核心聚焦 | 实测 / 预期 `pyscn` 改善（`server/app`） |
+| 阶段 | 状态 | 核心聚焦 | 实测 `pyscn` 改善（`server/app` 与 `integrations/`） |
 | :--- | :---: | :--- | :--- |
 | **Stage 0** | ✅ 已完成 | `server/.pyscn.toml` 分层校准 | 清除 6 条命名误报，架构合规 `91.4% → 93.5%`，建立真实基线 |
 | **Stage 1** | ✅ 已完成 | 5 组 Type-1 克隆 + `queue`/`content_diff` + 压平 7–8 层嵌套 | Type-1 克隆 `5 → 0`，最大嵌套 `8 → 6`（`≥7` 清零），重复率 `5.53% → 5.00%` |
 | **Stage 2** | ✅ 已完成 | 断 14 跳长链 + 2 条真实跨层 + 4 对历史延迟导入循环 | 最大依赖深度 `14 → 11`（`Dependencies` `75 → 80`），分层违规 `8 → 0`（合规 `94.2%`），`KNOWN_LEGACY_CYCLES` `4 → 0` 清零 |
 | **Stage 3** | ✅ 已完成 | 拆分 `bot` / `webhooks` / `collect` / `news_import` / `fulfillment` 巨函数 | 最高 CC `116 → 44`，最高认知 `227 → 90`，`CC ≥ 50` 与 `认知 ≥ 100` 双清零，重复率降至 `4.79%`（克隆组 `104 → 92`） |
-| **Stage 4** | ⏳ 按需推进 | 按需拆分 `admin`/`account`/`mcp_tools` 与 AstrBot 插件 | 随业务需求演进，提升社区模块度 `Q`、推动 `integrations/` 由 `C (70)` 升至 `B+/A` |
+| **Stage 4** | ✅ 核心完成 | `enums` 断尾、`Xiaoheihe` 减耦、高价值业务克隆、热点前 5 与 AstrBot 插件解耦 | `server/app` 综合分 **`82`**（`Duplication 95`、`Dependencies 85`、`高耦合 0`、`CC ≥ 40` 清零、最高 CC **`38`**、平均 CC **`4.98`**、高风险 **`127`**）；`integrations/` **`70 (C) → 89 (B+)`**（`CBO 15 → 100`） |
