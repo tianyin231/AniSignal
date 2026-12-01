@@ -452,19 +452,12 @@ async def test_delivery_cover_image_is_attached_to_chain(plugin):
     assert chain.image_url is None
 
 
-async def test_accepted_broadcast_is_recorded_into_conversation_history(plugin):
-    await plugin.send_delivery(delivery())
+async def test_accepted_broadcast_does_not_pollute_conversation_history(plugin):
+    row = {**delivery(), 'brief': {'mode': 'daily', 'items': [{'title': '速报'}]}}
+    await plugin.send_delivery(row)
     manager = plugin.context.conversation_manager
-    manager.get_curr_conversation_id.assert_awaited_once_with('qq:FriendMessage:self')
-    cid, user_msg, assistant_msg = manager.add_message_pair.await_args.args
-    assert cid == 'cid-1'
-    assert '每日早报' in user_msg['content'] or '资讯' in user_msg['content']
-    assert assistant_msg['content'] == '人格播报\n\n原始资料'
-
-
-async def test_history_recording_failure_does_not_break_receipt(plugin):
-    plugin.context.conversation_manager.add_message_pair.side_effect = RuntimeError('db down')
-    await plugin.send_delivery(delivery())
+    manager.add_message_pair.assert_not_awaited()
+    assert plugin.last_briefs[row['umo']]['delivery_id'] == row['id']
     receipt = plugin.api.call_args.args[1]
     assert receipt['status'] == 'accepted' and receipt['receipt'] == 'lease'
 
@@ -546,12 +539,13 @@ async def test_notification_intro_is_one_short_line_and_varies_from_recent_ones(
     assert (await type(plugin).render_delivery(plugin, row)).text == '猫猫刚扒拉到一条快讯！\n\n' + row['body']
     first = plugin.context.llm_generate.await_args.kwargs
     assert '不要复述正文' in first['system_prompt'] and '最近几次的开场' not in first['prompt']
-    # 插件不替人格设定身份或口吻，人格自己决定怎么说。
-    assert '群友' not in first['system_prompt'] and '30个字' not in first['system_prompt']
+    # 插件不替人格设定身份、语气或口吻偏好，也不禁用人格口头禅/动作。
+    assert all(word not in first['system_prompt'] for word in ('群友', '30个字', '挖苦', '泼冷水', '催促', '简短自然'))
     plugin.context.llm_generate.return_value = SimpleNamespace(completion_text='这下维护前得赶紧收菜了。')
     await type(plugin).render_delivery(plugin, row)
     second = plugin.context.llm_generate.await_args.kwargs
     assert '最近几次的开场' in second['prompt'] and '猫猫刚扒拉到一条快讯！' in second['prompt']
+    assert '口头禅' not in second['prompt'] and '[NO_REPLY]' in second['prompt']
     # 时间和近期开场都在 prompt 里，同一会话的 system prompt 不随每次推送变化。
     assert second['system_prompt'] == first['system_prompt'] and '当前北京时间' in second['prompt']
     plugin.context.llm_generate.return_value = SimpleNamespace(completion_text='哇' * 80)

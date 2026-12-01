@@ -178,7 +178,7 @@ async def conversation_context(body: Actor, session: AsyncSession = Depends(get_
     target = await actor_target(body, session, client_id)
     rows = await session.scalars(select(BotDelivery).where(BotDelivery.target_id == target.id,
         BotDelivery.status == "accepted", BotDelivery.created_at >= utcnow() - timedelta(days=7))
-        .order_by(BotDelivery.id.desc()).limit(3))
+        .order_by(BotDelivery.id.desc()).limit(5))
     effective = await resolve_target(session, target)
     visible = []
     for row in rows:
