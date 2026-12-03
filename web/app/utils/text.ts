@@ -58,6 +58,8 @@ function stripInlineMdLinks(line: string): string {
     .trim()
 }
 
+const LIST_ITEM = /^(?:[-*+]|\d+[.)])\s+(.+)$/
+
 /**
  * 轻量纯文本 Markdown 分块解析（无 raw HTML，零 XSS 风险），用于站内 README 与 Release Notes 排版。
  */
@@ -121,11 +123,11 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
     }
 
     // 无序 / 有序列表
-    if (/^(?:[-*+]|\d+[.)])\s+/.test(trimmed)) {
+    if (LIST_ITEM.test(trimmed)) {
       const items: string[] = []
       while (i < lines.length) {
         const cur = (lines[i] ?? '').trim()
-        const m = /^(?:[-*+]|\d+[.)])\s+(.+)$/.exec(cur)
+        const m = LIST_ITEM.exec(cur)
         if (!m) break
         const itemText = stripInlineMdLinks(m[1]!)
         if (itemText) items.push(itemText)
@@ -135,24 +137,25 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       continue
     }
 
-    // 普通段落
+    // 首行已落入段落分支，先消费它，再检查下一行是否开始新块。
     const pLines: string[] = []
-    while (i < lines.length) {
-      const cur = (lines[i] ?? '').trim()
+    do {
+      const cleaned = stripInlineMdLinks((lines[i] ?? '').trim())
+      if (cleaned) pLines.push(cleaned)
+      i++
+
+      const next = (lines[i] ?? '').trim()
       if (
-        !cur
-        || cur.startsWith('```')
-        || cur.startsWith('#')
-        || cur.startsWith('>')
-        || /^(?:[-*+]|\d+[.)])\s+/.test(cur)
-        || /^(?:-{3,}|\*{3,}|_{3,})$/.test(cur)
+        !next
+        || next.startsWith('```')
+        || next.startsWith('#')
+        || next.startsWith('>')
+        || LIST_ITEM.test(next)
+        || /^(?:-{3,}|\*{3,}|_{3,})$/.test(next)
       ) {
         break
       }
-      const cleaned = stripInlineMdLinks(cur)
-      if (cleaned) pLines.push(cleaned)
-      i++
-    }
+    } while (i < lines.length)
     if (pLines.length) blocks.push({ type: 'paragraph', text: pLines.join(' ') })
   }
 
