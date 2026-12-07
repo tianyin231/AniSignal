@@ -4,14 +4,69 @@ import asyncio
 from collections import defaultdict
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.clock import to_beijing, utcnow
-from app.models import BotClient, BotDelivery, BotTarget
+from app.models import BotClient, BotDelivery, BotTarget, ContentSchedule
 from app.services.account_limits import QUOTA_EXHAUSTED, claim_notification
+from app.services.bot_calendar import scheduled_at
 
 AUTOMATIC_KINDS = {"daily", "updates", "calendar", "critical", "revisions"}
+SCHEDULED_SEND_WINDOW = timedelta(hours=2)
+_UPDATE_SEND_WINDOW = timedelta(hours=12)
 _target_locks = defaultdict(asyncio.Lock)
+
+
+async def _legacy_calendar_expiry_reason(session, row: BotDelivery, now: datetime) -> str | None:
+    # 兼容旧版的 calendar:target:schedule:stage 投递记录。
+    parts = row.dedupe_key.split(":")
+    schedule = await session.get(ContentSchedule, int(parts[2])) if len(parts) == 4 and parts[2].isdigit() else None
+    due = (schedule.start_at if parts[-1] == "maintenance_start" else schedule.end_at) if schedule else None
+    if not due or due <= now or schedule.kind == "broadcast":
+        return "旧日历事项已过期，不再补发"
+    return None
+
+
+async def delivery_window_reason(
+    session, row: BotDelivery, now: datetime, *, daily_time: str = "08:00", check_start: bool = False,
+) -> str | None:
+    """检查发送窗口。领件也检查窗口是否开始，后台只结束已过期的通知。"""
+    brief = row.brief or {}
+    expires_at = brief.get("expires_at")
+    if expires_at and datetime.fromisoformat(expires_at) <= now:
+        return "消息已过有效期，不再补发"
+    if row.kind in {"updates", "critical", "revisions"} and row.created_at + _UPDATE_SEND_WINDOW <= now:
+        return "动态已超过 12 小时发送窗口"
+    if row.kind == "calendar" and brief.get("mode") != "calendar":
+        return await _legacy_calendar_expiry_reason(session, row, now)
+    if row.kind not in {"daily", "calendar"}:
+        return None
+
+    if row.kind == "daily" and not brief.get("scheduled_at"):
+        due = scheduled_at(row.created_at, daily_time)
+    else:
+        due = datetime.fromisoformat(brief["scheduled_at"])
+    if now >= due + SCHEDULED_SEND_WINDOW or (check_start and now < due):
+        return "已错过早报发送窗口，不补发" if row.kind == "daily" else "日程清单不在发送窗口，不再补发"
+    return None
+
+
+async def expire_pending_deliveries(session, now: datetime) -> None:
+    waiting = (BotDelivery.status.in_(["pending", "failed"]), BotDelivery.attempts < 3)
+    rows = await session.execute(
+        select(BotDelivery, BotTarget.config["daily_time"].as_string())
+        .join(BotTarget, BotTarget.id == BotDelivery.target_id)
+        .where(BotDelivery.kind.in_(AUTOMATIC_KINDS), *waiting)
+        .order_by(BotDelivery.id)
+        .execution_options(populate_existing=True)
+    )
+    for row, daily_time in rows:
+        reason = await delivery_window_reason(session, row, now, daily_time=daily_time or "08:00")
+        if reason:
+            # 领取、回执或待发内容变更后，以更新后的状态为准。
+            await session.execute(update(BotDelivery).where(
+                BotDelivery.id == row.id, BotDelivery.updated_at == row.updated_at, *waiting,
+            ).values(status="cancelled", receipt=None, error=reason, updated_at=now))
 
 
 def is_quiet(now: datetime, config: dict) -> bool:
@@ -41,8 +96,7 @@ async def delivery_congested(session, target, now: datetime) -> bool:
     waiting = await session.scalar(select(BotDelivery.id).where(
         BotDelivery.target_id == target.id, BotDelivery.kind.in_(AUTOMATIC_KINDS),
         BotDelivery.status.in_(["pending", "failed"]), BotDelivery.attempts < 3,
-        # 超过发送窗口的旧消息领取时会被取消，不能让它一直占着队列。
-        BotDelivery.created_at > now - timedelta(hours=12)).limit(1))
+        BotDelivery.created_at > now - _UPDATE_SEND_WINDOW).limit(1))
     return waiting is not None or await send_interval_pending(session, target.id, target.config, now)
 
 

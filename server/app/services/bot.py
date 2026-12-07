@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import utcnow
 from app.communities import COMMUNITIES, COMMUNITY_LABELS, ensure_communities_synced
-from app.models import BotDelivery, BotReminder, BotTarget, ContentMatch, ContentSchedule, ContentVersion, Event, Evidence, Product, RawContent, RedeemCode, Source
+from app.models import BotDelivery, BotReminder, BotTarget, ContentMatch, ContentVersion, Event, Evidence, Product, RawContent, RedeemCode, Source
 from app.services.notifications import group_candidates, is_empty_dynamic_item, load_candidates
 from app.services.bot_briefs import (_published, _source, build_brief, build_shared_brief, changed_points, fallback_items, format_brief,
                                     LAYOUT, is_recent_item, news_points, point_key, products_brief, prune_shared_copies, publication_label,
@@ -18,7 +18,13 @@ from app.services.bot_briefs import (_published, _source, build_brief, build_sha
 from app.services.settings import get_setting, set_setting
 from app.services.views import product_to_out
 from app.services.bot_calendar import calendar_brief, upcoming_entries, refresh_calendar, scheduled_at, normalized_title
-from app.services.bot_policy import delivery_congested, reserve_delivery
+from app.services.bot_policy import (
+    SCHEDULED_SEND_WINDOW,
+    delivery_congested,
+    delivery_window_reason,
+    expire_pending_deliveries,
+    reserve_delivery,
+)
 from app.services.bot_push import create_delivery, matches_target_scope
 from app.services.bot_channels import subscribed_communities
 from app.services import bot_channels, bot_custom
@@ -788,29 +794,6 @@ async def deliver(session, target, row, *, force=False, now=None):
     return row
 
 
-async def _check_calendar_delivery(
-    session: AsyncSession, row: BotDelivery, target: BotTarget, brief: dict, now: datetime
-) -> str | None:
-    if brief.get("mode") == "calendar":
-        due = datetime.fromisoformat(brief["scheduled_at"])
-        refreshed = (
-            await refresh_calendar(session, brief, now, channels=target.config.get("channels", []), target=target)
-            if due <= now < due + timedelta(hours=2)
-            else None
-        )
-        if refreshed:
-            row.body, row.brief = refreshed
-            return None
-        return "清单已过期或日程已变更，不再补发"
-    # 兼容部署前已入队的 calendar:target:schedule:stage。
-    parts = row.dedupe_key.split(":")
-    schedule = await session.get(ContentSchedule, int(parts[2])) if len(parts) == 4 and parts[2].isdigit() else None
-    due = (schedule.start_at if parts[-1] == "maintenance_start" else schedule.end_at) if schedule else None
-    if not due or due <= now or schedule.kind == "broadcast":
-        return "旧日历事项已过期，不再补发"
-    return None
-
-
 async def _delivery_cancel_reason(
     session: AsyncSession,
     row: BotDelivery,
@@ -820,32 +803,21 @@ async def _delivery_cancel_reason(
     now: datetime,
 ) -> str | None:
     config = target.config
-    reason = await target_error(session, target)
-    if reason:
-        pass
-    elif row.kind in {"updates", "critical", "calendar"} and notification != "daily" and not config.get("updates_enabled"):
-        reason = "此会话已关闭自动动态，取消积压消息"
-    elif row.kind == "revisions" and not config.get("revisions_enabled"):
-        reason = "此会话已关闭官方公告修订提醒，取消积压消息"
-    elif notification == "daily" and not config.get("daily_enabled", True):
-        reason = "此会话已关闭早报"
-    elif row.kind == "calendar" and not config.get("calendar_enabled", True):
-        reason = "此会话已关闭日程提醒"
-    elif row.kind in {"updates", "critical", "revisions"} and row.created_at <= now - timedelta(hours=12):
-        reason = "动态已超过 12 小时发送窗口"
-    elif row.kind == "daily":
-        due = (
-            datetime.fromisoformat(brief["scheduled_at"])
-            if brief.get("scheduled_at")
-            else scheduled_at(row.created_at, config.get("daily_time", "08:00"))
-        )
-        if not due <= now < due + timedelta(hours=2):
-            reason = "已错过早报发送窗口，不补发"
-
-    if brief.get("expires_at") and datetime.fromisoformat(brief["expires_at"]) <= now:
-        reason = "消息已过有效期，不再补发"
+    reason = await delivery_window_reason(
+        session, row, now, daily_time=config.get("daily_time", "08:00"), check_start=True,
+    )
     if reason:
         return reason
+    if reason := await target_error(session, target):
+        return reason
+    if row.kind in {"updates", "critical", "calendar"} and notification != "daily" and not config.get("updates_enabled"):
+        return "此会话已关闭自动动态，取消积压消息"
+    if row.kind == "revisions" and not config.get("revisions_enabled"):
+        return "此会话已关闭官方公告修订提醒，取消积压消息"
+    if notification == "daily" and not config.get("daily_enabled", True):
+        return "此会话已关闭早报"
+    if row.kind == "calendar" and not config.get("calendar_enabled", True):
+        return "此会话已关闭日程提醒"
 
     if row.kind in {"daily", "updates", "critical", "calendar"} and not row.brief and (
         config.get("scope_mode", "legacy") != "legacy"
@@ -862,8 +834,11 @@ async def _delivery_cancel_reason(
         if not code or code.status != "active" or (code.expires_at and code.expires_at <= now):
             return "兑换码已失效，不再补发"
 
-    if row.kind == "calendar":
-        return await _check_calendar_delivery(session, row, target, brief, now)
+    if row.kind == "calendar" and brief.get("mode") == "calendar":
+        refreshed = await refresh_calendar(session, brief, now, channels=config.get("channels", []), target=target)
+        if not refreshed:
+            return "清单已过期或日程已变更，不再补发"
+        row.body, row.brief = refreshed
     return None
 
 
@@ -1158,7 +1133,8 @@ async def _queue_daily_brief(
     config = target.config
     hour, minute = map(int, config.get("daily_time", "08:00").split(":"))
     due = local.replace(hour=hour, minute=minute, second=0, microsecond=0) - timedelta(hours=8)
-    if not (due <= now < due + timedelta(hours=2) and target.created_at <= due):
+    expires_at = due + SCHEDULED_SEND_WINDOW
+    if not (due <= now < expires_at and target.created_at <= due):
         return
     key = f"daily:{target.id}:{local.date()}"
     if await session.scalar(select(BotDelivery.id).where(BotDelivery.dedupe_key == key)):
@@ -1170,11 +1146,11 @@ async def _queue_daily_brief(
     covers = collect_images(items, max_images)
     parts = min(len(items), 2)
     gap = int(config.get("min_push_interval_minutes", 0) or 0)
-    remaining_minutes = (due + timedelta(hours=2) - now).total_seconds() / 60
+    remaining_minutes = (expires_at - now).total_seconds() / 60
     # 用户配置的间隔下发不完时，改发一条完整早报。
     if style == "split" and items and parts * gap < remaining_minutes:
         head = payload["text"].split("\n", 2)[0]
-        lifespan = {"scheduled_at": due.isoformat(), "expires_at": (due + timedelta(hours=2)).isoformat()}
+        lifespan = {"scheduled_at": due.isoformat(), "expires_at": expires_at.isoformat()}
         await create_delivery(
             session, target, "daily", f"{head}\n共 {len(items)} 条重点，详情如下", key,
             media=covers, brief={**lifespan, "mode": "notice", "items": []},
@@ -1193,7 +1169,7 @@ async def _queue_daily_brief(
     brief = {
         **notification_brief(brief, identified),
         "scheduled_at": due.isoformat(),
-        "expires_at": (due + timedelta(hours=2)).isoformat(),
+        "expires_at": expires_at.isoformat(),
     }
     if brief["items"]:
         await create_delivery(session, target, "daily", format_brief(brief, due), key, media=covers, brief=brief)
@@ -1203,7 +1179,7 @@ async def _queue_calendar_digest(session: AsyncSession, target: BotTarget, local
     config = target.config
     due = scheduled_at(now, config.get("calendar_time", "20:00"))
     key = f"calendar-digest:{target.id}:{local.date()}"
-    if not (due <= now < due + timedelta(hours=2)):
+    if not (due <= now < due + SCHEDULED_SEND_WINDOW):
         return
     if await session.scalar(select(BotDelivery.id).where(BotDelivery.dedupe_key == key)):
         return
@@ -1380,6 +1356,7 @@ async def run_bot_notifications(session: AsyncSession, now=None) -> dict:
     await session.execute(update(BotDelivery).where(
         BotDelivery.status == "sending", BotDelivery.updated_at < now - timedelta(minutes=5),
     ).values(status="unknown", error="发送过程中进程中断，请核对收件端后再重发", updated_at=now))
+    await expire_pending_deliveries(session, now)
     await prune_shared_copies(session, now)
     await session.commit()
 

@@ -330,6 +330,55 @@ async def test_expired_failed_row_does_not_block_the_queue_forever(session):
     assert await delivery_congested(session, row, now) is True
 
 
+async def test_notification_sweep_expires_backlog_without_plugin_claim(session):
+    now = utcnow().replace(hour=17, minute=0, second=0, microsecond=0)
+    offline = await target(session, now)
+    disabled = await target(session, now, umo="qq:GroupMessage:disabled")
+    disabled.enabled = False
+    legacy = await schedule(session, now, end=now - timedelta(minutes=1))
+    closed_window = (now - timedelta(hours=2)).isoformat()
+
+    def queued(key, kind, *, hours_old=0, status="pending", attempts=0, brief=None, target_id=offline.id):
+        return BotDelivery(target_id=target_id, dedupe_key=key, kind=kind, body=key,
+                           created_at=now - timedelta(hours=hours_old), updated_at=now,
+                           status=status, attempts=attempts, brief=brief)
+
+    expired = [
+        queued("stale-update", "updates", hours_old=12, status="failed", attempts=1),
+        queued("stale-daily", "daily", brief={"scheduled_at": closed_window}),
+        queued("legacy-daily", "daily", hours_old=24),
+        queued("stale-calendar", "calendar", target_id=disabled.id, brief={
+            "mode": "calendar", "scheduled_at": closed_window,
+            "expires_at": (now + timedelta(hours=1)).isoformat(),
+        }),
+        queued(f"calendar:{offline.id}:{legacy.id}:activity", "calendar"),
+        queued("stale-critical", "critical", brief={"expires_at": now.isoformat()}),
+    ]
+    retained = [
+        queued("fresh-update", "updates", hours_old=1),
+        queued("future-daily", "daily", brief={"scheduled_at": (now + timedelta(minutes=30)).isoformat()}),
+        queued("manual", "manual", hours_old=24),
+        queued("reminder", "reminder", hours_old=24),
+        queued("in-flight", "updates", hours_old=12, status="sending", attempts=1),
+        queued("unconfirmed", "updates", hours_old=12, status="unknown", attempts=1),
+        queued("exhausted", "updates", hours_old=12, status="failed", attempts=3),
+    ]
+    waiting_statuses = {row.dedupe_key: row.status for row in retained}
+    session.add_all(expired + retained)
+    await session.commit()
+
+    await bot.run_bot_notifications(session, now)
+    await bot.run_bot_notifications(session, now + timedelta(minutes=1))
+
+    for row in expired:
+        await session.refresh(row)
+        assert row.status == "cancelled" and row.error
+        assert row.updated_at == now
+    for row in retained:
+        await session.refresh(row)
+        assert row.status == waiting_statuses[row.dedupe_key]
+
+
 async def test_claim_turns_lock_conflict_into_empty_poll(client, session, monkeypatch):
     now = utcnow()
     row = await target(session, now, quiet_start=0, quiet_end=0)
