@@ -90,6 +90,39 @@ async def test_old_public_urls_and_unknown_time_work_without_old_service(client,
     assert reports.status_code == 200 and len(reports.json()["items"]) == 1
 
 
+async def test_feed_stats_share_the_publication_window_and_preserve_filtered_totals(client, session, snapshot, unified):
+    await import_news(session, snapshot)
+    alias = await session.get(NewsArchive, ("article", "as-42"))
+    raw = await session.get(RawContent, alias.raw_content_id)
+    raw.published_at = utcnow() - timedelta(days=2)
+    await session.commit()
+
+    response = await client.get("/api/ai-news/events", params={"include_stats": True, "limit": 1})
+    assert response.status_code == 200
+    feed = response.json()
+    assert feed["stats"] == {"day": 1, "week": 2} and feed["total"] == 2
+    assert [item["id"] for item in feed["items"]] == ["aihot:rss-native"]
+
+    filtered = (await client.get("/api/ai-news/events", params={"q": "Source title", "include_stats": True})).json()
+    assert filtered["total"] == 1 and filtered["stats"] == feed["stats"]
+    day = (await client.get("/api/ai-news/events", params={"hours": 24, "include_stats": True})).json()
+    assert day["total"] == 1 and "stats" not in day
+    assert (await client.get("/api/ai-news/stats")).json() == feed["stats"]
+
+
+@pytest.mark.parametrize("include_raw", [False, True])
+async def test_standalone_stats_match_raw_or_legacy_totals(client, session, snapshot, monkeypatch, include_raw):
+    monkeypatch.setattr(get_settings(), "news_unified_enabled", False)
+    await import_news(session, snapshot)
+    expected = {}
+    for key, hours in (("day", 24), ("week", 168)):
+        response = await client.get("/api/ai-news/events", params={"include_raw": include_raw, "hours": hours})
+        assert response.status_code == 200 and response.json()["total"] > 0
+        expected[key] = response.json()["total"]
+    response = await client.get("/api/ai-news/stats", params={"include_raw": include_raw})
+    assert response.status_code == 200 and response.json() == expected
+
+
 async def test_withdrawal_invalidates_bot_snapshot_and_report_claims(client, session, snapshot, unified):
     await import_news(session, snapshot)
     now = utcnow()

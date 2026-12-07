@@ -162,8 +162,10 @@ async def test_ai_feed_respects_blocked_platforms(client, session, snapshot, uni
     assert {item["platform"] for item in before["items"]} == {"bilibili", "rss"}
     await _register_and_login(client, session, email="hide-ai@t.com")
     await client.put("/api/account/hidden-communities", json={"platforms": ["ai:bilibili"]})
-    events = (await client.get("/api/ai-news/events")).json()
+    events = (await client.get("/api/ai-news/events", params={"include_stats": True})).json()
     assert events["total"] == 1 and [item["platform"] for item in events["items"]] == ["rss"]
+    assert events["stats"] == {"day": 1, "week": 1}
+    assert (await client.get("/api/ai-news/stats")).json() == events["stats"]
     listing = (await client.get("/api/ai-news")).json()
     assert {item["platform"] for item in listing["items"]} == {"rss"}
     # 热榜走事件归组：B站报道在归组前剔除，事件只保留其他来源。

@@ -8,9 +8,10 @@ from sqlalchemy import select
 from app.clock import utcnow
 from app.db import SessionLocal
 from app.models import ContentVersion, NewsArchive
+from app.services.ai_news import NEWS_STATS_HOURS, news_window_counts
 from app.services.news_editorial import load_news_records
 from app.services.news_import import date
-from app.services.news_publication import available, list_stories, resolve_article, selected_score, source_item
+from app.services.news_publication import available, list_stories, matches_news, resolve_article, selected_score, source_item
 from app.services.editorial_calls import get_policy
 
 
@@ -42,21 +43,27 @@ def revision(row, aliases):
     return row.version.version
 
 
-async def images(session, rows):
-    ids = [row.version.id for row in rows]
-    if not ids:
-        return {}
-    result = {}
-    for rid, value in await session.execute(select(ContentVersion.raw_content_id, ContentVersion.normalized_json)
-            .where(ContentVersion.id.in_(ids))):
-        media = (value or {}).get("media") or []
-        result[rid] = next((item if isinstance(item, str) else item.get("url") for item in media
-            if isinstance(item, str) or isinstance(item, dict) and item.get("kind") == "image"), None)
-    return result
+async def _visible_feed_records(session, now, hours, exclude_platforms, *, load_body=False):
+    records = await load_news_records(session, since=now - timedelta(hours=hours),
+        until=now + timedelta(microseconds=1), load_body=load_body)
+    return [row for row in records if row.raw.platform not in exclude_platforms and available(row, now)]
+
+
+async def feed_stats(*, exclude_platforms=()):
+    async with SessionLocal() as session:
+        now = utcnow()
+        records = await _visible_feed_records(session, now, NEWS_STATS_HOURS, exclude_platforms)
+        return news_window_counts((row.published_at for row in records), now)
+
+
+def _feed_image(version: ContentVersion) -> str | None:
+    media = (version.normalized_json or {}).get("media") or []
+    return next((item if isinstance(item, str) else item.get("url") for item in media
+        if isinstance(item, str) or isinstance(item, dict) and item.get("kind") == "image"), None)
 
 
 async def feed(*, q="", topic="", kind="all", hours=168, sort="time", selected=False, limit=20, offset=0,
-               exclude_platforms=()):
+               exclude_platforms=(), include_stats=False):
     async with SessionLocal() as session:
         if sort == "hot":
             entries = await list_stories(session, q=q, topic=topic, kind=kind, hours=hours, sort=sort, selected=selected,
@@ -69,32 +76,30 @@ async def feed(*, q="", topic="", kind="all", hours=168, sort="time", selected=F
                 items.append({**entry, "id": "aihot:" + key, "path": "/ai/items/" + key, "engine": "anisignal"})
             return {"items": items, "total": len(entries), "topics": await topics(session), "sources": [], "engine": "anisignal"}
         now = utcnow()
-        records = await load_news_records(session, since=now - timedelta(hours=hours), until=now + timedelta(microseconds=1))
+        records = await _visible_feed_records(session, now, hours, exclude_platforms, load_body=bool(q))
         policy = await get_policy(session)
-        rows = []
-        for row in reversed(records):
-            score, chosen = selected_score(row, policy)
-            if not available(row, now) or selected and not chosen or kind != "all" and row.news["kind"] != kind:
-                continue
-            if row.raw.platform in exclude_platforms:
-                continue
-            if topic and topic not in row.news["topics"]:
-                continue
-            if q and q.casefold() not in " ".join((row.news["headline"], row.news["summary"], row.version.title or "",
-                    row.version.text or "", row.source.name if row.source and row.source.name else "")).casefold():
-                continue
-            rows.append((row, score, chosen))
+        q_folded = q.casefold()
+        rows = [row for row in reversed(records)
+                if matches_news(row, kind=kind, topic=topic, q_folded=q_folded)
+                and (not selected or selected_score(row, policy)[1])]
         page = rows[offset:offset + limit]
-        aliases = await article_aliases(session, [row.raw.id for row, _, _ in page])
-        media = await images(session, [row for row, _, _ in page])
+        if page:
+            # 发布判断与分页先使用候选资料，只有当页需要完整正文和媒体。
+            await session.execute(select(ContentVersion).where(ContentVersion.id.in_([row.version.id for row in page]))
+                                  .execution_options(populate_existing=True))
+        aliases = await article_aliases(session, [row.raw.id for row in page])
         items = []
-        for row, score, chosen in page:
+        for row in page:
+            score, chosen = selected_score(row, policy)
             key = article_id(row, aliases)
             items.append({**source_item(row), "id": "aihot:" + key, "path": "/ai/items/" + key,
-                "engine": "anisignal", "score": score, "selected": chosen, "image": media.get(row.raw.id),
+                "engine": "anisignal", "score": score, "selected": chosen, "image": _feed_image(row.version),
                 "sources": [], "developments": [], "report_count": 1, "source_count": 1, "participant_count": 1,
-                "latest_at": publication_time(row), "updated_at": row.review.updated_at})
-        return {"items": items, "total": len(rows), "topics": await topics(session), "sources": [], "engine": "anisignal"}
+                "latest_at": row.published_at, "updated_at": row.review.updated_at})
+        result = {"items": items, "total": len(rows), "topics": await topics(session), "sources": [], "engine": "anisignal"}
+        if include_stats and hours >= NEWS_STATS_HOURS:
+            result["stats"] = news_window_counts((row.published_at for row in records), now)
+        return result
 
 
 async def topics(session):

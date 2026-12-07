@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from app.clock import utcnow
 from app.models import CollectTarget, Evidence, NewsArchive, NewsEdition
 from app.services.editorial_calls import fingerprint, get_policy
-from app.services.ai_news import news_review_identity, reference_links
+from app.services.ai_news import news_review_identity, news_window_counts, reference_links
 from app.services.news_editorial import SCORE_VERSION, first_party, load_news_records, representative
 from app.services.news_import import date
 
@@ -92,15 +92,15 @@ def selected_score(row, policy):
     return sum(scores) // 2, sum(scores) >= threshold * 2
 
 
-async def visible_records(session, *, now=None, days=30):
+async def visible_records(session, *, now=None, days=30, load_body=True):
     records = await load_news_records(session, since=(now or utcnow()) - timedelta(days=days),
-        until=(now or utcnow()) + timedelta(microseconds=1))
+        until=(now or utcnow()) + timedelta(microseconds=1), load_body=load_body)
     excluded = set(await session.scalars(select(Evidence.raw_content_id).where(Evidence.role == "excluded")))
     return [row for row in records if available(row, now) and row.raw.id not in excluded
         and not (row.current and row.event and not row.event.is_active)]
 
 
-def _story_row_matches(row, *, kind: str, topic: str, q_folded: str) -> bool:
+def matches_news(row, *, kind: str, topic: str, q_folded: str) -> bool:
     if kind != "all" and row.news["kind"] != kind:
         return False
     if topic and topic not in row.news["topics"]:
@@ -165,20 +165,32 @@ def _compute_story_trend(rows: list, heat: float, now, complete: bool) -> tuple[
     return trend, trend_pct, first_at
 
 
+def _story_pools(records, exclude_platforms):
+    pools: dict[tuple[str, int], list] = {}
+    for row in records:
+        # 账号屏蔽的平台在归组前剔除，事件仍可保留其他来源。
+        if row.raw.platform in exclude_platforms:
+            continue
+        if row.current and row.grouping.relation == "ROUNDUP":
+            continue
+        key = ("story", row.grouping.story_id or row.grouping.event_id) if row.current and row.event else ("content", row.raw.id)
+        pools.setdefault(key, []).append(row)
+    return pools
+
+
+async def story_news_stats(session, *, exclude_platforms=()):
+    now = utcnow()
+    records = await visible_records(session, now=now, load_body=False)
+    pools = _story_pools(records, exclude_platforms)
+    return news_window_counts((max(row.published_at for row in rows) for rows in pools.values()), now)
+
+
 async def list_stories(session, *, q="", topic="", kind="all", hours=168, sort="time", selected=False, now=None,
                        exclude_platforms=()):
     now = now or utcnow()
     policy = await get_policy(session)
     records = await visible_records(session, now=now, days=max(30, (hours + 23) // 24))
-    if exclude_platforms:
-        # 账号屏蔽的平台在归组前剔除：只由这些平台报道的事件整条消失，其余事件保留其他来源。
-        records = [row for row in records if row.raw.platform not in exclude_platforms]
-    pools: dict[tuple[str, int], list] = {}
-    for row in records:
-        if row.current and row.grouping.relation == "ROUNDUP":
-            continue
-        key = ("story", row.grouping.story_id or row.grouping.event_id) if row.current and row.event else ("content", row.raw.id)
-        pools.setdefault(key, []).append(row)
+    pools = _story_pools(records, exclude_platforms)
     targets = list(await session.scalars(select(CollectTarget).where(CollectTarget.community == "ai", CollectTarget.enabled.is_(True))))
     complete = bool(targets) and all(
         t.last_success_at and not t.consecutive_failures
@@ -191,7 +203,7 @@ async def list_stories(session, *, q="", topic="", kind="all", hours=168, sort="
     for (key_type, key_id), rows in pools.items():
         if not any(r.published_at >= cutoff for r in rows):
             continue
-        if not any(_story_row_matches(r, kind=kind, topic=topic, q_folded=q_folded) for r in rows):
+        if not any(matches_news(r, kind=kind, topic=topic, q_folded=q_folded) for r in rows):
             continue
         # 筛选在事件归组后应用，命中后仍保留该事件的其他有效来源与进展。
         developments = _build_story_developments(rows, policy)

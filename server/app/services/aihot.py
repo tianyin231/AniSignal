@@ -38,13 +38,19 @@ async def sources():
 
 
 async def feed(*, q="", topic="", kind="all", hours=168, sort="time", selected=False, limit=20, offset=0,
-               exclude_platforms=()):
+               exclude_platforms=(), include_stats=False):
     from app.services import native_news
 
     return await native_news.feed(
         q=q, topic=topic, kind=kind, hours=hours, sort=sort, selected=selected,
-        limit=limit, offset=offset, exclude_platforms=exclude_platforms,
+        limit=limit, offset=offset, exclude_platforms=exclude_platforms, include_stats=include_stats,
     )
+
+
+async def feed_stats(*, exclude_platforms=()):
+    from app.services import native_news
+
+    return await native_news.feed_stats(exclude_platforms=exclude_platforms)
 
 
 async def edition(day=None):

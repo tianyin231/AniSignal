@@ -32,11 +32,16 @@ interface NewsItem {
   sources: NewsItem[]
   developments: (NewsItem & { event_id: number | null })[]
 }
+interface NewsStats {
+  day: number
+  week: number
+}
 interface NewsList {
   engine?: string
   items: NewsItem[]
   total: number
   topics: string[]
+  stats?: NewsStats
   sources: { name: string; platform: string; status: string; last_success_at: string | null; interval_minutes: number }[]
 }
 
@@ -57,7 +62,7 @@ const filters = computed(() => ({
   selected: route.query.mode === 'selected',
   include_raw: showRaw.value || undefined,
 }))
-const request = computed(() => ({ ...filters.value, limit: 20, offset: (page.value - 1) * 20 }))
+const request = computed(() => ({ ...filters.value, limit: 20, offset: (page.value - 1) * 20, include_stats: true }))
 // 互不依赖的首屏数据并行请求；逐个 await 会让服务端渲染串行等待（实测首字节 2s+）。
 const newsRequest = useLazyAsyncData(
   () => `ai-news-${JSON.stringify(request.value)}`,
@@ -65,21 +70,22 @@ const newsRequest = useLazyAsyncData(
 )
 const editionRequest = useLazyAsyncData('ai-news-edition',
   (_app, { signal }) => api<{ day: string | null; items: NewsItem[] }>('/api/ai-news/edition', { signal }))
-const pulseRequest = useLazyAsyncData(
-  () => `ai-news-pulse-${showRaw.value ? 'raw' : 'ai'}`,
-  async (_app, { signal }) => {
-    const extra = showRaw.value ? { include_raw: true } : {}
-    const [day, week] = await Promise.all([
-      api<NewsList>('/api/ai-news/events', { query: { hours: 24, limit: 1, ...extra }, signal }),
-      api<NewsList>('/api/ai-news/events', { query: { hours: 168, limit: 1, ...extra }, signal }),
-    ])
-    return { day: day.total, week: week.total }
-  },
-)
-await Promise.all([newsRequest, editionRequest, pulseRequest])
+await Promise.all([newsRequest, editionRequest])
 const { data, status, error, refresh } = newsRequest
 const { data: edition } = editionRequest
-const { data: pulse } = pulseRequest
+const { data: fallbackStats, execute: loadStats } = useLazyAsyncData(
+  'ai-news-stats',
+  async (_app, { signal }) => {
+    const raw = showRaw.value
+    const stats = await api<NewsStats>('/api/ai-news/stats', { query: { include_raw: raw }, signal })
+    return { raw, stats }
+  },
+  { server: false, immediate: false },
+)
+const pulse = computed(() => {
+  const fallback = fallbackStats.value
+  return data.value?.stats ?? (fallback?.raw === showRaw.value ? fallback.stats : undefined)
+})
 
 // 旧版快讯 id 与内容库相同，可借内容库封面补图；新引擎（aihot:content-…）自带 image，
 // 无需再拉 100 条内容（约 80KB、1s）。
@@ -87,7 +93,7 @@ function numericId(id: number | string | undefined) {
   if (typeof id === 'number') return id
   return id && /^\d+$/.test(id) ? Number(id) : null
 }
-const needsCoverFallback = computed(() => (data.value?.items ?? []).some(i => !i.image && numericId(i.id) !== null))
+const needsCoverFallback = computed(() => (data.value?.items ?? []).some(i => i.image === undefined && numericId(i.id) !== null))
 const coversRequest = useLazyAsyncData(
   () => `ai-news-covers-${needsCoverFallback.value ? 'legacy' : 'none'}`,
   async (_app, { signal }) => {
@@ -100,10 +106,14 @@ const coversRequest = useLazyAsyncData(
   },
 )
 // 旧版快讯接口没有封面，头图再补一次详情里的首张图。
+const legacyLeadId = computed(() => {
+  const first = data.value?.items[0]
+  return page.value === 1 && first && first.image === undefined ? numericId(first.id) : null
+})
 const leadShotRequest = useLazyAsyncData(
-  () => `ai-lead-media-${page.value === 1 ? (data.value?.items[0]?.id ?? 0) : 0}`,
+  () => `ai-lead-media-${legacyLeadId.value ?? 0}`,
   async (_app, { signal }) => {
-    const id = page.value === 1 ? numericId(data.value?.items[0]?.id) : null
+    const id = legacyLeadId.value
     if (!id) return { id: 0, url: '' }
     try {
       const detail = await api<{ media?: string[] }>(`/api/contents/${id}`, { signal })
@@ -199,6 +209,9 @@ let timer: ReturnType<typeof setInterval> | undefined
 watch(() => route.query.q, value => { search.value = String(value || '') })
 watch(request, () => { probeController?.abort(); pendingNew.value = false })
 onMounted(() => {
+  watch([data, status], ([list, state]) => {
+    if (state === 'success' && list && !list.stats) void loadStats()
+  }, { immediate: true })
   now.value = Date.now()
   timer = setInterval(() => {
     now.value = Date.now()

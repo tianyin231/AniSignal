@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.orm import defer
 
 from app.clock import utcnow
 from app.models import ContentReview, ContentVersion, Event, EventRevision, Evidence, NewsGrouping, RawContent, Source
@@ -59,7 +60,9 @@ class NewsRecord:
             "published_at": self.raw.published_at, "version": self.input_version, "content_hash": self.input_hash}
 
 
-async def load_news_records(session, *, since=None, until=None, content_ids=None, include_archived=False) -> list[NewsRecord]:
+async def load_news_records(
+    session, *, since=None, until=None, content_ids=None, include_archived=False, load_body=True,
+) -> list[NewsRecord]:
     id_query = await approved_news_query(session, include_archived=include_archived, only_ids=True)
     if since:
         id_query = id_query.where(func.coalesce(RawContent.published_at, RawContent.collected_at) >= since)
@@ -81,6 +84,8 @@ async def load_news_records(session, *, since=None, until=None, content_ids=None
         .outerjoin(Event, Event.id == NewsGrouping.event_id)
         .where(RawContent.id.in_(ordered_ids))
     )
+    if not load_body:
+        query = query.options(defer(ContentVersion.text, raiseload=True))
     fetched = {
         row[0].id: row
         for row in (

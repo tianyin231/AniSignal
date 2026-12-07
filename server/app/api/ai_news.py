@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.clock import utcnow
 from app.db import get_session
 from app.models import ContentReview, ContentVersion, RawContent, Source
-from app.services.ai_news import NEWS_TOPICS, NewsSource, approved_news_query, reference_links, source_status
+from app.services.ai_news import NEWS_TOPICS, NewsSource, approved_news_query, raw_news_stats, reference_links, source_status
 from app.services.hidden_communities import AI_COMMUNITY, request_blocks
 
 router = APIRouter(prefix="/api/ai-news")
@@ -153,6 +153,7 @@ async def news_events(
     sort: Literal["time", "hot"] = "time",
     selected: bool = False,
     include_raw: bool = Query(default=False),
+    include_stats: bool = False,
     limit: int = Query(default=20, ge=1, le=50),
     offset: int = Query(default=0, ge=0),
     session: AsyncSession = Depends(get_session),
@@ -166,16 +167,19 @@ async def news_events(
             session, q=q, topic=topic, kind=kind, hours=hours,
             limit=limit, offset=offset, exclude_platforms=blocked,
         )
-        return {
+        result = {
             "items": raw_items,
             "total": total,
             "topics": list(NEWS_TOPICS),
             "sources": await source_status(session),
             "engine": "anisignal",
         }
+        if include_stats:
+            result["stats"] = await raw_news_stats(session, exclude_platforms=blocked)
+        return result
     if aihot.enabled():
         result = await aihot.feed(q=q, topic=topic, kind=kind, hours=hours, sort=sort, selected=selected, limit=limit,
-                                  offset=offset, exclude_platforms=blocked)
+                                  offset=offset, exclude_platforms=blocked, include_stats=include_stats and not include_raw)
         result["sources"] = await _monitoring_sources(session, result["sources"])
         return result
     from app.services.news_publication import list_stories
@@ -184,6 +188,19 @@ async def news_events(
                                exclude_platforms=blocked)
     return {"items": items[offset:offset + limit], "total": len(items), "topics": list(NEWS_TOPICS),
         "sources": await source_status(session)}
+
+
+@router.get("/stats")
+async def news_stats(request: Request, include_raw: bool = False, session: AsyncSession = Depends(get_session)):
+    from app.services import aihot
+    from app.services.news_publication import story_news_stats
+
+    blocked = _blocked_platforms(request)
+    if include_raw:
+        return await raw_news_stats(session, exclude_platforms=blocked)
+    if aihot.enabled():
+        return await aihot.feed_stats(exclude_platforms=blocked)
+    return await story_news_stats(session, exclude_platforms=blocked)
 
 
 @router.get("/edition")
