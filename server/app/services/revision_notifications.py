@@ -110,6 +110,9 @@ async def load_official_revision_events(
     ]
     if after_version_id is not None:
         conditions.append(ContentVersion.id > after_version_id)
+    else:
+        # 最近修订先排除站内维护，再取限量样本。增量通知仍扫描所有版本以推进游标。
+        conditions.append(~ContentVersion.parser_version.contains("+admin"))
     if since_parsed_at is not None:
         conditions.append(ContentVersion.parsed_at > since_parsed_at)
     community_list = list(communities) if communities is not None else None

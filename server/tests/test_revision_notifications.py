@@ -118,6 +118,23 @@ async def _add_version(
     return ver
 
 
+async def test_maintenance_versions_do_not_displace_recent_source_changes(session):
+    from app.services.revision_notifications import load_official_revision_events
+
+    _, notice, _ = await _seed_official_notice(session, external_id="source-change")
+    source = await _add_version(session, notice, 2, title="维护延长公告", text="维护时间延长至十二点")
+    _, video, _ = await _seed_official_notice(session, external_id="community-change")
+    maintenance = ContentVersion(raw_content_id=video.id, version=2, title="站内校正", text="分区调整",
+                                 parser_version="2+admin")
+    session.add(maintenance)
+    await session.commit()
+
+    rows, _ = await load_official_revision_events(session, limit=1)
+    assert [row["version_id"] for row in rows] == [source.id]
+    rows, cursor = await load_official_revision_events(session, after_version_id=source.id, limit=1)
+    assert not rows and cursor == maintenance.id
+
+
 async def test_home_changes_only_visible_verified_and_scoped(client, session):
     from app.models import Product, ProductSignal, ProductSignalEvidence
 
