@@ -22,6 +22,66 @@ async def test_ingest_assigns_community(session):
     assert rows["BVb1"] == "blhx"
 
 
+async def test_game_keyword_search_uses_unique_official_owner_only(session):
+    from app.models import CollectTarget, Source
+
+    session.add_all([
+        CollectTarget(platform="bilibili", target_type="account_dynamics", community=key,
+                      target_value=mid, config={"is_official": True})
+        for key, mid in [("hsr", "712"), ("wuwa", "713"), ("hsr", "713")]
+    ])
+    await session.commit()
+    items = [
+        _video("BVstar", "新版本预告", owner_mid=1340190821),
+        _video("BVcustom", "新角色", owner_mid=712),
+        _video("BVshared", "联动活动", owner_mid=713),
+        _video("BVuser", "攻略"),
+    ]
+    stats = await ingest_items(session, "bilibili_search", items, community="genshin")
+    assert stats.items_new == 4 and stats.official_items == 2
+    await ingest_items(session, "bilibili_search", [items[0]], community="wuwa")
+    await ingest_items(session, "bilibili_search", [dict(items[0], bvid="BVnews")], community="ai")
+    owners = dict((await session.execute(select(RawContent.external_id, RawContent.community))).all())
+    assert owners == {"BVstar": "hsr", "BVcustom": "hsr", "BVshared": "genshin", "BVuser": "genshin", "BVnews": "ai"}
+    assert await session.scalar(select(Source.identity).where(Source.external_id == "712")) == "official"
+
+
+async def test_repair_official_history_keeps_original_and_locked_events(session):
+    from app.clock import utcnow
+    from app.models import CollectTarget, ContentSchedule, ContentVersion, RedeemCode
+    from app.repair_events import repair
+
+    session.add(CollectTarget(platform="bilibili", target_type="keyword_search", community="genshin",
+                              target_value="联动"))
+    await seed_defaults(session)
+    videos = [dict(_video(f"BVold{i}", "版本预告", owner_mid=1340190821), _matched_keywords=["联动"])
+              for i in range(2)]
+    await ingest_items(session, "bilibili_user_videos", videos, community="genshin")
+    a, b = await session.scalars(select(RawContent).order_by(RawContent.id))
+    schedule = ContentSchedule(raw_content_id=a.id, title="活动", kind="activity", start_at=utcnow(), community="genshin")
+    code = RedeemCode(raw_content_id=a.id, code="SAMPLE", community="genshin")
+    session.add_all([schedule, code])
+    for raw in (a, b):
+        event = Event(title="预告", category="version_update", community="genshin", manual_locked=raw is b)
+        session.add(event)
+        await session.flush()
+        session.add(Evidence(event_id=event.id, raw_content_id=raw.id))
+    await session.commit()
+    rid = a.id
+    assert (await repair(session))["moved"] == {rid: "hsr"}
+    await session.rollback()
+    assert (await session.get(RawContent, rid)).community == "genshin"
+    assert (await repair(session))["moved"] == {rid: "hsr"}
+    await session.commit()
+    for item in (a, b, code, schedule):
+        await session.refresh(item)
+    assert a.community == code.community == schedule.community == "hsr"
+    assert b.community == "genshin" and a.raw_json == videos[0]
+    assert (await session.get(ContentVersion, a.latest_version_id)).version == 2
+    assert list(await session.scalars(select(Event.community).order_by(Event.id))) == ["hsr", "genshin"]
+    assert (await repair(session))["revisions_written"] == 0
+
+
 async def test_classification_rule_community_scope(session):
     await seed_defaults(session)
     # 分区专属规则：碧蓝航线专属词只作用于 blhx，鸣潮专属词只作用于 wuwa

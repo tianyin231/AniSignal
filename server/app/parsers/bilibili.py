@@ -9,17 +9,21 @@ from app.schemas.content import ContentType, NormalizedAuthor, NormalizedContent
 
 PARSER_VERSION = "5"
 
-def _official_mids() -> set[str]:
-    """官方账号 UID 集合：遍历注册表读各分区 config 项或兜底 UID（含动态自定义分区）。"""
+def official_account_communities() -> dict[str, set[str]]:
+    """主官号按 UID 记录全部绑定，多个游戏共用一个账号时不猜归属。"""
     from app.config import get_settings
 
     settings = get_settings()
-    known: set[str] = set()
+    owners: dict[str, set[str]] = {}
     for meta in COMMUNITIES.values():
         mid = (getattr(settings, meta.bili_mid_setting, "") if meta.bili_mid_setting else "") or meta.official_bili_mid_default
         if mid:
-            known.add(str(mid))
-    return known | set(official_merch_bilibili_sources())
+            owners.setdefault(str(mid), set()).add(meta.key)
+    return owners
+
+
+def _official_mids() -> set[str]:
+    return set(official_account_communities()) | set(official_merch_bilibili_sources())
 
 
 def parse_video(raw: dict) -> NormalizedContent:

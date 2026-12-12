@@ -1,8 +1,8 @@
 """事件聚合引擎 v1（规则版，不依赖 AI）。
 
 两条聚合线：
-1. 官方公告合并 —— 同类目、发布时间 72h 内、标题共享片段的官方内容并为一个事件；
-   跨语言公告（中/英标题无共享词）v1 不合并，留给 AI 阶段。
+1. 官方公告合并 —— 优先比对同类目标题，跨语言只使用已有的高置信配对。
+   整组证据须在 72 小时内，不允许通过第三条公告绕过明确的不同发布判断。
 2. 商品履约 —— 命中商品 watch_terms 且类目属履约类的内容挂到对应商品事件，
    再同步为待逐条审核的结构化信号。
 
@@ -13,6 +13,7 @@
 import logging
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -41,7 +42,7 @@ from app.models import (
 logger = logging.getLogger(__name__)
 
 _MERGE_WINDOW = timedelta(hours=72)
-_MIN_SHARED_SUBSTR = 4  # 标题最长公共子串达到该长度视为同主题
+_MIN_SHARED_SUBSTR = 4
 
 _REGION_OF_PLATFORM = {
     "bilibili": "cn",
@@ -135,6 +136,7 @@ async def load_classified_contents(
     communities: set[str] | None = None,
     since: datetime | None = None,
     include_raw_ids: set[int] | None = None,
+    only_raw_ids: set[int] | None = None,
 ) -> list[ContentRow]:
     """全部内容或指定分区 + 最新版本（含分类）+ 来源身份。
 
@@ -147,6 +149,8 @@ async def load_classified_contents(
         )
     )
     where_clauses: list = [RawContent.hidden.is_(False)]
+    if only_raw_ids is not None:
+        where_clauses.append(RawContent.id.in_(only_raw_ids))
     if communities is not None:
         where_clauses.append(RawContent.community.in_(communities))
     if since is not None:
@@ -157,7 +161,7 @@ async def load_classified_contents(
             where_clauses.append(time_cond)
     rows = await session.execute(
         select(RawContent, ContentVersion, Source)
-        .options(defer(RawContent.raw_json))
+        .options(defer(RawContent.raw_json), defer(ContentVersion.normalized_json), defer(Source.raw_json))
         .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
         .join(Source, RawContent.source_id == Source.id, isouter=True)
         .where(*where_clauses)
@@ -216,42 +220,40 @@ def _normalize_title(title: str) -> str:
 
 
 def _shared_title(a: str, b: str) -> bool:
-    """去除公共套话后，最长公共子串达到阈值才视为同主题。"""
+    """英文不能凭短片段归并，例如 Whither 与 Wuthering 都有 ther。"""
     a = _normalize_title(a)
     b = _normalize_title(b)
-    if len(a) < _MIN_SHARED_SUBSTR or len(b) < _MIN_SHARED_SUBSTR:
+    size = _MIN_SHARED_SUBSTR
+    if min(len(a), len(b)) < size:
         return False
-    best = 0
-    prev = [0] * (len(b) + 1)
-    for i in range(1, len(a) + 1):
-        cur = [0] * (len(b) + 1)
-        ai = a[i - 1]
-        for j in range(1, len(b) + 1):
-            if ai == b[j - 1]:
-                cur[j] = prev[j - 1] + 1
-                best = max(best, cur[j])
-        prev = cur
-        if best >= 12:
-            break
-    return best >= _MIN_SHARED_SUBSTR
+    if a == b:
+        return True
+    if a.isascii() or b.isascii():
+        return False
+    return any(
+        not a[i:i + size].isascii() and a[i:i + size] in b
+        for i in range(len(a) - size + 1)
+    )
 
 
 def _sort_key(row: ContentRow) -> datetime:
     return row.published_at or row.collected_at
 
 
-def _rule_clusters(items: list[ContentRow]) -> list[list[ContentRow]]:
+def _rule_clusters(items: list[ContentRow], blocked: dict[int, set[int]]) -> list[list[ContentRow]]:
     """规则聚类保持严格：同类目、时间相近，并与组内每条都共享主题。"""
     clusters: list[list[ContentRow]] = []
-    for row in sorted(items, key=_sort_key):
+    for row in sorted(items, key=lambda r: (_sort_key(r), r.raw_id)):
         for cluster in clusters:
-            last = cluster[-1]
+            first = cluster[0]
             if (
-                row.category == last.category
+                row.community == first.community
+                and row.category == first.category
                 and row.platform != "youtube"
                 and all(item.platform != "youtube" for item in cluster)
-                and _sort_key(row) - _sort_key(last) <= _MERGE_WINDOW
-                and all(_shared_title(row.title, item.title) for item in cluster)
+                and _sort_key(row) - _sort_key(first) <= _MERGE_WINDOW
+                and all(item.raw_id not in blocked.get(row.raw_id, ())
+                        and _shared_title(row.title, item.title) for item in cluster)
             ):
                 cluster.append(row)
                 break
@@ -261,50 +263,53 @@ def _rule_clusters(items: list[ContentRow]) -> list[list[ContentRow]]:
 
 
 def cluster_announcements(
-    items: list[ContentRow], linked_pairs: set[tuple[int, int]] | None = None
+    items: list[ContentRow],
+    linked_pairs: Iterable[tuple[int, int]] = (),
+    *,
+    distinct_pairs: Iterable[tuple[int, int]] = (),
 ) -> list[list[ContentRow]]:
-    """先按标题规则聚类，再用高置信跨平台关系合并规则簇。"""
-    clusters = _rule_clusters(items)
-    linked_pairs = linked_pairs or set()
-    if not linked_pairs or len(clusters) < 2:
-        return clusters
+    """不同发布优先。先保留可信的跨平台配对，再尝试同标题组，避免套话挤掉翻译配对。"""
+    blocked: dict[int, set[int]] = {}
+    for a, b in distinct_pairs:
+        blocked.setdefault(a, set()).add(b)
+        blocked.setdefault(b, set()).add(a)
+    rules = _rule_clusters(items, blocked)
+    if not linked_pairs:
+        return rules
+    clusters = [[row] for row in items]
+    groups = {row.raw_id: cluster for cluster in clusters for row in cluster}
 
-    cluster_index = {
-        row.raw_id: index for index, cluster in enumerate(clusters) for row in cluster
-    }
-    parent = list(range(len(clusters)))
+    def merge(a: int, b: int) -> None:
+        left, right = groups.get(a), groups.get(b)
+        if not left or not right or left is right:
+            return
+        if not _compatible_groups(left, right, blocked):
+            return
+        left.extend(right)
+        for row in right:
+            groups[row.raw_id] = left
+        right.clear()
 
-    def find(index: int) -> int:
-        while parent[index] != index:
-            parent[index] = parent[parent[index]]
-            index = parent[index]
-        return index
+    for a, b in linked_pairs:
+        merge(a, b)
+    for rule in rules:
+        for i, row in enumerate(rule):
+            for other in rule[:i]:
+                merge(other.raw_id, row.raw_id)
+    return sorted((group for group in clusters if group),
+                  key=lambda group: min((_sort_key(r), r.raw_id) for r in group))
 
-    def union(left: int, right: int) -> None:
-        left_root, right_root = find(left), find(right)
-        if left_root != right_root:
-            parent[right_root] = left_root
 
-    rows_by_id = {row.raw_id: row for row in items}
-    for left_id, right_id in linked_pairs:
-        if left_id not in cluster_index or right_id not in cluster_index:
-            continue
-        left_category = rows_by_id[left_id].category
-        right_category = rows_by_id[right_id].category
-        # 两个明确但互相冲突的业务类目不因模型关系自动合并。
-        if (
-            left_category != right_category
-            and Category.OFFICIAL_ANNOUNCE not in (left_category, right_category)
-            and left_category in ANNOUNCE_CATEGORIES
-            and right_category in ANNOUNCE_CATEGORIES
-        ):
-            continue
-        union(cluster_index[left_id], cluster_index[right_id])
-
-    merged: dict[int, list[ContentRow]] = {}
-    for index, cluster in enumerate(clusters):
-        merged.setdefault(find(index), []).extend(cluster)
-    return sorted(merged.values(), key=lambda cluster: min(_sort_key(row) for row in cluster))
+def _compatible_groups(left: list[ContentRow], right: list[ContentRow], blocked: dict[int, set[int]]) -> bool:
+    if left[0].community != right[0].community:
+        return False
+    right_ids = {row.raw_id for row in right}
+    if any(not right_ids.isdisjoint(blocked.get(row.raw_id, ())) for row in left):
+        return False
+    rows = left + right
+    specific = {r.category for r in rows if r.category in ANNOUNCE_CATEGORIES} - {Category.OFFICIAL_ANNOUNCE}
+    dates = [_sort_key(r) for r in rows]
+    return len(specific) <= 1 and max(dates) - min(dates) <= _MERGE_WINDOW
 
 
 def _cluster_category(cluster: list[ContentRow]) -> str:
@@ -517,30 +522,30 @@ async def _aggregate_official(
     *,
     communities: set[str] | None = None,
     window_since: datetime | None = None,
+    event_ids: set[int] | None = None,
 ) -> None:
     """按当前聚类结果精确对账官方事件，允许移除历史误挂证据。
 
     分区先行：鸣潮/碧蓝航线的官方内容分别聚类、分别对账各自分区的事件，
     跨分区的证据与 AI 匹配关系不会互相影响。
     """
-    from app.communities import get_community
     official_all = [row for row in contents if row.identity == "official" and get_community(row.community).domain == "game"]
-    official_ids = {row.raw_id for row in official_all}
-    semantic_pairs: set[tuple[int, int]] = set()
-    if official_ids:
+    owners = {row.raw_id: row.community for row in official_all}
+    linked: dict[str, list[tuple[int, int]]] = {}
+    distinct: dict[str, list[tuple[int, int]]] = {}
+    if owners:
         from app.services.similarity import MATCH_CONFIDENCE
 
         pair_rows = await session.execute(
-            select(ContentMatch.left_raw_id, ContentMatch.right_raw_id).where(
-                ContentMatch.is_same_event.is_(True),
+            select(ContentMatch.left_raw_id, ContentMatch.right_raw_id, ContentMatch.is_same_event).where(
                 ContentMatch.confidence >= MATCH_CONFIDENCE,
-                ContentMatch.left_raw_id.in_(official_ids),
-                ContentMatch.right_raw_id.in_(official_ids),
-            )
+                ContentMatch.left_raw_id.in_(owners),
+                ContentMatch.right_raw_id.in_(owners),
+            ).order_by(ContentMatch.confidence.desc(), ContentMatch.left_raw_id, ContentMatch.right_raw_id)
         )
-        semantic_pairs = {
-            tuple(sorted((left_id, right_id))) for left_id, right_id in pair_rows
-        }
+        for a, b, same in pair_rows:
+            if owners[a] == owners[b]:
+                (linked if same else distinct).setdefault(owners[a], []).append((a, b))
 
     target_communities = (
         sorted(communities)
@@ -550,7 +555,8 @@ async def _aggregate_official(
     for community in target_communities:
         official = [row for row in official_all if row.community == community]
         await _aggregate_official_community(
-            session, community, official, semantic_pairs, stats, window_since=window_since
+            session, community, official, linked.get(community, []), stats,
+            distinct_pairs=distinct.get(community, []), window_since=window_since, event_ids=event_ids,
         )
 
 
@@ -558,18 +564,19 @@ async def _aggregate_official_community(
     session: AsyncSession,
     community: str,
     official: list[ContentRow],
-    semantic_pairs: set[tuple[int, int]],
+    semantic_pairs: list[tuple[int, int]],
     stats: AggStats,
     *,
+    distinct_pairs: list[tuple[int, int]],
     window_since: datetime | None = None,
+    event_ids: set[int] | None = None,
 ) -> None:
     """单个分区内的官方公告聚类与事件对账（证据可跨平台、不跨分区）。"""
-    official_ids = {row.raw_id for row in official}
     semantically_linked_ids = {content_id for pair in semantic_pairs for content_id in pair}
     rows = [
         row
         for row in official
-        if row.category in ANNOUNCE_CATEGORIES or row.raw_id in semantically_linked_ids
+        if event_ids is not None or row.category in ANNOUNCE_CATEGORIES or row.raw_id in semantically_linked_ids
     ]
 
     existing_query = select(Event).where(
@@ -578,6 +585,8 @@ async def _aggregate_official_community(
         Event.category.in_(ANNOUNCE_CATEGORIES),
         Event.community == community,
     )
+    if event_ids is not None:
+        existing_query = existing_query.where(Event.id.in_(event_ids))
     if window_since is not None:
         loaded_ids = {row.raw_id for row in rows}
         if loaded_ids:
@@ -614,14 +623,10 @@ async def _aggregate_official_community(
     ) if any(event.manual_locked for event in existing) else set()
     if locked_raw_ids:
         rows = [row for row in rows if row.raw_id not in locked_raw_ids]
-        remaining_ids = {row.raw_id for row in rows}
-        semantic_pairs = {
-            pair for pair in semantic_pairs if pair[0] in remaining_ids and pair[1] in remaining_ids
-        }
 
     unlocked = [event for event in existing if not event.manual_locked]
     used_event_ids: set[int] = set()
-    for cluster in cluster_announcements(rows, semantic_pairs):
+    for cluster in cluster_announcements(rows, semantic_pairs, distinct_pairs=distinct_pairs):
         category = _cluster_category(cluster)
         raw_ids = {row.raw_id for row in cluster}
         has_semantic_match = any(
@@ -669,6 +674,9 @@ async def _aggregate_official_community(
             _add_revision(session, event, stats, "事件由聚合引擎创建")
 
         used_event_ids.add(event.id)
+        if event_ids is not None and evidence_by_event[event.id] == raw_ids:
+            # 定向历史修复只处理证据变化，不重写无关摘要和旧版展示字段。
+            continue
         await _reconcile_official_event(
             session,
             event,

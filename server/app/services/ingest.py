@@ -16,11 +16,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import to_naive_utc, utcnow
-from app.communities import COMMUNITIES, DEFAULT_COMMUNITY, get_community
+from app.communities import COMMUNITIES, DEFAULT_COMMUNITY, get_community, official_merch_bilibili_sources
 from app.models import CollectTarget, ContentVersion, MetricSnapshot, RawContent, Source
 from app.models.enums import Identity
 from app.parsers.bilibili import PARSER_VERSION as BILIBILI_PARSER_VERSION
-from app.parsers.bilibili import parse_dynamic, parse_video
+from app.parsers.bilibili import official_account_communities, parse_dynamic, parse_video
 from app.parsers.kuro import PARSER_VERSION as KURO_PARSER_VERSION
 from app.parsers.kuro import parse_notice
 from app.parsers.miyoushe import PARSER_VERSION as MIYOUSHE_PARSER_VERSION
@@ -165,6 +165,24 @@ async def sync_source_official_identity(
         source.identity = Identity.UNKNOWN
 
 
+async def unique_bilibili_owners(session: AsyncSession) -> dict[str, str]:
+    """仅给游戏搜索结果使用。共享账号和周边号仍由目标自身的筛选规则处理。"""
+    owners = official_account_communities()
+    targets = await session.scalars(select(CollectTarget).where(
+        CollectTarget.platform == "bilibili",
+        CollectTarget.target_type.in_(("account_dynamics", "account_videos")),
+        CollectTarget.enabled.is_(True),
+    ))
+    for target in targets:
+        if target.is_official or target.target_value in owners:
+            owners.setdefault(target.target_value, set()).add(target.community)
+    merch = official_merch_bilibili_sources()
+    return {
+        mid: key for mid, keys in owners.items() if len(keys) == 1 and mid not in merch
+        for key in keys if key in COMMUNITIES and COMMUNITIES[key].active and COMMUNITIES[key].domain == "game"
+    }
+
+
 async def ingest_items(
     session: AsyncSession,
     fetch_kind: str,
@@ -180,6 +198,9 @@ async def ingest_items(
     rules = await load_rules(session)
     stats = IngestStats(items_found=len(items))
     write_options = {"skip_existing": True} if skip_existing else {}
+    owners = {}
+    if items and fetch_kind == "bilibili_search" and get_community(community).domain == "game":
+        owners = await unique_bilibili_owners(session)
     for raw in items:
         try:
             normalized = parse(raw)
@@ -190,13 +211,17 @@ async def ingest_items(
             stats.errors.append(f"parse failed: {exc!r}")
             logger.warning("parse failed for %s item: %r", fetch_kind, exc)
             continue
+        mid = normalized.author.external_id if normalized.author else None
+        owner = owners.get(mid)
+        item_community = owner or community
+        official = mid if owner else force_official
         try:
             try:
                 # 两个目标会同时抓到同一条内容。保存点让撞车的这一条单独回滚，
                 # 否则事务作废，同批其余内容和这轮的健康记录都写不进去。
                 async with session.begin_nested():
                     is_new, changed, content_id, identity = await _ingest_one(
-                        session, normalized, raw, parser_version, rules, community, force_official,
+                        session, normalized, raw, parser_version, rules, item_community, official,
                         **write_options,
                     )
             except IntegrityError:
@@ -205,7 +230,7 @@ async def ingest_items(
                 await session.commit()
                 async with session.begin_nested():
                     is_new, changed, content_id, identity = await _ingest_one(
-                        session, normalized, raw, parser_version, rules, community, force_official,
+                        session, normalized, raw, parser_version, rules, item_community, official,
                         **write_options,
                     )
             stats.items_new += int(is_new)

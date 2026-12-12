@@ -299,6 +299,52 @@ def test_youtube_same_character_videos_require_semantic_match():
     assert len(cluster_announcements(rows, {(1, 2)})) == 1
 
 
+def test_announcement_groups_respect_titles_decisions_and_entire_window():
+    from datetime import timedelta
+
+    from app.clock import utcnow
+    from app.services.events import ContentRow
+
+    start = utcnow() - timedelta(days=5)
+
+    def row(i, title, hours=0, *, game="wuwa", category="version_update"):
+        at = start + timedelta(hours=hours)
+        return ContentRow(i, "x", str(i), None, at, at, title, "", category, "official", None, None, game)
+
+    login = row(1, "[Whither the Wind] Limited-Time Login Event")
+    preview = row(2, "Wuthering Waves Version 4.0 Geographic Preview")
+    zh = row(3, "风之所向限时签到活动")
+    assert len(cluster_announcements([login, preview, zh], [(1, 3)])) == 2
+    assert len(cluster_announcements([login, row(4, login.title.upper())])) == 1
+    assert len(cluster_announcements([login, row(4, login.title, game="hsr")], [(1, 4)])) == 2
+    assert len(cluster_announcements([login, row(4, login.title)], distinct_pairs=[(4, 1)])) == 2
+    groups = cluster_announcements([zh, preview, login], [(1, 3), (2, 3)], distinct_pairs=[(1, 2)])
+    assert [{r.raw_id for r in group} for group in groups] == [{1, 3}, {2}]
+    for hours, expected in [(72, 1), (73, 2)]:
+        series = [zh, row(4, zh.title, 48), row(5, zh.title, hours)]
+        assert len(cluster_announcements(series, [(4, 5)])) == expected
+    bridge = row(4, "一则消息", category="official_announce")
+    delay = row(5, "联名键盘延期", category="delay")
+    assert len(cluster_announcements([zh, bridge, delay], [(3, 4), (4, 5)])) == 2
+
+
+async def test_strong_negative_blocks_transitive_official_merge(session):
+    await _seed_rules(session)
+    await ingest_items(session, "kuro_notices", [
+        {"platform": "kuro_cn", "entry": {"id": str(i), "tabTitle": {"zh-Hans": title}}, "detail": None}
+        for i, title in enumerate(["签到奖励一览", "前瞻直播入口", "新地图实机展示"], start=1)
+    ])
+    a, b, c = await session.scalars(select(RawContent.id).order_by(RawContent.id))
+    for x, y, same, score in [(a, b, True, .91), (b, c, True, .99), (a, c, False, .96)]:
+        session.add(ContentMatch(left_raw_id=x, right_raw_id=y, is_same_event=same, confidence=score, model="test"))
+    await session.commit()
+    await run_aggregation(session)
+    await session.commit()
+    groups = dict((await session.execute(select(Evidence.raw_content_id, Evidence.event_id))).all())
+    assert groups[a] != groups[b] == groups[c]
+    assert (await run_aggregation(session)).revisions_written == 0
+
+
 async def test_different_topics_not_merged(session):
     """同类目但标题无共享片段的两条官方公告 → 各自成事件（修复回归）。"""
     await _seed_rules(session)

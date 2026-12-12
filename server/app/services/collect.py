@@ -689,6 +689,11 @@ async def _run_game_postprocess(
     # 按涉及分区聚合，避免单目标采集加载全库 14 个游戏分区内容并锁全表商品。
     # 先结束旧事务：可重复读下，取到聚合锁后仍读旧快照，看不到上一轮刚写入的证据。
     agg_communities = {target.community, *backfilled_communities}
+    # 搜索结果中的官方视频可能按账号归入其他游戏，增量归并须覆盖实际入库分区。
+    if fetch_kind == "bilibili_search" and stats.touched_content_ids:
+        agg_communities.update(await session.scalars(
+            select(RawContent.community).where(RawContent.id.in_(stats.touched_content_ids)).distinct()
+        ))
     await session.commit()
     agg = await _aggregate_with_retry(session, communities=agg_communities)
     # 重试前的回滚会让已加载的对象过期，异步会话里不能再懒加载。
