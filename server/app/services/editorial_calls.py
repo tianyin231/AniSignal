@@ -52,15 +52,55 @@ async def _budget_row(session):
     return await session.scalar(select(SiteSetting).where(SiteSetting.key == POLICY_KEY).with_for_update())
 
 
+def _task_config(config: dict, policy: dict, task: str) -> dict:
+    return {**config, "model": policy["group_model" if task == "news_group" else "score_model"] or config["model"]}
+
+
+def build_request_key(*, task: str, ref_id: int, config: dict, system: str, payload: dict, round_id: int = 0) -> tuple[str, str]:
+    prompt_version = fingerprint(system)
+    request_key = fingerprint({
+        "task": task, "ref_id": ref_id, "model": config["model"],
+        "provider": config["base_url"], "prompt": prompt_version, "payload": payload, "round": round_id,
+    })
+    return prompt_version, request_key
+
+
+async def blocked_ref_ids(session, *, task: str, system: str, items: list[tuple[int, dict, int]]) -> set[int]:
+    """返回在当前配置与载荷下已有终态/待核对回执的 ref_id，避免周期扫盘反复空转或挤占批处理额度。"""
+    if not items:
+        return set()
+    config = await get_ai_config(session)
+    policy = await get_policy(session)
+    if not policy["enabled"] or not ai_available(config):
+        return set()
+    task_config = _task_config(config, policy, task)
+    key_to_refs: dict[str, set[int]] = {}
+    for ref_id, payload, round_id in items:
+        _, key = build_request_key(task=task, ref_id=ref_id, config=task_config, system=system, payload=payload, round_id=round_id)
+        key_to_refs.setdefault(key, set()).add(ref_id)
+    rows = await session.execute(
+        select(EditorialReceipt.request_key, EditorialReceipt.status, EditorialReceipt.error).where(
+            EditorialReceipt.request_key.in_(list(key_to_refs)),
+            EditorialReceipt.status.in_(("unknown", "invalid")),
+        )
+    )
+    blocked: set[int] = set()
+    for key, status, error in rows:
+        if status == "unknown" and error == "AiPoolCoolingDown":
+            continue
+        blocked.update(key_to_refs.get(key, ()))
+    return blocked
+
+
 async def call_json(session, *, task: str, ref_id: int, system: str, payload: dict, round_id: int = 0, validate=None) -> dict:
     config = await get_ai_config(session)
     policy = await get_policy(session)
     if not policy["enabled"] or not ai_available(config):
         raise EditorialDeferred("资讯编辑未启用或模型未配置")
-    config = {**config, "model": policy["group_model" if task == "news_group" else "score_model"] or config["model"]}
-    prompt_version = fingerprint(system)
-    request_key = fingerprint({"task": task, "ref_id": ref_id, "model": config["model"],
-        "provider": config["base_url"], "prompt": prompt_version, "payload": payload, "round": round_id})
+    config = _task_config(config, policy, task)
+    prompt_version, request_key = build_request_key(
+        task=task, ref_id=ref_id, config=config, system=system, payload=payload, round_id=round_id
+    )
     now = utcnow()
     await _budget_row(session)
     receipt = await session.scalar(select(EditorialReceipt).where(EditorialReceipt.request_key == request_key).with_for_update())

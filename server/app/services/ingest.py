@@ -387,16 +387,28 @@ def _would_drop_dynamic_content(
         previous = latest.normalized_json or {}
         if normalized.extra.get("truncated") and not previous.get("extra", {}).get("truncated"):
             return bool(latest.text and latest.text.startswith(normalized.text or ""))
-    # B 站列表仍能返回动态 ID，但详情受限时正文和图片会同时缺失。
-    # 保留已经补全的版本；只拦截全空结果，不将历史字段拼进真实的新内容。
-    return bool(
+    # B 站列表仍能返回动态 ID，但详情受限时正文和图片会同时缺失；
+    # 转发动态在详情受限时只剩外层转发语且丢图，同样不能覆盖此前已补全原动态的版本。
+    if (
         normalized.platform == "bilibili"
         and normalized.content_type == "dynamic"
-        and not (normalized.text or "").strip()
-        and not normalized.media
         and latest is not None
-        and ((latest.text or "").strip() or (latest.normalized_json or {}).get("media"))
-    )
+    ):
+        prev_text = (latest.text or "").strip()
+        prev_media = (latest.normalized_json or {}).get("media") or []
+        incoming_text = (normalized.text or "").strip()
+        if not incoming_text and not normalized.media:
+            return bool(prev_text or prev_media)
+        if (
+            normalized.extra.get("dynamic_type") == "DYNAMIC_TYPE_FORWARD"
+            and not normalized.media
+            and not normalized.extra.get("detail_enriched")
+        ):
+            if incoming_text and prev_text.startswith(f"{incoming_text}\n\n"):
+                return True
+            if incoming_text == prev_text and prev_media:
+                return True
+    return False
 
 
 async def _upsert_source(

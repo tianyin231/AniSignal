@@ -338,9 +338,12 @@ async def discover_merch_candidates(
                                duration_ms=int((time.monotonic() - started) * 1000), ref_id=raw_id)
             created += new_count
             scanned += 1
-        except Exception:
+        except Exception as exc:
             await session.rollback()
-            logger.exception("商品 AI 发现失败，稍后重试 content_id=%s", raw_id)
+            if isinstance(exc, ValueError):
+                logger.warning("商品 AI 发现输出未通过校验，稍后重试 content_id=%s: %s", raw_id, exc)
+            else:
+                logger.exception("商品 AI 发现失败，稍后重试 content_id=%s", raw_id)
             await _record_scan_failure(session, raw_id, version_number)
             await record_usage(session, task="discover_products", config=config, usage=usage,
                                duration_ms=int((time.monotonic() - started) * 1000), ref_id=raw_id, status="failed")

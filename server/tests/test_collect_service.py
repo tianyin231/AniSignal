@@ -682,6 +682,119 @@ async def test_backfill_only_missing_draw_and_article(session):
     assert calls == ["article"]
 
 
+async def test_backfill_forward_without_images_does_not_loop(session):
+    """无图转发动态补齐正文后不再反复回填，存量已补齐记录也不挤占其他动态的回填名额。"""
+    from sqlalchemy import select
+
+    from app.models import ContentVersion, RawContent
+    from app.services.collect import _BACKFILL_NOOP_VERSIONS, _backfill_empty_draw_dynamics
+    from app.services.ingest import ingest_items
+    from tests.factories import DYNAMIC_RAW
+
+    _BACKFILL_NOOP_VERSIONS.clear()
+    await ingest_items(
+        session,
+        "bilibili_dynamics",
+        [
+            dict(
+                DYNAMIC_RAW,
+                id="fwd-legacy-no-pics",
+                type="DYNAMIC_TYPE_FORWARD",
+                orig_id="orig-pv-1",
+                text="转发语\n\n原视频PV标题",
+                pics=[],
+            ),
+            dict(
+                DYNAMIC_RAW,
+                id="fwd-needs-body",
+                type="DYNAMIC_TYPE_FORWARD",
+                orig_id="orig-text-2",
+                text="转发语",
+                pics=[],
+            ),
+            dict(
+                DYNAMIC_RAW,
+                id="draw-empty-3",
+                type="DYNAMIC_TYPE_DRAW",
+                text="",
+                pics=[],
+            ),
+        ],
+    )
+    calls: list[str] = []
+
+    class StubCollector:
+        async def _fetch_draw_detail(self, dynamic_id):
+            calls.append(dynamic_id)
+            if dynamic_id == "orig-pv-1":
+                return {"text": "原视频PV标题", "pics": []}
+            if dynamic_id == "orig-text-2":
+                return {"text": "补齐的原动态正文", "pics": []}
+            return {"text": "补齐的图文正文", "pics": ["https://example.com/p.jpg"]}
+
+    # 首轮：处理 fwd-needs-body 与 draw-empty-3，并对已完整的 fwd-legacy-no-pics 记为 noop 不重写。
+    assert await _backfill_empty_draw_dynamics(session, StubCollector(), limit=3) == 2
+    assert set(calls) == {"orig-pv-1", "orig-text-2", "draw-empty-3"}
+
+    # 二轮：三者均不应再次请求 B 站详情接口。
+    calls.clear()
+    assert await _backfill_empty_draw_dynamics(session, StubCollector(), limit=5) == 0
+    assert calls == []
+
+    # 验证补齐的转发动态写入 detail_enriched，且存量无新增项未生成多余版本。
+    legacy = await session.scalar(select(RawContent).where(RawContent.external_id == "fwd-legacy-no-pics"))
+    legacy_versions = list(await session.scalars(select(ContentVersion).where(ContentVersion.raw_content_id == legacy.id)))
+    assert len(legacy_versions) == 1
+
+    enriched = await session.scalar(select(RawContent).where(RawContent.external_id == "fwd-needs-body"))
+    enriched_versions = list(
+        await session.scalars(
+            select(ContentVersion)
+            .where(ContentVersion.raw_content_id == enriched.id)
+            .order_by(ContentVersion.version)
+        )
+    )
+    assert len(enriched_versions) == 2
+    assert enriched_versions[-1].normalized_json["extra"]["detail_enriched"] is True
+
+
+async def test_ingest_forward_dynamic_does_not_regress_on_detail_failure(session):
+    """B 站转发动态在详情接口风控受限时只剩外层转发语且丢图，不能覆盖此前已补全的版本。"""
+    from sqlalchemy import select
+
+    from app.models import ContentVersion, RawContent
+    from app.services.ingest import ingest_items
+    from tests.factories import DYNAMIC_RAW
+
+    full_item = dict(
+        DYNAMIC_RAW,
+        id="fwd-merch-48503",
+        type="DYNAMIC_TYPE_FORWARD",
+        orig_id="orig-merch-1",
+        text="骑士「夏儿」手办化登场！\n\n⭐预售开启时间：12月8日",
+        pics=["https://example.com/merch1.jpg"],
+        detail_enriched=True,
+    )
+    await ingest_items(session, "bilibili_dynamics", [full_item])
+
+    degraded_item = dict(
+        DYNAMIC_RAW,
+        id="fwd-merch-48503",
+        type="DYNAMIC_TYPE_FORWARD",
+        orig_id="orig-merch-1",
+        text="骑士「夏儿」手办化登场！",
+        pics=[],
+    )
+    stats = await ingest_items(session, "bilibili_dynamics", [degraded_item])
+    assert stats.items_updated == 0
+
+    raw = await session.scalar(select(RawContent).where(RawContent.external_id == "fwd-merch-48503"))
+    versions = list(await session.scalars(select(ContentVersion).where(ContentVersion.raw_content_id == raw.id)))
+    assert len(versions) == 1
+    assert "预售开启时间" in versions[0].text
+    assert versions[0].normalized_json["media"] == ["https://example.com/merch1.jpg"]
+
+
 def test_youtube_channel_co_terms_split_multi_game_videos():
     """跨游戏 YouTube 频道依靠各分区 co_terms 隔离视频，不串区。"""
     titles = [

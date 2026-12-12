@@ -95,6 +95,7 @@ def parse_dynamic(raw: dict) -> NormalizedContent:
         extra={
             "dynamic_type": raw.get("type"),
             "video_bvid": raw.get("video_bvid") or None,
+            **({"detail_enriched": True} if raw.get("detail_enriched") else {}),
         },
     )
 

@@ -312,6 +312,7 @@ class BilibiliCollector:
             if (rich.get("text") or "").strip() or rich.get("pics"):
                 item["text"] = merge_detail_text(item.get("text"), rich.get("text"), forwarded=bool(forwarded))
                 item["pics"] = list(rich.get("pics") or item.get("pics") or [])
+                item["detail_enriched"] = True
                 enriched += 1
         if enriched:
             logger.info("enriched %s DRAW dynamics with public detail", enriched)

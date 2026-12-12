@@ -276,6 +276,21 @@ def filter_relevant(
     return kept, original_count - len(kept)
 
 
+_BACKFILL_NOOP_VERSIONS: dict[tuple[int, str, int, str], None] = {}
+_BACKFILL_NOOP_LIMIT = 512
+
+
+def _backfill_noop_key(rid: int, external_id: str, version: int, current_text: str | None) -> tuple[int, str, int, str]:
+    return (rid, external_id, version, (current_text or "").strip()[:120])
+
+
+def _remember_backfill_noop(key: tuple[int, str, int, str]) -> None:
+    _BACKFILL_NOOP_VERSIONS.pop(key, None)
+    _BACKFILL_NOOP_VERSIONS[key] = None
+    while len(_BACKFILL_NOOP_VERSIONS) > _BACKFILL_NOOP_LIMIT:
+        _BACKFILL_NOOP_VERSIONS.pop(next(iter(_BACKFILL_NOOP_VERSIONS)))
+
+
 async def _backfill_empty_draw_dynamics(
     session: AsyncSession,
     collector,
@@ -291,29 +306,35 @@ async def _backfill_empty_draw_dynamics(
 
     cutoff = utcnow() - timedelta(days=7)
     stmt = text(
-        "SELECT rc.id, rc.external_id, rc.raw_json, rc.community "
+        "SELECT rc.id, rc.external_id, rc.raw_json, rc.community, cv.version, cv.text "
         "FROM raw_contents rc JOIN content_versions cv ON cv.raw_content_id=rc.id "
         "AND cv.version=(SELECT MAX(version) FROM content_versions WHERE raw_content_id=rc.id) "
         "WHERE rc.content_type='dynamic' AND rc.platform='bilibili' "
         "AND JSON_EXTRACT(rc.raw_json, '$.type') IN ('DYNAMIC_TYPE_DRAW','DYNAMIC_TYPE_ARTICLE','DYNAMIC_TYPE_FORWARD') "
         "AND (COALESCE(LENGTH(cv.text),0)=0 OR JSON_EXTRACT(rc.raw_json, '$.type')='DYNAMIC_TYPE_FORWARD') "
         "AND COALESCE(JSON_EXTRACT(cv.normalized_json, '$.media'),'[]') IN ('[]','null') "
+        "AND JSON_EXTRACT(cv.normalized_json, '$.extra.detail_enriched') IS NULL "
         "AND rc.collected_at > :cutoff "
         "ORDER BY rc.id DESC LIMIT :lim"
     ).bindparams(bindparam("cutoff", type_=DateTime))
-    rows = (await session.execute(stmt, {"cutoff": cutoff, "lim": limit})).fetchall()
+    rows = (await session.execute(stmt, {"cutoff": cutoff, "lim": max(limit * 4, limit)})).fetchall()
     if not rows:
         return 0
 
     enriched_by_community: dict[str, list[dict]] = {}
     touched: list[int] = []
-    for rid, external_id, raw_json, community in rows:
+    attempted = 0
+    for rid, external_id, raw_json, community, version, current_text in rows:
+        if attempted >= limit:
+            break
         if not external_id:
             continue
+        noop_key = _backfill_noop_key(rid, external_id, int(version or 0), current_text)
+        if noop_key in _BACKFILL_NOOP_VERSIONS:
+            continue
+        attempted += 1
         raw = raw_json or {}
         if isinstance(raw, str):
-            import json as _json
-
             try:
                 raw = _json.loads(raw)
             except ValueError:
@@ -327,9 +348,14 @@ async def _backfill_empty_draw_dynamics(
             continue
         if not ((rich.get("text") or "").strip() or rich.get("pics")):
             continue
-        item = dict(raw)
+        pics = rich.get("pics") or []
         body = merge_detail_text(raw.get("text"), rich.get("text"), forwarded=bool(forwarded))
-        item.update({"id": external_id, "text": body, "pics": rich.get("pics") or []})
+        if not pics and body.strip() == (current_text or "").strip():
+            # 无图转发动态若正文已完整，跳过无意义重写并缓存该版本，防止反复扫描与挤占名额。
+            _remember_backfill_noop(noop_key)
+            continue
+        item = dict(raw)
+        item.update({"id": external_id, "text": body, "pics": pics, "detail_enriched": True})
         enriched_by_community.setdefault(community or DEFAULT_COMMUNITY, []).append(item)
         touched.append(rid)
     total = 0

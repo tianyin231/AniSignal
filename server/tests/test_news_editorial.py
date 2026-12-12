@@ -221,6 +221,69 @@ async def test_malformed_relation_never_merges_and_response_is_reused(session, m
     assert len(await list_stories(session)) == 2
 
 
+async def test_blocked_invalid_and_unknown_receipts_do_not_starve_new_items(session, monkeypatch):
+    """已有 invalid/unknown 回执的记录不反复空转也不挤占 limit；管理员释放后恢复调度。"""
+    await configure(session)
+    await add_news(session, "base", "Codex 发布基础版", hours=6)
+    await group_pending_news(session)
+
+    older = await add_news(session, "older-ok", "Codex 推出插件市场", hours=4)
+    newer_bad = await add_news(session, "newer-bad", "Codex 推出命令行补全", hours=2)
+    group_calls: list[int] = []
+
+    async def group_model(config, system, user, **kwargs):
+        payload = json.loads(user)
+        cur_id = payload["current"]["id"]
+        group_calls.append(cur_id)
+        if cur_id == newer_bad.id:
+            return json.dumps({"relation": "SAME_OCCURRENCE", "candidate_id": 999999, "confidence": 0.99}), None
+        return json.dumps({"relation": "UNRELATED", "candidate_id": None, "confidence": 0.9, "reason": "独立进展"}), None
+
+    monkeypatch.setattr(editorial_calls, "chat", group_model)
+    # limit=1 首次取最新的 newer_bad，校验失败进入 invalid。
+    assert (await group_pending_news(session, limit=1)) == {"grouped": 0, "deferred": 1}
+    assert group_calls == [newer_bad.id]
+    # 二次调度必须跳过 invalid 的 newer_bad，不挤占 limit=1，顺利分组 older。
+    assert (await group_pending_news(session, limit=1)) == {"grouped": 1, "deferred": 0}
+    assert group_calls == [newer_bad.id, older.id]
+    # older 入组后 newer_bad 候选集发生变化，允许按新候选重新尝试一次；再次失败后候选未变则零空转。
+    assert (await group_pending_news(session, limit=1)) == {"grouped": 0, "deferred": 1}
+    assert group_calls == [newer_bad.id, older.id, newer_bad.id]
+    assert (await group_pending_news(session, limit=1)) == {"grouped": 0, "deferred": 0}
+    assert group_calls == [newer_bad.id, older.id, newer_bad.id]
+
+    # 评分阶段同理：较新的 older 遇 ReadTimeout 变 unknown 后，不阻挡较早的 base 评分；释放后恢复。
+    score_calls: list[int] = []
+
+    async def score_model(config, system, user, **kwargs):
+        payload = json.loads(user)
+        cur_id = payload["id"]
+        score_calls.append(cur_id)
+        if cur_id == older.id:
+            raise httpx.ReadTimeout("timeout")
+        return json.dumps({"score": 82}), None
+
+    monkeypatch.setattr(editorial_calls, "chat", score_model)
+    assert (await score_pending_news(session, limit=1)) == {"scored": 0, "deferred": 1}
+    assert (await score_pending_news(session, limit=1)) == {"scored": 1, "deferred": 0}
+    assert (await score_pending_news(session, limit=1)) == {"scored": 0, "deferred": 0}
+
+    # 管理员将 unknown 回执置为 failed 且过了冷却期后恢复重试。
+    unknown_receipt = await session.scalar(
+        select(EditorialReceipt).where(EditorialReceipt.task == "news_score", EditorialReceipt.ref_id == older.id)
+    )
+    assert unknown_receipt is not None and unknown_receipt.status == "unknown"
+    unknown_receipt.status = "failed"
+    unknown_receipt.updated_at = utcnow() - timedelta(minutes=20)
+    await session.commit()
+    monkeypatch.setattr(editorial_calls, "chat", lambda *a, **kw: _async_return((json.dumps({"score": 78}), None)))
+    assert (await score_pending_news(session, limit=1)) == {"scored": 1, "deferred": 0}
+
+
+async def _async_return(value):
+    return value
+
+
 async def test_model_result_is_rejected_if_input_changed_during_request(session, monkeypatch):
     await configure(session)
     await add_news(session, "one", hours=4)
