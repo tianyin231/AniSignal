@@ -28,6 +28,13 @@ def test_release_tag(title, expected):
     ("《鸣潮》4.8 版本「来自胶卷的旅客」更新维护公告", "来自胶卷的旅客", "update"),
     ("４．８版本 PV「解冻」", "解冻", "trailer"),
     ("４．８版本「向海而行，直到黎明」更新说明", "向海而行，直到黎明", "update"),
+    ("「风起之时」4.8版本更新说明", "风起之时", "update"),
+    ("4.8版本「商城」上新说明", None, None),
+    ("4.8版本「商店」商品一览", None, None),
+    ("4.8版本 PV 音乐已上线", None, None),
+    ("4.8版本内容前瞻", None, "preview"),
+    ('Version 4.8 "Over the Mountains, Towards the Distant Sea" Update Announcement',
+     "Over the Mountains, Towards the Distant Sea", "update"),
     ("4.8「夏日」版本前瞻特别节目", "夏日", "preview"),
     ('Version 4.8 Trailer: "A New Dawn"', "A New Dawn", "trailer"),
     ("4.8 版本活动一览", None, "events"),
@@ -149,6 +156,23 @@ async def test_release_features_stay_visible_across_filters_and_respect_scope(cl
     filtered = (await client.get("/api/columns", params=params)).json()
     assert all(c["community"] == "wuwa" for c in filtered["columns"])
     assert all(h["id"] != trailer.id and not h["cover"] for h in filtered["highlights"])
+
+
+async def test_localized_version_name_and_shortcuts_prefer_visible_chinese_posts(client, session):
+    english = await _item(session, 1, 'Version 4.8 Trailer: "Wind at Dawn"', platform="youtube")
+    chinese = await _item(session, 2, '4.8版本PV：「晨风」')
+    await _item(session, 3, '4.8版本「晨风」PV')
+    await _item(session, 4, '4.7版本「商城」上新说明')
+    await session.commit()
+    data = (await client.get("/api/columns?community=all")).json()
+    assert data["columns"][0]["subtitle"] == "晨风"
+    assert data["highlights"][0]["id"] == chinese.id
+    assert "subtitle" not in data["columns"][1]
+    client.cookies.set("anisignal_session", "live")
+    client.cookies.set("anisignal_hidden", "game:bilibili")
+    data = (await client.get("/api/columns?community=all")).json()
+    assert data["columns"][0]["subtitle"] == "Wind at Dawn"
+    assert data["highlights"][0]["id"] == english.id
 
 
 async def test_sources_keep_page_history_lists_and_repo_releases_separate(client, session, admin_headers):

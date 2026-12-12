@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.communities import COMMUNITIES, is_all_community
 from app.models import ContentSchedule, ContentVersion, Event, Evidence, RawContent, Source
-from app.release_tags import highlight_kind, release_name
+from app.release_tags import highlight_kind, prefer_localized, release_name
 from app.services.calendar import schedule_entry, schedule_topic
 from app.services.content_diff import load_revision_summaries
 from app.services.hidden_communities import Blocks
@@ -121,12 +121,12 @@ async def _version_features(session: AsyncSession, catalog: list[dict], current:
         if not entry or not row.title:
             continue
         name = release_name(row.title, row.release_tag)
-        if name:
-            entry.setdefault("subtitle", name)
+        if name and prefer_localized(entry.get("subtitle"), name):
+            entry["subtitle"] = name
         if entry is not current:
             continue
         kind = highlight_kind(row.title, name)
-        if kind and kind not in picks:
+        if kind and prefer_localized(picks.get(kind, {}).get("title"), row.title):
             picks[kind] = dict(kind=kind, id=row.id, title=row.title, platform=row.platform,
                                cover=safe_media_url(row.cover))
     return [picks[k] for k in ("update", "preview", "trailer", "events") if k in picks][:3]

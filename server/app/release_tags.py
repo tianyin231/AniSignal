@@ -29,11 +29,12 @@ def release_tag(title: str | None, body: str | None = None) -> str | None:
 @lru_cache(maxsize=128)
 def _edition_pattern(tag: str) -> re.Pattern:
     number = rf"(?<![0-9.]){re.escape(tag)}(?![0-9]|\.[0-9])"
-    name = r'[「『“"]([^「」『』“”"\n]{1,36})[」』”"]'
+    name = r'[「『“"]([^「」『』“”"\n]{1,72})[」』”"]'
     # 仅接受紧邻版本号、版本 PV 的标题名，避免把「角色」「活动」误作版本名。
     return re.compile(
         rf'{number}\s*版本\s*(?:PV\s*)?[：:]?\s*{name}'
         rf'|{number}\s*{name}\s*版本'
+        rf'|{name}\s*{number}\s*版本(?=更新说明|更新公告|前瞻特别节目)'
         rf'|(?:ver(?:sion)?\.?|v)\s*{number}\s*(?:trailer\s*)?[:：]?\s*{name}',
         re.I,
     )
@@ -43,18 +44,25 @@ def release_name(title: str, tag: str) -> str | None:
     """从官方标题中读取有明确位置的版本名，缺失或含义不明时保留版号。"""
     normalized = unicodedata.normalize("NFKC", title)
     match = _edition_pattern(tag).search(normalized)
-    if not match or re.match(r"\s*(?:活动|角色|卡池|祈愿|签到|限时|武器|时装|招募|唤取|跃迁)", normalized[match.end():]):
+    if not match or re.match(r"\s*(?:上新|活动|角色|卡池|祈愿|签到|限时|武器|时装|招募|唤取|跃迁)", normalized[match.end():]):
         return None
     # 全角版号可以匹配半角索引，展示名称时保留官方原文中的全角标点。
     start, end = match.span(match.lastindex)
+    if normalized[start:end].strip() in {"商城", "商店", "礼包", "通行证", "限时商城", "限时商店"}:
+        return None
     original = title if len(title) == len(normalized) else normalized
     return original[start:end].strip() or None
 
 
+def prefer_localized(previous: str | None, candidate: str) -> bool:
+    """同版多语种公告优先中文；同语言保持查询的发布时间顺序。"""
+    return not previous or (bool(re.search(r"[\u4e00-\u9fff]", candidate)) and not re.search(r"[\u4e00-\u9fff]", previous))
+
+
 _HIGHLIGHTS = {
-    "update": re.compile(r"版本更新(?:维护|公告|说明|内容|详情|介绍|一览|$)|更新维护公告|版本维护公告|patch notes|version [\d.]+ update details", re.I),
-    "preview": re.compile(r"版本前瞻|前瞻特别节目|版本特别节目|special program|version preview", re.I),
-    "trailer": re.compile(r"版本\s*(?:PV|预告片)|version [\d.]+.*?trailer", re.I),
+    "update": re.compile(r"版本更新(?:维护|公告|说明|内容|详情|介绍|一览|$)|更新维护公告|版本维护公告|patch notes|version [\d.]+\s+update (?:details|announcement)", re.I),
+    "preview": re.compile(r"版本(?:内容)?前瞻|前瞻特别节目|版本特别节目|special program|version preview|version [\d.]+ update preview", re.I),
+    "trailer": re.compile(r"版本\s*(?:PV|预告片)(?!\s*(?:音乐|主题曲|原声|曲|OST|BGM))|version [\d.]+.*?trailer", re.I),
     "events": re.compile(r"版本活动(?:一览|总览|汇总|速递|日历)|活动日历", re.I),
 }
 
