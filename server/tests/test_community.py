@@ -47,9 +47,12 @@ async def test_game_keyword_search_uses_unique_official_owner_only(session):
 
 
 async def test_repair_official_history_keeps_original_and_locked_events(session):
+    from datetime import timedelta
+
     from app.clock import utcnow
-    from app.models import CollectTarget, ContentSchedule, ContentVersion, RedeemCode
+    from app.models import CollectTarget, ContentSchedule, ContentVersion, EventRevision, RedeemCode
     from app.repair_events import repair
+    from app.services.notifications import _business_revision
 
     session.add(CollectTarget(platform="bilibili", target_type="keyword_search", community="genshin",
                               target_value="联动"))
@@ -60,7 +63,12 @@ async def test_repair_official_history_keeps_original_and_locked_events(session)
     a, b = await session.scalars(select(RawContent).order_by(RawContent.id))
     schedule = ContentSchedule(raw_content_id=a.id, title="活动", kind="activity", start_at=utcnow(), community="genshin")
     code = RedeemCode(raw_content_id=a.id, code="SAMPLE", community="genshin")
-    session.add_all([schedule, code])
+    await ingest_items(session, "bilibili_user_videos", [_video("BVoriginal", "公告", owner_mid=1340190821)], community="hsr")
+    original = await session.scalar(select(RawContent).where(RawContent.external_id == "BVoriginal"))
+    deadline = utcnow() + timedelta(days=2)
+    existing = RedeemCode(raw_content_id=original.id, code="BONUS", community="hsr", reward="道具")
+    duplicate = RedeemCode(raw_content_id=a.id, code="bonus", community="genshin", expires_at=deadline)
+    session.add_all([schedule, code, existing, duplicate])
     for raw in (a, b):
         event = Event(title="预告", category="version_update", community="genshin", manual_locked=raw is b)
         session.add(event)
@@ -71,11 +79,15 @@ async def test_repair_official_history_keeps_original_and_locked_events(session)
     assert (await repair(session))["moved"] == {rid: "hsr"}
     await session.rollback()
     assert (await session.get(RawContent, rid)).community == "genshin"
+    assert await session.scalar(select(func.count()).select_from(RedeemCode)) == 3
     assert (await repair(session))["moved"] == {rid: "hsr"}
     await session.commit()
-    for item in (a, b, code, schedule):
+    for item in (a, b, code, schedule, existing):
         await session.refresh(item)
     assert a.community == code.community == schedule.community == "hsr"
+    assert await session.scalar(select(func.count()).select_from(RedeemCode)) == 2
+    assert existing.expires_at == deadline and existing.reward == "道具" and existing.source_count == 1
+    assert not _business_revision(await session.scalar(select(EventRevision)))
     assert b.community == "genshin" and a.raw_json == videos[0]
     assert (await session.get(ContentVersion, a.latest_version_id)).version == 2
     assert list(await session.scalars(select(Event.community).order_by(Event.id))) == ["hsr", "genshin"]

@@ -219,17 +219,22 @@ def _normalize_title(title: str) -> str:
     return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", value)
 
 
-def _shared_title(a: str, b: str) -> bool:
-    """英文不能凭短片段归并，例如 Whither 与 Wuthering 都有 ther。"""
-    a = _normalize_title(a)
-    b = _normalize_title(b)
-    size = _MIN_SHARED_SUBSTR
-    if min(len(a), len(b)) < size:
+def _shared_title(left: ContentRow, right: ContentRow) -> bool:
+    """同一账号常以同一版本名连续发布 PV、商店和回顾，不能凭局部重合归并。"""
+    a = _normalize_title(left.title)
+    b = _normalize_title(right.title)
+    if min(len(a), len(b)) < _MIN_SHARED_SUBSTR:
         return False
     if a == b:
         return True
-    if a.isascii() or b.isascii():
+    same_account = (left.platform == right.platform and left.source_external_id
+                    and left.source_external_id == right.source_external_id)
+    if same_account or a.isascii() or b.isascii():
         return False
+    if any((word in a) != (word in b) for word in ("预告", "回顾")):
+        return False
+    # 跨渠道的中文标题允许前后缀差异，但连续主题须覆盖较长标题的三分之二。
+    size = max(_MIN_SHARED_SUBSTR, (2 * max(len(a), len(b)) + 2) // 3)
     return any(
         not a[i:i + size].isascii() and a[i:i + size] in b
         for i in range(len(a) - size + 1)
@@ -253,7 +258,7 @@ def _rule_clusters(items: list[ContentRow], blocked: dict[int, set[int]]) -> lis
                 and all(item.platform != "youtube" for item in cluster)
                 and _sort_key(row) - _sort_key(first) <= _MERGE_WINDOW
                 and all(item.raw_id not in blocked.get(row.raw_id, ())
-                        and _shared_title(row.title, item.title) for item in cluster)
+                        and _shared_title(row, item) for item in cluster)
             ):
                 cluster.append(row)
                 break
@@ -625,6 +630,15 @@ async def _aggregate_official_community(
         rows = [row for row in rows if row.raw_id not in locked_raw_ids]
 
     unlocked = [event for event in existing if not event.manual_locked]
+    historical = event_ids is not None
+    # 拆分错并的历史事件时，为原标题对应的证据保留原链接，不能让最早一条抢占。
+    anchors = {}
+    if historical:
+        titles = {row.raw_id: row.title[:255] for row in rows}
+        for event in unlocked:
+            matches = [rid for rid in evidence_by_event[event.id] if titles.get(rid) == event.title]
+            if matches:
+                anchors[event.id] = min(matches)
     used_event_ids: set[int] = set()
     for cluster in cluster_announcements(rows, semantic_pairs, distinct_pairs=distinct_pairs):
         category = _cluster_category(cluster)
@@ -641,11 +655,13 @@ async def _aggregate_official_community(
         candidates = [
             event
             for event in unlocked
-            if event.id not in used_event_ids and event.category == category
+            if event.id not in used_event_ids and (
+                anchors[event.id] in raw_ids if event.id in anchors else event.category == category
+            )
         ]
         event = max(
             candidates,
-            key=lambda item: len(evidence_by_event[item.id] & raw_ids),
+            key=lambda item: (item.id in anchors, len(evidence_by_event[item.id] & raw_ids)),
             default=None,
         )
         if event is not None and not (evidence_by_event[event.id] & raw_ids):
@@ -671,12 +687,13 @@ async def _aggregate_official_community(
             await session.flush()
             evidence_by_event[event.id] = set()
             stats.events_created += 1
-            _add_revision(session, event, stats, "事件由聚合引擎创建")
+            _add_revision(session, event, stats, "事件由聚合引擎创建", historical=historical)
 
         used_event_ids.add(event.id)
-        if event_ids is not None and evidence_by_event[event.id] == raw_ids:
+        if historical and evidence_by_event[event.id] == raw_ids:
             # 定向历史修复只处理证据变化，不重写无关摘要和旧版展示字段。
             continue
+        event.category = category
         await _reconcile_official_event(
             session,
             event,
@@ -685,6 +702,7 @@ async def _aggregate_official_community(
             stats,
             confidence_reason,
             preserve_unloaded=event.id in protected_old_ids,
+            historical=historical,
         )
 
     for event in unlocked:
@@ -693,7 +711,7 @@ async def _aggregate_official_community(
         event.is_active = False
         event.last_updated_at = utcnow()
         stats.events_deactivated += 1
-        _add_revision(session, event, stats, "当前规则下已无匹配证据，事件停用")
+        _add_revision(session, event, stats, "当前规则下已无匹配证据，事件停用", historical=historical)
 
 
 async def _reconcile_official_event(
@@ -705,6 +723,7 @@ async def _reconcile_official_event(
     confidence_reason: str,
     *,
     preserve_unloaded: bool = False,
+    historical: bool = False,
 ) -> None:
     expected_ids = {row.raw_id for row in cluster}
     removed_ids = set() if preserve_unloaded else (existing_ids - expected_ids)
@@ -773,7 +792,7 @@ async def _reconcile_official_event(
         changes.append(f"移除 {len(removed_ids)} 条")
     if metadata_changed and not changes:
         changes.append("同步标题与事实")
-    _add_revision(session, event, stats, "证据对账：" + "，".join(changes))
+    _add_revision(session, event, stats, "证据对账：" + "，".join(changes), historical=historical)
 
 
 async def load_merch_links(session: AsyncSession, contents: list[ContentRow]) -> dict[int, dict[int, int]]:
@@ -1019,8 +1038,8 @@ async def _find_active_event(
     return None
 
 
-def _add_revision(session: AsyncSession, event: Event, stats: AggStats, note: str) -> None:
-    session.add(EventRevision(event_id=event.id, actor="engine", note=note))
+def _add_revision(session: AsyncSession, event: Event, stats: AggStats, note: str, *, historical: bool = False) -> None:
+    session.add(EventRevision(event_id=event.id, actor="repair" if historical else "engine", note=note))
     stats.revisions_written += 1
 
 

@@ -327,6 +327,19 @@ def test_announcement_groups_respect_titles_decisions_and_entire_window():
     delay = row(5, "联名键盘延期", category="delay")
     assert len(cluster_announcements([zh, bridge, delay], [(3, 4), (4, 5)])) == 2
 
+    series = [row(i, title) for i, title in enumerate([
+        "商店上新 | V4.8 来自胶卷的旅客", "4.8版本PV：「来自胶卷的旅客」",
+        "4.8版本「来自胶卷的旅客」前瞻特别节目", "4.8版本「来自胶卷的旅客」前瞻特别节目回顾长图",
+    ], start=1)]
+    for item in series:
+        item.source_external_id = "official"
+    assert len(cluster_announcements(series)) == 4
+    repost = row(5, series[1].title)
+    repost.source_external_id = "official"
+    assert len(cluster_announcements([series[1], repost])) == 1
+    series[3].platform = "game_official"
+    assert len(cluster_announcements(series)) == 4
+
 
 async def test_strong_negative_blocks_transitive_official_merge(session):
     await _seed_rules(session)
@@ -362,6 +375,39 @@ async def test_different_topics_not_merged(session):
         (await session.execute(select(Event).where(Event.category == "official_announce"))).scalars()
     )
     assert len(announces) == 2, "不同主题的公告不应合并"
+
+
+async def test_historical_split_preserves_title_link_without_alerts(session):
+    from datetime import timedelta
+
+    from app.clock import utcnow
+    from app.repair_events import repair
+    from app.services.notifications import _business_revision
+
+    await _seed_rules(session)
+    titles = ["《鸣潮》防沉迷系统说明", "《鸣潮》公平运营声明"]
+    await ingest_items(session, "kuro_notices", [
+        {"platform": "kuro_cn", "entry": {"id": str(8201 + i), "tabTitle": {"zh-Hans": title}}, "detail": None}
+        for i, title in enumerate(titles)
+    ])
+    raws = list(await session.scalars(select(RawContent).order_by(RawContent.id)))
+    for i, raw in enumerate(raws):
+        raw.published_at = utcnow() - timedelta(days=10 - i)
+    old = Event(title=titles[1], category="version_update", summary="错误的混合摘要", summary_status="ai")
+    session.add(old)
+    await session.flush()
+    session.add_all([Evidence(event_id=old.id, raw_content_id=raw.id) for raw in raws])
+    await session.commit()
+
+    changes = await repair(session)
+    assert changes["events_created"] == 1 and changes["events_deactivated"] == 0
+    assert old.is_active and old.title == titles[1] and old.last_updated_at == raws[1].published_at
+    assert old.summary_status == "fallback" and titles[1] in old.summary
+    assert list(await session.scalars(select(Evidence.raw_content_id).where(Evidence.event_id == old.id))) == [raws[1].id]
+    revisions = list(await session.scalars(select(EventRevision)))
+    assert revisions and not any(_business_revision(row) for row in revisions)
+    assert (await repair(session))["revisions_written"] == 0
+    assert (await run_aggregation(session)).events_deactivated == 0
 
 
 async def test_official_recompute_reconciles_stale_evidence(session):

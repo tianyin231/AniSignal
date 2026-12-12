@@ -76,6 +76,8 @@ def _important(event: Event) -> bool:
 
 
 def _business_revision(revision: EventRevision) -> bool:
+    if revision.actor == "repair":
+        return False
     if revision.note.startswith((*_SUMMARY_NOTES, "人工锁定，", "解除锁定，")):
         return False
     if revision.note.startswith("人工编辑字段："):
