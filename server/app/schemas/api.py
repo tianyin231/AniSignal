@@ -373,6 +373,7 @@ class ContentMetricPoint(BaseModel):
 class ContentDetailOut(BaseModel):
     id: int
     community: str = _DEFAULT_COMMUNITY
+    column_key: str | None = None
     news: dict | None = None
     platform: str
     content_type: str

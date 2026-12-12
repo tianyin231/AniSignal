@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { Check, CheckCircle2, Circle, Copy } from 'lucide-vue-next'
+import { Check, CheckCircle2, Circle, Copy, Gift } from 'lucide-vue-next'
 import type { RedeemCodeDto } from '~/composables/usePublicApi'
 import { communityClasses, communityMeta } from '~/composables/useGameSection'
 import { codeServerLabel, codeSourceBadge, formatCodeExpiry } from '~/utils/calendar-state'
 import { copyText } from '~/utils/clipboard'
 
 // 兑换码：官方 + 社区 UP 主双轨抽取，点击复制，支持「已领」个人打卡（访客本地 + 账号同步）
-const props = defineProps<{ codes: RedeemCodeDto[], showCommunity?: boolean }>()
+const props = defineProps<{ codes: RedeemCodeDto[], showCommunity?: boolean, compact?: boolean }>()
 const { isCodeClaimed, toggleCodeClaimed, timezone } = useCalendarState()
 const copied = ref('')
 const hideClaimed = ref(false)
@@ -53,7 +53,9 @@ function sourceBadgeClass(tone: 'official' | 'verified' | 'community') {
   <section v-if="rows.length" id="codes" class="panel px-5 pb-2 pt-4" aria-labelledby="codes-title">
     <div class="flex items-center justify-between gap-2">
       <div class="flex items-baseline gap-2">
-        <h2 id="codes-title" class="text-base font-bold text-ink">兑换码</h2>
+        <h2 id="codes-title" class="flex items-center gap-2 text-base font-bold text-ink">
+          <Gift v-if="compact" :size="18" aria-hidden="true" class="text-accent-ink" />兑换码
+        </h2>
         <span v-if="claimedCount > 0" class="text-[11px] tabular-nums text-muted">
           已领 {{ claimedCount }} / {{ rows.length }}
         </span>
@@ -81,6 +83,7 @@ function sourceBadgeClass(tone: 'official' | 'verified' | 'community') {
         <button
           type="button"
           class="mono inline-flex h-9 max-w-full shrink-0 items-center gap-1.5 rounded-lg px-3 text-sm font-semibold transition-colors"
+          :title="c.code"
           :class="c.claimed
             ? 'bg-chip text-muted line-through hover:bg-chip/80'
             : 'bg-brand-soft text-brand-ink hover:bg-brand/20'"
@@ -92,7 +95,7 @@ function sourceBadgeClass(tone: 'official' | 'verified' | 'community') {
           <Copy v-else :size="13" class="shrink-0 opacity-60" aria-hidden="true" />
         </button>
 
-        <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-xs text-muted">
+        <div class="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted" :class="compact ? 'order-last w-full pt-1' : 'flex-1'">
           <span v-if="c.game" class="rounded px-1.5 py-0.5 text-[10px] font-semibold" :class="c.chip">{{ c.game }}</span>
           <span class="rounded px-1.5 py-0.5 text-[10px] font-semibold" :class="sourceBadgeClass(c.source.tone)">
             {{ c.source.label }}
@@ -109,9 +112,9 @@ function sourceBadgeClass(tone: 'official' | 'verified' | 'community') {
         <button
           type="button"
           class="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition-colors"
-          :class="c.claimed
+          :class="[compact && 'ml-auto', c.claimed
             ? 'border-ok/40 bg-ok/10 text-ok'
-            : 'border-line text-muted hover:border-brand/40 hover:bg-chip hover:text-ink'"
+            : 'border-line text-muted hover:border-brand/40 hover:bg-chip hover:text-ink']"
           :aria-pressed="c.claimed"
           :aria-label="c.claimed ? `取消兑换码 ${c.code} 的已领标记` : `标记兑换码 ${c.code} 为已领`"
           @click="toggleCodeClaimed(c.code, c.community)"

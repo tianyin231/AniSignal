@@ -147,6 +147,13 @@ const hasTopAside = computed(() => Boolean(props.hasGitEditions && topTrending.v
         </div>
 
         <NuxtLink
+          v-if="overview?.has_source_columns"
+          :to="{ path: '/columns', query: { community: topic.key } }"
+          class="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-[10px] bg-card px-3.5 text-xs font-semibold text-ink hover:bg-chip"
+        >
+          <BookOpen :size="14" aria-hidden="true" />来源专栏
+        </NuxtLink>
+        <NuxtLink
           :to="customCreateTo"
           class="inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-brand px-3.5 text-xs font-semibold text-white transition-colors hover:bg-brand-ink"
         >

@@ -202,7 +202,7 @@ export function useActiveChannel() {
       if (pageCommunity.value?.path === route.path) return pageCommunity.value.key
     }
     if (queryKey) return queryKey
-    if (query === 'all' || route.path === '/calendar') return null
+    if (query === 'all' || route.path === '/calendar' || route.path === '/columns') return null
     if (community.value === 'ai' && GAME_ONLY_PATH.test(route.path)) return null
     return community.value
   })

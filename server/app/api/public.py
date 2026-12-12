@@ -40,6 +40,7 @@ from app.schemas.api import (
     StatisticsOverview,
 )
 from app.services.hidden_communities import request_blocks
+from app.services.columns import content_column
 from app.services.html import sanitize_html as _sanitize_html
 from app.services.public_cache import (
     CACHE_PREFIX,
@@ -698,6 +699,7 @@ async def get_content_detail(content_id: int, session: AsyncSession = Depends(ge
     return ContentDetailOut(
         id=raw.id,
         community=raw.community,
+        column_key=await content_column(session, raw, version, source),
         news={k: v for k, v in news.items() if k not in {"content_hash", "content_version"}} if news else None,
         platform=raw.platform,
         content_type=raw.content_type,

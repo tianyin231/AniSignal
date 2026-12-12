@@ -30,6 +30,7 @@ from app.clock import to_naive_utc, utcnow
 from app.communities import feed_community_keys, get_community
 from app.models import ContentSchedule, ContentVersion, RawContent, RedeemCode, Source
 from app.services.ai import ai_available, chat, get_ai_config, record_usage, retry_allowed
+from app.services.urls import safe_link
 
 logger = logging.getLogger(__name__)
 
@@ -220,6 +221,28 @@ def active_redeem_code_conditions(now: datetime | None = None) -> list:
                 func.coalesce(RawContent.published_at, RedeemCode.created_at) >= fresh_cutoff,
             ),
         ),
+    ]
+
+
+async def public_redeem_codes(session: AsyncSession, *conditions) -> list[dict]:
+    """日历和版本专栏共用有效期、来源排序及公开字段。"""
+    rows = await session.execute(
+        select(RedeemCode, RawContent.url, RawContent.published_at)
+        .join(RawContent, RawContent.id == RedeemCode.raw_content_id)
+        .where(*active_redeem_code_conditions(), RedeemCode.community == RawContent.community, *conditions)
+        .order_by((RedeemCode.source_kind == "official").desc(), RedeemCode.source_count.desc(),
+                  RedeemCode.created_at.desc())
+        .limit(40)
+    )
+    return [
+        {
+            "code": code.code, "community": code.community, "expires_at": code.expires_at,
+            "created_at": code.created_at, "published_at": published_at,
+            "source_kind": code.source_kind or "official", "source_count": code.source_count or 1,
+            "server": code.server, "reward": code.reward, "expiry_estimated": bool(code.expiry_estimated),
+            "url": safe_link(url),
+        }
+        for code, url, published_at in rows
     ]
 
 

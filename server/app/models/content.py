@@ -24,6 +24,7 @@ from sqlalchemy.dialects.mysql import MEDIUMTEXT
 
 from app.clock import utcnow
 from app.models.base import Base, DEFAULT_COMMUNITY
+from app.release_tags import release_tag
 
 
 class RawContent(Base):
@@ -96,8 +97,14 @@ class ContentVersion(Base):
     parser_version: Mapped[str] = mapped_column(String(16), default="1")
     # 规则分类结果（None = 未分类），随版本重算
     category: Mapped[str | None] = mapped_column(String(32))
+    release_tag: Mapped[str | None] = mapped_column(String(16), index=True)
 
     raw_content: Mapped[RawContent] = relationship(back_populates="versions")
+
+
+@event.listens_for(ContentVersion, "before_insert")
+def _set_release_tag(_mapper, _connection, target: ContentVersion) -> None:
+    target.release_tag = release_tag(target.title, target.text)
 
 
 class MetricSnapshot(Base):

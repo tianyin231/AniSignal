@@ -20,10 +20,12 @@ os.environ.setdefault("ANISIGNAL_ADMIN_TOKEN", "local-dev")
 os.environ.setdefault("ANISIGNAL_NEWS_UNIFIED_ENABLED", "true")
 
 import uvicorn  # noqa: E402
+from sqlalchemy import inspect  # noqa: E402
 
 from app.config import get_settings  # noqa: E402
 from app.db import engine  # noqa: E402
 from app.models import Base  # noqa: E402
+from app.release_tags import backfill_release_tags  # noqa: E402
 
 
 async def init_db() -> None:
@@ -32,6 +34,13 @@ async def init_db() -> None:
             # 浏览页面的读事务不应阻塞后台采集写入。
             await conn.exec_driver_sql("PRAGMA journal_mode=WAL")
         await conn.run_sync(Base.metadata.create_all)
+        # 本地 SQLite 不走 Alembic，create_all 不会给已有表补列。
+        if engine.dialect.name == "sqlite":
+            columns = await conn.run_sync(lambda db: inspect(db).get_columns("content_versions"))
+            if not any(c["name"] == "release_tag" for c in columns):
+                await conn.exec_driver_sql("ALTER TABLE content_versions ADD COLUMN release_tag VARCHAR(16)")
+                await conn.run_sync(backfill_release_tags)
+                await conn.exec_driver_sql("CREATE INDEX ix_content_versions_release_tag ON content_versions(release_tag)")
 
 
 def main() -> None:

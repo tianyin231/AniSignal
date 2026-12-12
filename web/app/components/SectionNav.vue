@@ -2,36 +2,44 @@
 import { communityHomeTo, communityMeta } from '~/composables/useGameSection'
 
 /**
- * 栏目导航（总览 / 官方动态 / 活动日历 / 事件 / 商品追踪 / 内容库）。
+ * 频道栏目导航。
  * 顶栏只有频道一层，栏目放在内容区首行、随页面滚动；默认插槽放在右侧（如首页的刷新按钮）。
  * 视角：URL 指定分区 → 该分区；聚合首页或 community=all → 全部分区；其余跟随分区状态源。
  */
+const props = defineProps<{ sourceColumn?: boolean }>()
 const route = useRoute()
-const { community } = useGameSection()
+const { community, communities } = useGameSection()
 
 const scope = computed(() => {
   const query = String(route.query.community || '')
   if (communityMeta(query)) return query
-  if (query === 'all' || route.path === '/') return 'all'
+  if (query === 'all' || route.path === '/' || route.path === '/columns') return 'all'
   return community.value
 })
 
 const homeTo = computed(() => communityHomeTo(scope.value))
 const isTopic = computed(() => communityMeta(scope.value)?.domain === 'feed')
+const sourceOnly = computed(() => isTopic.value || props.sourceColumn
+  || (scope.value === 'all' && !communities.value.some(c => c.domain === 'game')))
 
 const links = computed(() => [
   { key: 'home', label: '总览', to: homeTo.value, active: route.path === '/' || route.path === '/ai' },
   ...[
     { path: '/official', label: '官方动态' },
+    { path: '/columns', label: sourceOnly.value ? '来源专栏' : '版本专栏', gameOnly: true },
     { path: '/calendar', label: '活动日历' },
     { path: '/events', label: '事件', gameOnly: true },
     { path: '/products', label: '商品追踪', gameOnly: true },
     { path: '/steam', label: 'Steam', gameOnly: true },
     { path: '/contents', label: '内容库' },
-  ].filter(item => !isTopic.value && !(item.gameOnly && scope.value === 'ai')).map(item => ({
+  ].filter((item) => {
+    if (item.path === '/columns') return scope.value !== 'ai' && communities.value.some(c => c.domain !== 'news')
+    return !isTopic.value && !(item.gameOnly && scope.value === 'ai')
+  }).map(item => ({
     key: item.path,
     label: item.label,
-    to: { path: item.path, query: { community: scope.value } },
+    to: { path: item.path, query: item.path === '/columns' && props.sourceColumn
+      ? { community: scope.value, column: route.query.column } : { community: scope.value } },
     active: route.path.startsWith(item.path),
   })),
 ])

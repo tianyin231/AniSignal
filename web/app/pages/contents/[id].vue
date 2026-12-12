@@ -159,6 +159,14 @@ useSeoMeta({
           <span class="font-medium text-ink-2">{{ platformMeta[d.platform as Platform]?.label ?? d.platform }}</span>
         </span>
         <span class="chip bg-chip text-muted">{{ contentTypeLabels[d.content_type] ?? d.content_type }}</span>
+        <NuxtLink
+          v-if="d.column_key"
+          :to="{ path: '/columns', query: { community: d.community, column: d.column_key } }"
+          class="chip whitespace-nowrap bg-accent-soft font-semibold text-accent-ink hover:underline"
+        >
+          <BookOpen :size="13" aria-hidden="true" />
+          {{ d.column_key.includes(':v') ? d.column_key.split(':v')[1] + ' 版本专栏' : '来源专栏' }}
+        </NuxtLink>
         <span v-if="!isGitRepo && d.identity !== 'unknown'" :class="identityMeta[d.identity as Identity]?.text">{{ identityMeta[d.identity as Identity]?.label ?? d.identity }}</span>
         <span v-if="d.repo_meta?.language" class="inline-flex items-center gap-1.5 rounded-md bg-chip px-2 py-0.5 font-medium text-ink-2">
           <span class="size-2 rounded-full" :style="{ backgroundColor: languageColor(d.repo_meta.language) }" aria-hidden="true" />

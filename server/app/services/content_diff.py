@@ -85,6 +85,7 @@ class RevisionSummary:
     revision_count: int = 0
     has_source_revision: bool = False
     latest_version: int = 1
+    last_revision_at: datetime | None = None
 
 
 def version_origin(parser_version: str | None) -> str:
@@ -487,6 +488,7 @@ def summarize_versions(
         revision_count=len(revisions),
         has_source_revision=any(item.origin == "source" for item in revisions),
         latest_version=latest_version,
+        last_revision_at=revisions[-1].parsed_at,
     )
 
 

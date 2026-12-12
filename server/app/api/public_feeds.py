@@ -2,14 +2,16 @@
 
 from collections import Counter
 from datetime import timedelta
+from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
 from app.api.public import (
     COMMUNITY_AGGREGATE_QUERY,
+    MAX_PUBLIC_OFFSET,
     PUBLIC_CACHE_SECONDS,
     _excerpt,
     _latest_metrics,
@@ -19,6 +21,7 @@ from app.clock import utcnow
 from app.communities import COMMUNITIES, CommunityOrAllSlug, CommunitySlug
 from app.db import get_session
 from app.models import CollectTarget, ContentVersion, RawContent, Source
+from app.services.columns import column_archive, has_source_columns
 from app.services.hidden_communities import request_blocks
 from app.services.public_cache import CACHE_PREFIX, cached_dict
 from app.services.urls import safe_link, safe_media_url
@@ -26,6 +29,27 @@ from app.services.urls import safe_link, safe_media_url
 router = APIRouter(prefix="/api")
 
 _STEAM_CACHE_HOURS = frozenset({24, 72, 168, 720})
+
+
+@router.get("/columns")
+async def columns(
+    request: Request,
+    community: CommunityOrAllSlug = COMMUNITY_AGGREGATE_QUERY,
+    column: str | None = Query(default=None, min_length=1, max_length=48),
+    q: str = Query(default="", max_length=100),
+    channel: Literal["all", "official", "community"] = "all",
+    order: Literal["asc", "desc"] = "desc",
+    limit: int = Query(default=30, ge=1, le=60),
+    offset: int = Query(default=0, ge=0, le=MAX_PUBLIC_OFFSET),
+    session: AsyncSession = Depends(get_session),
+):
+    archive = await column_archive(
+        session, community, request_blocks(request).scoped(community), column=column,
+        channel=channel, order=order, offset=offset, limit=limit, q=q.strip(),
+    )
+    if archive is None:
+        raise HTTPException(404, "专栏不存在或当前不可见")
+    return archive
 
 
 @router.get("/feeds/overview")
@@ -179,6 +203,8 @@ async def feed_overview(
         meta = COMMUNITIES.get(community)
         return {
             "community": community,
+            "has_source_columns": bool(meta and meta.active and meta.domain == "feed"
+                                       and await has_source_columns(session, community)),
             "total_count": total_count,
             "recent_24h_count": recent_24h,
             "brief_count": brief_count,

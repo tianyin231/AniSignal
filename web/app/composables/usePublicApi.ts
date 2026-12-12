@@ -50,6 +50,7 @@ export interface FeedOverviewItem {
 
 export interface FeedOverview {
   community: string
+  has_source_columns: boolean
   total_count: number
   recent_24h_count: number
   brief_count: number
@@ -430,6 +431,7 @@ export interface ContentMetricPoint {
 
 export interface ContentDetail {
   id: number
+  column_key?: string | null
   community: string
   news: { headline: string; summary: string; kind: 'report' | 'rumor' } | null
   platform: string

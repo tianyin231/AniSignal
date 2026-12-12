@@ -12,10 +12,13 @@ const route = useRoute()
 const requestUrl = useRequestURL()
 const { siteUrl } = useRuntimeConfig().public
 const baseUrl = computed(() => (siteUrl || requestUrl.origin).replace(/\/+$/, ''))
-// 规范地址保留分区；页码、筛选和搜索词都归并到同一页
+// 分区和独立专栏各有规范地址；去掉页码、筛选和搜索词。
 const canonical = computed(() => {
-  const community = route.query.community
-  return `${baseUrl.value}${route.path}${typeof community === 'string' && community ? `?community=${encodeURIComponent(community)}` : ''}`
+  const { community, column } = route.query
+  const query = new URLSearchParams()
+  if (typeof community === 'string' && community) query.set('community', community)
+  if (route.path === '/columns' && typeof column === 'string' && column) query.set('column', column)
+  return baseUrl.value + route.path + (query.size ? '?' + query : '')
 })
 useHead({
   titleTemplate: title => !title ? 'AniSignal · 让重要的变化，找到你' : title.includes('AniSignal') ? title : `${title} · AniSignal`,
