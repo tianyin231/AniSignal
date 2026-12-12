@@ -344,14 +344,6 @@ onBeforeUnmount(() => {
       部分内容暂时加载失败。<button type="button" class="ml-1 underline" :disabled="refreshing" @click="refreshHome">重新加载</button>
     </section>
 
-    <HomeChangesList
-      :key="homeCommunity"
-      :calendar="calendarData"
-      :changes="changesData"
-      :now="referenceTime"
-      :show-community="aggregate"
-    />
-
     <!-- 精选大图 16:9 定高，右栏最后一张卡吸收余量保持底边对齐 -->
     <div v-if="featuredHighlights.length" class="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <FeaturedHero :items="featuredHighlights" :show-community="aggregate" />
@@ -383,6 +375,15 @@ onBeforeUnmount(() => {
       :entries="calendarData?.ongoing ?? []"
       :now="referenceTime"
       :calendar-scope="homeCommunity"
+      :show-community="aggregate"
+    />
+
+    <HomeChangesList
+      :key="homeCommunity"
+      class="mt-10"
+      :calendar="calendarData"
+      :changes="changesData"
+      :now="referenceTime"
       :show-community="aggregate"
     />
 

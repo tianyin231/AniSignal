@@ -17,7 +17,7 @@ const visible = computed(() => expanded.value ? items.value : items.value.slice(
 </script>
 
 <template>
-  <section v-if="items.length" aria-labelledby="changes-heading" class="panel mb-5 px-4 sm:px-5 lg:flex lg:items-start lg:gap-6">
+  <section v-if="items.length" aria-labelledby="changes-heading" class="panel px-4 sm:px-5 lg:flex lg:items-start lg:gap-6">
     <header class="flex shrink-0 items-center justify-between pt-3.5 lg:w-24 lg:flex-col lg:items-start lg:pb-3.5">
       <h2 id="changes-heading" class="text-base font-bold text-ink">近期变化</h2>
       <button
