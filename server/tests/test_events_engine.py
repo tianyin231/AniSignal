@@ -334,6 +334,9 @@ def test_announcement_groups_respect_titles_decisions_and_entire_window():
     for item in series:
         item.source_external_id = "official"
     assert len(cluster_announcements(series)) == 4
+    overview = row(5, "Version 4.8 Special Program")
+    overview.platform = "youtube"
+    assert len(cluster_announcements([*series[2:], overview], [(3, 5), (4, 5)])) == 2
     repost = row(5, series[1].title)
     repost.source_external_id = "official"
     assert len(cluster_announcements([series[1], repost])) == 1

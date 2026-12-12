@@ -219,6 +219,11 @@ def _normalize_title(title: str) -> str:
     return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", value)
 
 
+def _same_account(left: ContentRow, right: ContentRow) -> bool:
+    return (left.platform == right.platform and bool(left.source_external_id)
+            and left.source_external_id == right.source_external_id)
+
+
 def _shared_title(left: ContentRow, right: ContentRow) -> bool:
     """同一账号常以同一版本名连续发布 PV、商店和回顾，不能凭局部重合归并。"""
     a = _normalize_title(left.title)
@@ -229,10 +234,8 @@ def _shared_title(left: ContentRow, right: ContentRow) -> bool:
         return True
     if a.isascii() or b.isascii():
         return False
-    same_account = (left.platform == right.platform and left.source_external_id
-                    and left.source_external_id == right.source_external_id)
     updates = ("更新", "修订", "补充")
-    if same_account and not (a.endswith(updates) or b.endswith(updates)):
+    if _same_account(left, right) and not (a.endswith(updates) or b.endswith(updates)):
         return False
     if any((word in a) != (word in b) for word in ("预告", "回顾")):
         return False
@@ -313,6 +316,11 @@ def _compatible_groups(left: list[ContentRow], right: list[ContentRow], blocked:
         return False
     right_ids = {row.raw_id for row in right}
     if any(not right_ids.isdisjoint(blocked.get(row.raw_id, ())) for row in left):
+        return False
+    # 跨语言的一条概览可能同时提到整场节目及回顾，不能把同一账号的独立发布串起来。
+    if len(left) + len(right) > 2 and any(
+        _same_account(a, b) and not _shared_title(a, b) for a in left for b in right
+    ):
         return False
     rows = left + right
     specific = {r.category for r in rows if r.category in ANNOUNCE_CATEGORIES} - {Category.OFFICIAL_ANNOUNCE}
