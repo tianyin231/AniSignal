@@ -19,8 +19,8 @@ const [
   { data: productData, error },
   { data: signalData, error: signalsError, refresh: refreshSignals },
 ] = await Promise.all([productRequest, signalsRequest])
-if (error.value) throw createError({ statusCode: error.value.statusCode || 503, statusMessage: error.value.statusCode === 404 ? '商品不存在' : '商品暂时加载失败，请稍后重试', fatal: true })
-if (!productData.value) throw createError({ statusCode: 404, statusMessage: '商品不存在', fatal: true })
+if (error.value) throw createError({ statusCode: error.value.statusCode || 503, message: error.value.statusCode === 404 ? '商品不存在' : '商品暂时加载失败，请稍后重试', fatal: true })
+if (!productData.value) throw createError({ statusCode: 404, message: '商品不存在', fatal: true })
 const lastProduct = shallowRef(productData.value!)
 watch(productData, value => { if (value) lastProduct.value = value })
 const product = computed(() => productData.value ?? lastProduct.value)

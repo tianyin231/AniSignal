@@ -28,8 +28,8 @@ const { api } = usePublicApi()
 const { data: detail, error } = await useAsyncData(() => `content-${route.params.id}`, (_app, { signal }) =>
   api<ContentDetail>(`/api/contents/${route.params.id}`, { signal }),
 )
-if (error.value) throw createError({ statusCode: error.value.statusCode || 503, statusMessage: error.value.statusCode === 404 ? '内容不存在' : '内容暂时加载失败，请稍后重试', fatal: true })
-if (!detail.value) throw createError({ statusCode: 404, statusMessage: '内容不存在', fatal: true })
+if (error.value) throw createError({ statusCode: error.value.statusCode || 503, message: error.value.statusCode === 404 ? '内容不存在' : '内容暂时加载失败，请稍后重试', fatal: true })
+if (!detail.value) throw createError({ statusCode: 404, message: '内容不存在', fatal: true })
 usePageCommunity(() => detail.value?.community)
 
 const d = computed(() => detail.value!)

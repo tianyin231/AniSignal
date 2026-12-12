@@ -11,9 +11,9 @@ const { api } = usePublicApi()
 const { data: raw, error } = await useAsyncData(() => `event-${route.params.id}`, (_app, { signal }) =>
   api<ApiEvent>(`/api/events/${route.params.id}`, { signal }),
 )
-if (error.value) throw createError({ statusCode: error.value.statusCode || 503, statusMessage: error.value.statusCode === 404 ? '事件不存在' : '事件暂时加载失败，请稍后重试', fatal: true })
+if (error.value) throw createError({ statusCode: error.value.statusCode || 503, message: error.value.statusCode === 404 ? '事件不存在' : '事件暂时加载失败，请稍后重试', fatal: true })
 if (!raw.value)
-  throw createError({ statusCode: 404, statusMessage: '事件不存在', fatal: true })
+  throw createError({ statusCode: 404, message: '事件不存在', fatal: true })
 
 const event = computed(() => toAppEvent(raw.value!))
 // 顶栏高亮事件所属分区，而不是上次浏览的分区
