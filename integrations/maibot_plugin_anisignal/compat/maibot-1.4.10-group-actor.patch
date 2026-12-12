@@ -1,0 +1,153 @@
+--- a/src/maisaka/reasoning_engine.py
++++ b/src/maisaka/reasoning_engine.py
+@@ -28,6 +28,7 @@
+ from src.common.logger import get_logger
+ from src.common.prompt_i18n import load_prompt
+ from src.config.config import global_config
++from src.core.local_operator import is_plugin_relayed
+ from src.core.tooling import (
+     ToolAvailabilityContext,
+     ToolContentItem,
+@@ -214,6 +215,8 @@
+     tool_result_summaries: list[str] = field(default_factory=list)
+     tool_monitor_results: list[dict[str, Any]] = field(default_factory=list)
+     reply_delivery_notice: str = ""
++    anisignal_anchor: Optional[SessionMessage] = None
++    anisignal_write_allowed: bool = False
+ 
+ 
+ @dataclass(frozen=True, slots=True)
+@@ -1300,7 +1303,8 @@
+                             self._force_reply_without_tools = True
+ 
+                         cycle_detail, round_text = await self._start_cycle_round(round_index)
+-                        state = CycleRuntimeState()
++                        anchor, write_allowed = self._select_anisignal_anchor(cached_messages)
++                        state = CycleRuntimeState(anisignal_anchor=anchor, anisignal_write_allowed=write_allowed)
+                         try:
+                             await self._refresh_visual_placeholders_for_cycle(cycle_detail)
+                             await self._post_process_chat_history_after_cycle(cycle_detail, consume_references=False)
+@@ -1828,9 +1832,40 @@
+             platform=str(getattr(chat_stream, "platform", "") or "").strip(),
+         )
+ 
++    def _select_anisignal_anchor(
++        self, messages: Sequence[SessionMessage],
++    ) -> tuple[Optional[SessionMessage], bool]:
++        """Pin group tool identity to the inbound batch used by this Planner round."""
++        stream = self._runtime.chat_stream
++        if not stream.is_group_session or not messages:
++            return None, False
++
++        received = []
++        for message in messages:
++            info = message.message_info
++            if (
++                message.session_id == self._runtime.session_id
++                and message.platform == stream.platform
++                and info.group_info is not None and str(info.group_info.group_id) == str(stream.group_id)
++                and info.user_info.user_id and str(info.user_info.user_id) != str(message.account_id)
++                and not message.is_notify and not is_plugin_relayed(info.additional_config)
++            ):
++                received.append(message)
++
++        mentions = [message for message in received if message.is_at]
++        mentioned_by = {str(message.message_info.user_info.user_id) for message in mentions}
++        authors = {str(message.message_info.user_info.user_id) for message in received}
++        if len(mentioned_by) == 1:
++            anchor = mentions[-1]
++            return anchor, len(authors) == 1 and anchor is messages[-1]
++        if not mentions and len(authors) == 1 and received[-1] is messages[-1]:
++            return received[-1], False
++        return None, False
++
+     def _build_tool_execution_context(
+         self,
+         latest_thought: str,
++        state: Optional[CycleRuntimeState] = None,
+     ) -> ToolExecutionContext:
+         """构造统一工具执行上下文。
+ 
+@@ -1850,6 +1885,10 @@
+             group_id=str(getattr(chat_stream, "group_id", "") or "").strip(),
+             user_id=str(getattr(chat_stream, "user_id", "") or "").strip(),
+             platform=str(getattr(chat_stream, "platform", "") or "").strip(),
++            metadata={
++                "anisignal_anchor": state.anisignal_anchor,
++                "anisignal_write_allowed": state.anisignal_write_allowed,
++            } if state is not None and state.anisignal_anchor is not None else {},
+         )
+ 
+     @staticmethod
+@@ -2467,7 +2506,7 @@
+                 await self._emit_planner_progress(cycle_detail, state, tool_monitor_results, next_call_id)
+             return False, "", tool_result_summaries, tool_monitor_results
+ 
+-        execution_context = self._build_tool_execution_context(latest_thought)
++        execution_context = self._build_tool_execution_context(latest_thought, state)
+         availability_context = self._build_tool_availability_context()
+         tool_spec_map = {
+             tool_spec.name: tool_spec
+--- a/src/plugin_runtime/component_query.py
++++ b/src/plugin_runtime/component_query.py
+@@ -9,6 +9,7 @@
+ from copy import deepcopy
+ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, Optional, Tuple, cast
+ 
++from src.common.data_models.message_component_data_model import AtComponent, TextComponent
+ from src.common.logger import get_logger
+ from src.core.local_operator import is_local_operator
+ from src.core.plugin_usage import can_use_plugin
+@@ -723,6 +724,43 @@
+             )
+         return content_items
+ 
++    @staticmethod
++    def _add_anisignal_group_context(
++        tool_name: str, context: Optional[ToolExecutionContext], payload: Dict[str, Any],
++    ) -> None:
++        payload.pop("_anisignal_trigger", None)
++        if context is None or not context.is_group_chat:
++            return
++        anchor = context.metadata.get("anisignal_anchor")
++        if anchor is None:
++            return
++        write_allowed = context.metadata.get("anisignal_write_allowed") is True
++        read_only = tool_name in {"anisignal_query", "anisignal_expand", "anisignal_session_info"}
++        read_only |= (tool_name, payload.get("action", "")) in (
++            ("anisignal_subscription", ""), ("anisignal_subscription", "view"),
++            ("anisignal_reminder", ""), ("anisignal_reminder", "list"),
++        )
++        if not (read_only or write_allowed):
++            return
++        payload["user_id"] = str(anchor.message_info.user_info.user_id)
++        if tool_name != "anisignal_push":
++            return
++        segments = anchor.raw_message.components
++        mentions_bot = bool(anchor.account_id) and any(
++            isinstance(segment, AtComponent) and segment.target_user_id == anchor.account_id for segment in segments
++        )
++        if not mentions_bot or not all(
++            isinstance(segment, TextComponent)
++            or isinstance(segment, AtComponent) and segment.target_user_id == anchor.account_id
++            for segment in segments
++        ):
++            return
++        payload["_anisignal_trigger"] = {
++            "message_id": str(anchor.message_id or ""),
++            "text": "".join(segment.text for segment in segments if isinstance(segment, TextComponent)),
++            "addressed": True,
++        }
++
+     async def invoke_tool_as_tool(
+         self,
+         invocation: ToolInvocation,
+@@ -772,6 +810,8 @@
+                                              session_id=context.session_id)
+         # 保留字段覆盖调用参数，插件无法从模型参数选择任意聊天权限。
+         invoke_payload["_file_scope"] = file_scope
++        if tool_entry.plugin_id == "tianyin231.anisignal":
++            self._add_anisignal_group_context(tool_entry.name, context, invoke_payload)
+ 
+         try:
+             response = await supervisor.invoke_plugin(

@@ -1,0 +1,936 @@
+"""验证 MaiBot 插件的配置转换、模板与卡片渲染、投递幂等、工具隔离、钩子裁剪与 WebUI 协议。"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import re
+import sys
+from types import ModuleType, SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+pytestmark = pytest.mark.filterwarnings("ignore:__package__ != __spec__.parent:DeprecationWarning")
+
+PLUGIN_DIR = Path(__file__).parents[2] / "integrations" / "maibot_plugin_anisignal"
+
+
+@pytest.fixture
+def maibot_pkg(monkeypatch, request, tmp_path):
+    """以假 maibot_sdk 加载 MaiBot 插件包，隔离宿主机环境。"""
+
+    def make_module(name: str, **attrs):
+        mod = ModuleType(name)
+        mod.__dict__.update(attrs)
+        monkeypatch.setitem(sys.modules, name, mod)
+        return mod
+
+    def decorator(*args, **kwargs):
+        def wrap(fn):
+            fn._decorator_args = (args, kwargs)
+            return fn
+
+        return wrap
+
+    class BaseConfig:
+        pass
+
+    class DummyWidget:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    class DummyWidgetState:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    class DummyPlugin:
+        def __init__(self):
+            self.ctx = None
+            self.config = SimpleNamespace(
+                plugin=SimpleNamespace(enabled=True, config_version="1.0.0"),
+                connection=SimpleNamespace(
+                    base_url="https://anisignal.xyz",
+                    tools_key="",
+                    card_font_path="",
+                    platforms=["qq"],
+                ),
+            )
+
+    class DummyParamInfo:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    make_module(
+        "aiohttp",
+        ClientError=ConnectionError,
+        ClientSession=object,
+        ClientTimeout=lambda **kw: kw,
+        ThreadedResolver=object,
+    )
+    make_module(
+        "maibot_sdk",
+        API=decorator,
+        Command=decorator,
+        ConfigWidget=DummyWidget,
+        ConfigWidgetState=DummyWidgetState,
+        Field=lambda *a, **kw: kw.get("default"),
+        HomeCard=decorator,
+        HookHandler=decorator,
+        MaiBotPlugin=DummyPlugin,
+        PluginConfigBase=BaseConfig,
+        Tool=decorator,
+    )
+    make_module(
+        "maibot_sdk.types",
+        ErrorPolicy=SimpleNamespace(SKIP="skip"),
+        HookMode=SimpleNamespace(BLOCKING="blocking", OBSERVE="observe"),
+        HookOrder=SimpleNamespace(EARLY="early", NORMAL="normal"),
+        ToolParameterInfo=DummyParamInfo,
+        ToolParamType=SimpleNamespace(STRING="string", INTEGER="integer", BOOLEAN="boolean"),
+    )
+
+    pkg_name = "maibot_plugin_under_test"
+    package = ModuleType(pkg_name)
+    package.__path__ = [str(PLUGIN_DIR)]
+    monkeypatch.setitem(sys.modules, pkg_name, package)
+    request.addfinalizer(
+        lambda: [
+            sys.modules.pop(name, None)
+            for name in list(sys.modules)
+            if name == pkg_name or name.startswith(pkg_name + ".")
+        ]
+    )
+
+    cfg_mod = __import__(f"{pkg_name}.configuration", fromlist=["configuration"])
+    tpl_mod = __import__(f"{pkg_name}.notification_template", fromlist=["notification_template"])
+    card_mod = __import__(f"{pkg_name}.card", fromlist=["card"])
+    client_mod = __import__(f"{pkg_name}.client", fromlist=["client"])
+    plugin_mod = __import__(f"{pkg_name}.plugin", fromlist=["plugin"])
+
+    plugin = plugin_mod.create_plugin()
+    data_dir = tmp_path / "data"
+    runtime_dir = tmp_path / "runtime"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+
+    plugin.ctx = SimpleNamespace(
+        paths=SimpleNamespace(data_dir=data_dir, runtime_dir=runtime_dir),
+        logger=SimpleNamespace(
+            info=lambda *a, **k: None,
+            warning=lambda *a, **k: None,
+            debug=lambda *a, **k: None,
+            error=lambda *a, **k: None,
+        ),
+        send=SimpleNamespace(
+            text=AsyncMock(return_value=True),
+            image=AsyncMock(return_value=True),
+            hybrid=AsyncMock(return_value=True),
+        ),
+        chat=SimpleNamespace(
+            get_all_streams=AsyncMock(return_value=[]),
+            get_stream_by_group_id=AsyncMock(return_value=None),
+            get_stream_by_user_id=AsyncMock(return_value=None),
+            open_session=AsyncMock(return_value=None),
+        ),
+        llm=SimpleNamespace(
+            generate=AsyncMock(return_value={"response": "有新情报来啦！"}),
+            get_available_models=AsyncMock(return_value=["utils-fast", "replyer-main"]),
+        ),
+        personality=SimpleNamespace(
+            get_current=AsyncMock(return_value={"nickname": "麦麦", "group_prompt": "活泼直爽的群友语气"})
+        ),
+        maisaka=SimpleNamespace(
+            reply=SimpleNamespace(generate=AsyncMock(return_value={"text": "麦麦帮你整理好啦～"}))
+        ),
+    )
+    plugin.client = SimpleNamespace(
+        start=AsyncMock(),
+        close=AsyncMock(),
+        api=AsyncMock(return_value={"ok": True}),
+        query=AsyncMock(return_value=({"text": "今日速报正文", "items": [{"title": "新版本"}]}, True)),
+        fetch_image_base64=AsyncMock(return_value=base64.b64encode(b"fake-img").decode("ascii")),
+        fetch_latest_version=AsyncMock(return_value=cfg_mod.VERSION),
+    )
+    return SimpleNamespace(
+        plugin=plugin,
+        cfg=cfg_mod,
+        tpl=tpl_mod,
+        card=card_mod,
+        client=client_mod,
+        mod=plugin_mod,
+    )
+
+
+def test_manifest_and_webui_schema_contract(maibot_pkg):
+    manifest = json.loads((PLUGIN_DIR / "_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["manifest_version"] == 2
+    assert manifest["id"] == maibot_pkg.cfg.PLUGIN_ID
+    assert manifest["version"] == maibot_pkg.cfg.VERSION
+    assert manifest["host_application"]["min_version"] == "1.4.4"
+    assert maibot_pkg.client.LATEST_MANIFEST_URL == (
+        "https://raw.githubusercontent.com/tianyin231/MaiBot_Plugin_AniSignal/HEAD/_manifest.json"
+    )
+    assert (PLUGIN_DIR / manifest["changelog"]).is_file()
+    icon = manifest["display"]["icon"]
+    assert icon["type"] == "local"
+    assert (PLUGIN_DIR / icon["value"]).read_bytes() == (PLUGIN_DIR.parents[1] / "web/public/icon.png").read_bytes()
+    for required_cap in (
+        "send.text",
+        "send.image",
+        "send.hybrid",
+        "chat.get_all_streams",
+        "chat.open_session",
+        "llm.generate",
+        "personality.get_current",
+        "maisaka.reply.generate",
+    ):
+        assert required_cap in manifest["capabilities"]
+
+    webui = json.loads((PLUGIN_DIR / "webui.json").read_text(encoding="utf-8"))
+    assert webui["schema_version"] == 2
+    assert "custom_pages" in webui["required_capabilities"]
+    assert len(webui["pages"]) == 1
+    page = webui["pages"][0]
+    assert page["mode"] == "custom"
+    assert "document" not in page
+    html_path = PLUGIN_DIR / page["entry"]
+    assert html_path.is_file()
+    html_text = html_path.read_text(encoding="utf-8")
+    # 严格符合 MaiBot 沙箱 CSP：不得引入外部脚本/样式或直连 fetch。
+    assert "<script src=" not in html_text
+    assert '<link rel="stylesheet"' not in html_text
+    assert "window.maibot.query" in html_text
+    assert "window.maibot.action" in html_text
+
+
+def test_umo_helpers_and_configuration_roundtrip(maibot_pkg):
+    cfg = maibot_pkg.cfg
+    assert cfg.build_umo("qq", group_id="123456") == "maibot_qq:GroupMessage:123456"
+    assert cfg.build_umo("maibot_qq", user_id="98765") == "maibot_qq:FriendMessage:98765"
+    assert cfg.parse_umo("maibot_qq:GroupMessage:123456") == ("qq", "group", "123456")
+    assert cfg.parse_umo("qq:FriendMessage:98765") == ("qq", "private", "98765")
+
+    imported = cfg.to_plugin_target({"name": "旧群", "umo": "qq:GroupMessage:98765", "calendar_kinds": []})
+    normalized, errors = cfg.normalize_view_target(imported, 0)
+    assert errors == []
+    restored = cfg.to_server_target(normalized)
+    assert restored["communities"] is None and restored["community"] == "all"
+    assert restored["calendar_kinds"] == []
+    second = {**imported, "umo": "maibot_qq:GroupMessage:98765"}
+    _, errors = cfg.normalize_view_configuration({"targets": [imported, second]}, cfg.default_config())
+    assert any("会话标识重复" in error for error in errors)
+    assert cfg.parse_umo("invalid") is None
+
+    current = cfg.default_config()
+    current["tools_key"] = "secret-token-1234567890"
+    updates, errors = cfg.normalize_view_configuration(
+        {
+            "base_url": "http://anisignal.xyz/",
+            "tools_key": "",
+            "platforms": "qq, discord",
+            "targets": [
+                {
+                    "name": "测试群",
+                    "umo": "maibot_qq:GroupMessage:10001",
+                    "enabled": True,
+                    "subscription": {
+                        "scope_mode": "channels",
+                        "channels": ["wuwa:official:bilibili", "ai:news"],
+                        "custom_feed_ids": [12],
+                        "keywords": ["卡提希娅"],
+                    },
+                    "notifications": {
+                        "daily_enabled": True,
+                        "daily_time": "08:30",
+                        "updates_enabled": True,
+                        "revisions_enabled": True,
+                        "max_images": 3,
+                    },
+                    "interaction": {
+                        "tools": ["digest", "news", "revisions"],
+                        "chat_controls": True,
+                        "manager_ids": ["111222"],
+                        "reminders_enabled": True,
+                    },
+                }
+            ],
+        },
+        current,
+    )
+    assert errors == []
+    assert updates["base_url"] == "https://anisignal.xyz"
+    assert "tools_key" not in updates  # 留空不覆盖原密钥
+    assert updates["platforms"] == ["qq", "discord"]
+
+    server_target = cfg.to_server_target(updates["targets"][0])
+    assert server_target["delivery_mode"] == "astrbot"
+    assert server_target["channels"] == ["wuwa:official:bilibili", "ai:news"]
+    assert server_target["revisions_enabled"] is True
+    assert server_target["custom_feed_ids"] == [12]
+    assert "presentation" not in server_target
+
+    restored = cfg.to_plugin_target(server_target)
+    assert restored["umo"] == "maibot_qq:GroupMessage:10001"
+    assert restored["subscription"]["channels"] == ["wuwa:official:bilibili", "ai:news"]
+    assert restored["notifications"]["revisions_enabled"] is True
+
+    # 动态目录能自动识别服务端新建自定义分区。
+    cat = cfg.build_catalog_view(
+        {
+            "channels": {
+                "wuwa:official:bilibili": "鸣潮 · 官方 · B站",
+                "mygame:official:web": "自建游戏 · 官方 · 官网",
+            },
+            "custom_feeds": [{"id": 9, "name": "官网更新", "kind": "page_watch", "owned": True}],
+            "custom_presets": {},
+        }
+    )
+    group_ids = [g["id"] for g in cat["channel_groups"]]
+    assert "wuwa" in group_ids
+    assert "mygame" in group_ids
+    assert cat["custom_feeds"][0]["label"] == "官网更新 · 单页变更 · 我的监控"
+
+
+def test_notification_template_and_card_rendering(maibot_pkg):
+    tpl = maibot_pkg.tpl
+    row = {
+        "kind": "daily",
+        "body": "正文含 {images} 字面量",
+        "max_images": 2,
+        "images": ["https://img.example/1.png", "https://img.example/2.png"],
+        "brief": {
+            "mode": "daily",
+            "title": "今日速报",
+            "date": "2026-12-10 08:00",
+            "items": [
+                {
+                    "community": "wuwa",
+                    "community_label": "鸣潮",
+                    "title": "2.4 版本前瞻公布",
+                    "summary": "官方公布前瞻直播时间与新角色。",
+                    "published_label": "08:00",
+                    "sources": [
+                        {
+                            "title": "2.4 前瞻",
+                            "source": "B站官号",
+                            "url": "https://example.com/1",
+                            "text": "详细长文快照",
+                            "image": "https://img.example/1.png",
+                            "published_at": "2026-12-10T00:00:00+00:00",
+                        }
+                    ],
+                }
+            ],
+        },
+    }
+    msg = tpl.render_notification(
+        row,
+        {
+            "notification_template": "{intro}\n{items}\n{details_hint}",
+            "notification_item_template": "{index}. {title}\n{images}",
+            "show_details_hint": True,
+        },
+        intro="早安！",
+    )
+    assert msg.customized is True
+    assert any(isinstance(p, tpl.NotificationImage) and p.url == "https://img.example/1.png" for p in msg.parts)
+    assert "查看详情：/展开 1" in msg.text
+
+    # 验证未转义的 {images} 不会被当作指令展开。
+    default_msg = tpl.render_notification(row, {}, intro="早安")
+    assert "{images}" in default_msg.text
+    assert default_msg.customized is False
+
+    # 若本机存在中文字体，验证卡片输出有效 PNG 字节流。
+    font = maibot_pkg.card.find_chinese_font()
+    if font:
+        b64 = maibot_pkg.card.render_brief_card_base64(row["brief"], detail_hint="查看详情：/展开 1")
+        raw = base64.b64decode(b64)
+        assert raw.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_discover_streams_and_outbox_delivery_idempotency(maibot_pkg):
+    p = maibot_pkg.plugin
+    p.ctx.chat.get_all_streams.return_value = [
+        {
+            "stream_id": "stream-group-1",
+            "platform": "qq",
+            "group_id": "888001",
+            "group_name": "二游情报群",
+            "is_group_session": True,
+        },
+        {
+            "stream_id": "stream-dm-1",
+            "platform": "qq",
+            "user_id": "555001",
+            "user_nickname": "小明",
+            "is_group_session": False,
+        },
+    ]
+
+    streams = asyncio.run(p.discover_streams())
+    assert len(streams) == 2
+    assert streams[0]["umo"] == "maibot_qq:GroupMessage:888001"
+    assert streams[0]["name"] == "二游情报群"
+    assert streams[1]["umo"] == "maibot_qq:FriendMessage:555001"
+    assert streams[1]["name"] == "小明的私聊"
+
+    # 测试正常推送：人格开场 + 文本 + 附图走 hybrid，回执 accepted。
+    p.settings["targets"] = [
+        maibot_pkg.cfg.default_target(
+            {
+                "name": "二游情报群",
+                "umo": "maibot_qq:GroupMessage:888001",
+                "enabled": True,
+                "presentation": {"notification_style": "persona", "notification_format": "text"},
+            }
+        )
+    ]
+    delivery = {
+        "id": 42,
+        "receipt": "rcpt-42",
+        "umo": "maibot_qq:GroupMessage:888001",
+        "kind": "updates",
+        "body": "鸣潮官方发布新 PV",
+        "images": ["https://img.example/pv.png"],
+        "max_images": 2,
+        "brief": {"mode": "updates", "items": [{"title": "新 PV"}]},
+    }
+    asyncio.run(p.send_delivery(delivery))
+    assert p.ctx.send.hybrid.await_count == 1
+    sent_segments = p.ctx.send.hybrid.await_args.args[0]
+    assert sent_segments[0]["type"] == "text"
+    assert "有新情报来啦！" in sent_segments[0]["content"]
+    assert sent_segments[1]["type"] == "image"
+    complete_call = p.client.api.await_args_list[-1]
+    assert complete_call.args[2] == "/outbox/42/complete"
+    assert complete_call.args[3]["status"] == "accepted"
+    assert p.pending_ack is None
+    assert p.last_briefs["maibot_qq:GroupMessage:888001"]["delivery_id"] == 42
+
+    # 测试发送中途抛异常：必须上报 unknown，绝不二次重发。
+    p.ctx.send.hybrid.reset_mock()
+    p.ctx.send.hybrid.side_effect = RuntimeError("socket closed mid-write")
+    delivery_uncertain = {**delivery, "id": 43, "receipt": "rcpt-43"}
+    asyncio.run(p.send_delivery(delivery_uncertain))
+    assert p.ctx.send.hybrid.await_count == 1
+    last_call = p.client.api.await_args_list[-1]
+    assert last_call.args[2] == "/outbox/43/complete"
+    assert last_call.args[3]["status"] == "unknown"
+    error = last_call.args[3]["error"]
+    assert "准备" in error and "附图 1 张" in error and "RuntimeError" in error
+    assert "socket closed" not in error and "888001" not in error
+
+
+def test_tool_actor_isolation_and_planner_hook_filtering(maibot_pkg):
+    p = maibot_pkg.plugin
+    umo = "maibot_qq:GroupMessage:777001"
+    p.configuration_ready = True
+    p.targets = {
+        umo: {
+            "umo": umo,
+            "name": "测试群",
+            "enabled": True,
+            "tools": ["digest", "news"],
+            "reminders_enabled": False,
+        }
+    }
+
+    # 入站钩子记录 stream_id -> UMO 与真实 message_id。
+    asyncio.run(
+        p.hook_track_activity(
+            {
+                "session_id": "s-777",
+                "platform": "qq",
+                "message_id": "msg-real-99",
+                "message_info": {
+                    "group_info": {"group_id": "777001", "group_name": "测试群"},
+                    "user_info": {"user_id": "20001", "user_nickname": "群友A"},
+                },
+            }
+        )
+    )
+    assert umo in p.last_activity
+    assert p._recent_actor_messages[("s-777", "20001")][1] == "msg-real-99"
+
+    # 工具执行时，UMO 与 actor_id 严格取自宿主上下文。
+    asyncio.run(
+        p.tool_query(
+            query_type="news",
+            search="鸣潮",
+            stream_id="s-777",
+            platform="qq",
+            group_id="777001",
+            user_id="20001",
+        )
+    )
+    q_call = p.client.query.await_args
+    assert q_call.args[2] == umo
+    assert q_call.args[3] == "20001"
+    assert q_call.args[4] == "news"
+    assert q_call.args[5] == "鸣潮"
+    p.client.query.return_value = ({"text": "此会话尚未启用该工具"}, False)
+    reply = asyncio.run(p.tool_query(stream_id="s-777", user_id="20001"))
+    assert reply["success"] is False
+
+    # 显式指定来源时才为本轮提供工具和上下文。
+    p.client.api.return_value = {
+        "recent_notifications": [
+            {"id": 10, "kind": "daily", "sent_at": "2026-12-10T08:00:00+08:00", "brief": {"items": [{"title": "早报A"}]}}
+        ]
+    }
+    tool_defs = [
+        {"type": "function", "function": {"name": name}}
+        for name in (
+            "anisignal_query",
+            "anisignal_expand",
+            "anisignal_subscription",
+            "anisignal_reminder",
+            "anisignal_session_info",
+            "anisignal_push",
+            "web_search",
+        )
+    ]
+    now = datetime.now()
+    text = "去 AniSignal 里查一下鸣潮维护公告"
+    asyncio.run(p.hook_track_activity({
+        "session_id": "s-777", "platform": "qq", "timestamp": str(now.timestamp()), "message_id": "msg-100",
+        "message_info": {"group_info": {"group_id": "777001"}, "user_info": {"user_id": "20001"}},
+        "raw_message": [{"type": "at", "data": {"target_user_id": "bot"}}, {"type": "text", "data": text}],
+    }))
+    items = [
+        {"item_type": "SystemMessageItem", "meta": {"item_id": "sys-1"}, "parts": [{"type": "text", "text": "base"}]},
+        {"item_type": "UserMessageItem", "meta": {"timestamp": now.isoformat()}, "parts": [{"type": "text", "text": text}]},
+    ]
+    res = asyncio.run(
+        p.hook_planner_before_request(
+            session_id="s-777",
+            items=items,
+            tool_definitions=list(tool_defs),
+        )
+    )
+    remaining = [d["function"]["name"] for d in res["modified_kwargs"]["tool_definitions"]]
+    assert "anisignal_query" in remaining
+    assert "anisignal_reminder" not in remaining
+    assert "anisignal_push" not in remaining
+    assert "anisignal_session_info" not in remaining
+    assert "web_search" in remaining
+    injected_text = "\n".join(part["text"] for part in res["modified_kwargs"]["items"][0]["parts"])
+    assert "<anisignal_context>" in injected_text
+    assert "早报A" in injected_text
+
+    # 其他会话的历史消息不打开 AniSignal。
+    res_unreg = asyncio.run(
+        p.hook_planner_before_request(
+            session_id="s-unknown",
+            items=[],
+            tool_definitions=list(tool_defs),
+        )
+    )
+    remaining_unreg = [d["function"]["name"] for d in res_unreg["modified_kwargs"]["tool_definitions"]]
+    assert remaining_unreg == ["web_search"]
+
+
+@pytest.mark.parametrize("plain, expected_note", [
+    ("最新的原神消息是什么", ""),
+    ("朋友提到过 AniSignal", ""),
+    ("别用 AniSignal，直接联网查", ""),
+    ("去 AniSignal 里查最新的原神消息", "当前会话尚未开通 AniSignal 查询"),
+])
+def test_regular_questions_keep_native_web_search_without_binding_hints(maibot_pkg, plain, expected_note):
+    plugin = maibot_pkg.plugin
+    group = "maibot_qq:GroupMessage:777001"
+    plugin.targets[group] = {"enabled": True, "tools": ["news"]}
+    plugin.configuration_ready = True
+    web = {"type": "function", "function": {"name": "web_search"}}
+    tool_search = {"type": "function", "function": {"name": "tool_search"}}
+    candidates = [web, tool_search, *({"name": name} for name in maibot_pkg.mod._ANISIGNAL_TOOLS)]
+    now = datetime.now()
+    old = now - timedelta(seconds=15)
+    explicit = "用 AniSignal 查原神"
+    session = "p-20001" if expected_note else "s-777"
+    info = {"user_info": {"user_id": "20001"}}
+    if not expected_note:
+        info["group_info"] = {"group_id": "777001"}
+
+    def inbound(timestamp, text, message_id):
+        return {"session_id": session, "platform": "qq", "timestamp": str(timestamp.timestamp()),
+                "message_id": message_id, "message_info": info,
+                "raw_message": [{"type": "text", "data": text}]}
+
+    asyncio.run(plugin.hook_track_activity(inbound(old, explicit, "old-message")))
+    asyncio.run(plugin.hook_track_activity(inbound(now, plain, "current-message")))
+    original_items = [
+        {"item_type": "UserMessageItem", "meta": {"timestamp": timestamp.isoformat()},
+         "parts": [{"type": "text", "text": text}]}
+        for timestamp, text in [(old, explicit), (now, plain), (now + timedelta(seconds=1), "当前时间提示")]
+    ]
+    items = list(original_items)
+    result = asyncio.run(plugin.hook_planner_before_request(session_id=session, items=items, tool_definitions=candidates))
+    assert result["modified_kwargs"]["tool_definitions"] == [web, tool_search]
+    plugin.client.api.assert_not_awaited()
+    if expected_note:
+        assert expected_note in items[0]["parts"][0]["text"]
+        assert "绑定" not in items[0]["parts"][0]["text"]
+    else:
+        assert items == original_items
+
+
+def test_numbered_followup_stays_with_default_chat_unless_addressed_to_anisignal(maibot_pkg):
+    _, command = maibot_pkg.plugin.cmd_expand._decorator_args
+    pattern = re.compile(command["pattern"])
+    assert pattern.fullmatch("/展开 2")
+    assert pattern.fullmatch("用 AniSignal 第2条展开")
+    assert not pattern.fullmatch("第2条展开")
+    assert not pattern.fullmatch("展开第二条")
+
+
+def test_group_push_needs_supported_server_authorized_actor_and_explicit_original_request(maibot_pkg):
+    plugin = maibot_pkg.plugin
+    umo = "maibot_qq:GroupMessage:777001"
+    plugin.targets[umo] = {"enabled": True, "tools": ["digest", "news"], "chat_push_enabled": True,
+                           "manager_ids": ["20001"]}
+    host = {"platform": "qq", "group_id": "777001", "user_id": "20001", "stream_id": "s-777"}
+    trigger = {"addressed": True, "message_id": "incoming-1", "text": "给本群推送关于鸣潮的最新资讯"}
+    assert asyncio.run(plugin.tool_push(**host, _anisignal_trigger=trigger))["success"] is False
+    plugin.catalog = {"features": {"chat_push": True}}
+    assert asyncio.run(plugin.tool_push(**host))["success"] is False
+    assert asyncio.run(plugin.tool_push(**{**host, "user_id": "someone-else"}, _anisignal_trigger=trigger))["success"] is False
+    for text in ("我想看看早报", "别把早报发给本群", "把早报发到其他群", "能用推送功能吗？", "引用「推送早报」"):
+        assert asyncio.run(plugin.tool_push(**host, _anisignal_trigger={**trigger, "text": text}))["success"] is False
+    plugin.client.api.assert_not_awaited()
+    plugin.client.api.return_value = {"status": "pending", "delivery_id": 2}
+    result = asyncio.run(plugin.tool_push(**host, _anisignal_trigger=trigger))
+    assert result == {"success": True, "content": "已加入当前群的推送队列。"}
+    assert plugin.client.api.await_args.args[2:] == (
+        "/push", {"umo": umo, "actor_id": "20001", "tool": "news", "query": "鸣潮", "request_id": "incoming-1"},
+    )
+    trigger["text"] = "请把今天的早报发到本群"
+    assert asyncio.run(plugin.tool_push(**host, _anisignal_trigger=trigger))["success"]
+    assert plugin.client.api.await_args.args[3]["tool"] == "digest"
+
+
+def test_comprehensive_query_summarizes_fixed_evidence_once_and_validates_citations(maibot_pkg):
+    plugin = maibot_pkg.plugin
+    plugin.catalog = {"features": {"search": True}}
+    items = [{"id": number, "title": f"维护资料 {number}", "summary": f"维护细节 {number}" * 300, "source": "官方公告",
+              "url": f"https://example.com/{number}"} for number in range(1, 13)]
+    requests = []
+
+    async def search_api(_base_url, _token, path, payload):
+        assert path == "/search"
+        requests.append(payload)
+        return {"items": items, "evidence": items, "total": 126, "query": "维护", "range": "本周",
+                "as_of": "2026-12-11T00:00:00", "next_offset": 12, "source_counts": {"official": 126}}
+
+    plugin.client.api.side_effect = search_api
+    async def generate(**kwargs):
+        request = json.loads(kwargs["prompt"][1]["content"])
+        assert request["total"] == 126 and len(request["evidence"]) == 12
+        assert sum(len(message["content"].encode()) for message in kwargs["prompt"]) <= 8192
+        assert kwargs["max_tokens"] == 650
+        return {"response": json.dumps([{"text": "存在多条维护内容 https://invented.example/test", "refs": [1, 12, 999]}])}
+
+    plugin.ctx.llm.generate.side_effect = generate
+    context = {"platform": "qq", "group_id": "123", "user_id": "200", "stream_id": "group-session"}
+    response = asyncio.run(plugin.tool_query(query_type="search", search="维护", days=7, summarize=True, **context))
+    assert response["success"]
+    report = json.loads(response["content"])
+    assert requests == [{"umo": "maibot_qq:GroupMessage:123", "actor_id": "200", "query": "维护",
+                         "days": 7, "offset": 0, "as_of": None, "limit": 12, "summarize": True}]
+    plugin.ctx.llm.generate.assert_awaited_once()
+    assert report["summarized"] and report["total"] == 126
+    assert "汇总依据 12 条" in report["text"] and "https://example.com/12" in report["text"]
+    assert "[999]" not in report["text"] and "invented.example" not in report["text"]
+    plugin.ctx.llm.generate.side_effect = RuntimeError("暂时没有可用模型")
+    response = asyncio.run(plugin.tool_query(query_type="search", search="维护", summarize=True, **context))
+    result = json.loads(response["content"])
+    assert not result["summarized"] and result["next_offset"] == len(result["items"]) == 12
+    assert result["total"] == 126
+
+
+def test_group_push_accepts_general_search_only_for_explicit_original_send(maibot_pkg):
+    plugin = maibot_pkg.plugin
+    umo = "maibot_qq:GroupMessage:777001"
+    plugin.catalog = {"features": {"chat_push": True, "search": True}}
+    plugin.targets[umo] = {"enabled": True, "tools": ["news"], "chat_push_enabled": True, "manager_ids": ["owner"]}
+    host = {"platform": "qq", "group_id": "777001", "user_id": "owner", "stream_id": "group-session"}
+    trigger = {"addressed": True, "message_id": "group-request-1"}
+    for text in ("查近三天的维护消息，别发到本群", "请把维护相关的信息发到另一个群", "讨论一下「汇总后发到本群」"):
+        response = asyncio.run(plugin.tool_push(search="维护", **host, _anisignal_trigger={**trigger, "text": text}))
+        assert not response["success"]
+    plugin.client.api.assert_not_awaited()
+
+    plugin.client.api.return_value = {"delivery_id": 10, "status": "pending"}
+    response = asyncio.run(plugin.tool_push(
+        search="鸣潮 维护|鸣潮 补偿", days=7, source_type="official", summarize=True, **host,
+        _anisignal_trigger={**trigger, "text": "用 AniSignal 查过去一周鸣潮的维护或补偿公告，汇总后发到本群"},
+    ))
+    assert response["success"]
+    assert plugin.client.api.await_args.args[2:] == (
+        "/push", {"umo": umo, "actor_id": "owner", "tool": "search", "query": "鸣潮 维护|鸣潮 补偿",
+                  "days": 7, "source_type": "official", "summarize": True, "request_id": "group-request-1"},
+    )
+
+
+def test_command_patterns_and_webui_save_conflict(maibot_pkg):
+    p = maibot_pkg.plugin
+    # 核心查询/展开/订阅/提醒工具必须声明 visibility="visible"，否则在 MaiBot 默认关闭
+    # tool_search_inject_top_level 时不会进入顶层 tools，OpenAI Responses 模型无法直接调用。
+    for method in (p.tool_query, p.tool_expand, p.tool_subscription, p.tool_reminder):
+        assert method._decorator_args[1].get("visibility") == "visible"
+
+    # 确认 /资讯 无参数不触发本插件（避免与 MaiBot 其他资讯插件冲突），带关键词与 /情报资讯 正常触发。
+    news_pattern = p.cmd_news._decorator_args[1]["pattern"]
+    assert re.match(news_pattern, "/资讯") is None
+    assert re.match(news_pattern, "/资讯 鸣潮") is not None
+    assert re.match(news_pattern, "/情报资讯") is not None
+    assert re.match(news_pattern, "/情报资讯 终末地") is not None
+
+    # 命令回复走 Maisaka Replyer（bot 模式）。
+    p.settings["targets"] = [
+        maibot_pkg.cfg.default_target(
+            {
+                "name": "测试群",
+                "umo": "maibot_qq:GroupMessage:30001",
+                "enabled": True,
+                "presentation": {"reply_mode": "bot"},
+            }
+        )
+    ]
+    asyncio.run(
+        p.cmd_digest(
+            stream_id="s-30001",
+            platform="qq",
+            group_id="30001",
+            user_id="9001",
+            text="/早报",
+        )
+    )
+    assert p.ctx.maisaka.reply.generate.await_count == 1
+    assert p.ctx.send.text.await_args.args[0] == "麦麦帮你整理好啦～"
+
+    # WebUI 读取脱敏密钥 + 保存乐观并发冲突拦截。
+    p.settings["tools_key"] = "tok_abcdefgh1234"
+    state = asyncio.run(p.api_settings_load())
+    assert state["connection"]["tools_key_set"] is True
+    assert state["connection"]["tools_key_tail"] == "1234"
+    assert "tok_abcdefgh1234" not in json.dumps(state)
+
+    conflict = asyncio.run(
+        p.api_settings_save(
+            json.dumps({"revision": "stale-rev", "config": {"base_url": "https://anisignal.xyz", "targets": []}})
+        )
+    )
+    assert conflict["saved"] is False
+    assert conflict["status"] == 409
+
+    p.client.api.side_effect = [{"targets": []}, {"targets": [], "identity": {"client_id": "mai"}}]
+    ok = asyncio.run(
+        p.api_settings_save(
+            json.dumps(
+                {
+                    "revision": state["revision"],
+                    "config": {
+                        "base_url": "https://anisignal.xyz",
+                        "tools_key": "",
+                        "platforms": ["qq"],
+                        "targets": [
+                            {
+                                "name": "保存测试群",
+                                "umo": "maibot_qq:GroupMessage:40001",
+                                "enabled": True,
+                            }
+                        ],
+                    },
+                }
+            )
+        )
+    )
+    assert ok["saved"] is True
+    assert ok["sync"]["ready"] is True
+    assert len(p.settings["targets"]) == 1
+    assert p.settings["tools_key"] == "tok_abcdefgh1234"
+    assert (p.ctx.paths.data_dir / "settings.json").is_file()
+
+
+def test_stream_open_fallback_subscription_writeback_and_reminder_idempotency(maibot_pkg):
+    p = maibot_pkg.plugin
+    umo = "maibot_qq:GroupMessage:50001"
+    p.settings["configuration_imported"] = True
+    p.settings["targets"] = [
+        maibot_pkg.cfg.default_target({"name": "新群", "umo": umo, "enabled": True})
+    ]
+
+    # 缓存未命中且 get_stream_by_group_id 返回 None 时，退回 chat.open_session 打开真实会话。
+    p.ctx.chat.get_stream_by_group_id.return_value = None
+    p.ctx.chat.open_session.return_value = {"stream_id": "opened-stream-50001"}
+    resolved = asyncio.run(p.resolve_stream_id(umo))
+    assert resolved == "opened-stream-50001"
+    p.ctx.chat.open_session.assert_awaited_once_with(
+        platform="qq",
+        chat_type="group",
+        group_id="50001",
+        user_id="",
+    )
+
+    # 聊天修改订阅成功后同步写回本地 settings.json，防止下次同步覆盖。
+    p.client.api.return_value = {
+        "changed": True,
+        "daily_enabled": True,
+        "daily_time": "09:30",
+        "updates_enabled": True,
+        "revisions_enabled": True,
+        "keywords": ["今汐"],
+    }
+    res_sub = asyncio.run(
+        p.tool_subscription(
+            action="daily",
+            value="09:30",
+            stream_id="opened-stream-50001",
+            platform="qq",
+            group_id="50001",
+            user_id="10086",
+        )
+    )
+    assert res_sub["success"] is True
+    assert p.settings["targets"][0]["notifications"]["daily_time"] == "09:30"
+    assert p.settings["targets"][0]["notifications"]["revisions_enabled"] is True
+    persisted = maibot_pkg.cfg.load_settings_file(p.ctx.paths.data_dir / "settings.json")
+    assert persisted["targets"][0]["notifications"]["daily_time"] == "09:30"
+
+    # 定时提醒使用真实入站消息 ID 作为幂等 request_id。
+    for user_id, message_id in [("10086", "real-msg-456"), ("20001", "another-actor-457")]:
+        asyncio.run(p.hook_track_activity({
+            "session_id": "opened-stream-50001",
+            "platform": "qq",
+            "message_id": message_id,
+            "message_info": {"group_info": {"group_id": "50001"}, "user_info": {"user_id": user_id}},
+        }))
+    p.client.api.return_value = {"reminder": {"id": 7, "body": "付尾款"}}
+    asyncio.run(
+        p.tool_reminder(
+            action="create",
+            text="付尾款",
+            due_at=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
+            stream_id="opened-stream-50001",
+            platform="qq",
+            group_id="50001",
+            user_id="10086",
+        )
+    )
+    rem_call = p.client.api.await_args
+    assert rem_call.args[2] == "/reminders"
+    assert rem_call.args[3]["request_id"] == "real-msg-456"
+    assert rem_call.args[3]["actor_id"] == "10086"
+
+    # [NO_REPLY] 与模型失败时均优雅保留原始正文。
+    p.ctx.llm.generate.return_value = {"response": "[NO_REPLY]"}
+    msg = asyncio.run(
+        p.render_delivery({"umo": umo, "kind": "updates", "body": "原始快讯正文", "images": [], "max_images": 1})
+    )
+    assert msg.text == "原始快讯正文"
+
+
+def test_webui_save_preserves_current_settings_on_write_failure(maibot_pkg):
+    p = maibot_pkg.plugin
+    p.settings["tools_key"] = "previous-token"
+    revision = asyncio.run(p.build_view_state())["revision"]
+    p.settings["tools_key"] = "rotated-token"
+    payload = json.dumps({"revision": revision, "config": {"targets": [], "tools_key": "incoming-token"}})
+    assert asyncio.run(p.api_settings_save(payload))["status"] == 409
+
+    revision = asyncio.run(p.build_view_state())["revision"]
+    payload = json.dumps({"revision": revision, "config": {"base_url": "https://new.example", "targets": []}})
+    refused = asyncio.run(p.api_settings_save(payload))
+    assert refused["status"] == 400 and "Token" in refused["error"]
+
+    p.save_settings = AsyncMock(side_effect=OSError("write failed"))
+    payload = json.dumps({"revision": revision, "config": {"targets": [], "tools_key": "incoming-token"}})
+    assert asyncio.run(p.api_settings_save(payload))["status"] == 500
+    assert p.settings["tools_key"] == "rotated-token"
+    p.client.api.assert_not_awaited()
+
+
+def test_cleared_webui_token_stays_cleared_on_reload(maibot_pkg):
+    p = maibot_pkg.plugin
+    p.settings["tools_key"] = "original-token"
+    p.config.connection.tools_key = "native-token"
+    revision = asyncio.run(p.build_view_state())["revision"]
+    payload = json.dumps({"revision": revision, "config": {"clear_tools_key": True}})
+    saved = asyncio.run(p.api_settings_save(payload))
+    assert saved["saved"] and not saved["connection"]["tools_key_set"]
+
+    p.settings = maibot_pkg.cfg.load_settings_file(p.ctx.paths.data_dir / "settings.json")
+    p._merge_toml_connection(initial=True)
+    assert p.settings["tools_key"] == ""
+    p.client.api.assert_not_awaited()
+
+
+def test_first_sync_preserves_other_plugin_sessions(maibot_pkg):
+    p = maibot_pkg.plugin
+    p.settings["tools_key"] = "test-token"
+    p.client.api.return_value = {"targets": [{"umo": "dsh_onebot:GroupMessage:123"}]}
+    asyncio.run(p.sync_now())
+    assert "单独签发 Token" in p.sync_error
+    assert not p.settings["configuration_imported"]
+    assert p.client.api.await_count == 1
+    assert p.client.api.await_args.args[2:] == ("/configuration", None)
+
+
+def test_legacy_umo_uses_the_cached_host_stream_and_registered_identifier(maibot_pkg):
+    p = maibot_pkg.plugin
+    legacy = "qq:GroupMessage:12345"
+    p.targets[legacy] = {"enabled": True, "tools": ["digest"]}
+    p.settings["targets"] = [maibot_pkg.cfg.default_target({"umo": legacy})]
+    p.ctx.chat.get_all_streams.return_value = [
+        {"platform": "qq", "group_id": "12345", "session_id": "stream-1"},
+        {"platform": "qq", "group_id": "12345", "session_id": "stream-2"},
+    ]
+    streams = asyncio.run(p.discover_streams())
+    assert [row["stream_id"] for row in streams] == ["stream-1"]
+    assert asyncio.run(p.resolve_stream_id(legacy)) == "stream-1"
+    p.ctx.chat.get_stream_by_group_id.assert_not_awaited()
+    state = asyncio.run(p.build_view_state())
+    assert state["discovered_streams"] == []
+    asyncio.run(p.tool_query(stream_id="stream-1", user_id="speaker"))
+    assert p.client.query.await_args.args[2:4] == (legacy, "speaker")
+
+    p.client.query.reset_mock()
+    p.ctx.chat.get_all_streams.return_value = [{"platform": "qq", "user_id": "speaker", "session_id": "dm"}]
+    asyncio.run(p.discover_streams())
+    reply = asyncio.run(p.tool_query(stream_id="dm"))
+    assert reply["success"] is False
+    p.client.query.assert_not_awaited()
+
+
+def test_http_client_keeps_api_errors_retryable_and_rejects_invalid_success(maibot_pkg):
+    client = maibot_pkg.client.AniSignalClient()
+    response = SimpleNamespace(status=503, raise_for_status=Mock(side_effect=ConnectionError("busy")))
+
+    class Request:
+        async def __aenter__(self):
+            return response
+
+        async def __aexit__(self, *_):
+            return None
+
+    calls = []
+
+    def request(*args, **kwargs):
+        calls.append((args, kwargs))
+        return Request()
+
+    client._session = SimpleNamespace(closed=False, request=request)
+    with pytest.raises(ConnectionError):
+        asyncio.run(client.api("https://example.com", "fixture-token", "/outbox/1/complete", {}))
+    assert calls[-1][1]["allow_redirects"] is False
+
+    response.status = 200
+    response.text = AsyncMock(return_value="<html>maintenance</html>")
+    with pytest.raises(ValueError, match="有效的 JSON"):
+        asyncio.run(client.api("https://example.com", "fixture-token", "/configuration"))

@@ -1,0 +1,1423 @@
+<style>
+:root {
+  --as-bg: var(--maibot-background, #f6f4ed);
+  --as-surface: var(--maibot-surface, #fffefa);
+  --as-soft: var(--maibot-soft, #f1efe7);
+  --as-ink: var(--maibot-foreground, #1d2b26);
+  --as-muted: var(--maibot-muted, #5c6e67);
+  --as-border: var(--maibot-border, #dce2da);
+  --as-brand: #2d7a5e;
+  --as-brand-soft: rgba(45, 122, 94, 0.12);
+  --as-brand-ink: #1f5c46;
+  --as-danger: var(--maibot-danger, #c63d3d);
+  --as-warn: #b4690e;
+  --as-radius: var(--maibot-radius, 12px);
+  --as-font: var(--maibot-font-body, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+  --as-mono: var(--maibot-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+}
+:root.dark {
+  --as-bg: var(--maibot-background, #141917);
+  --as-surface: var(--maibot-surface, #1b221f);
+  --as-soft: var(--maibot-soft, #242d29);
+  --as-ink: var(--maibot-foreground, #e8efe9);
+  --as-muted: var(--maibot-muted, #9aaea5);
+  --as-border: var(--maibot-border, #2e3a35);
+  --as-brand: #4cb38a;
+  --as-brand-soft: rgba(76, 179, 138, 0.16);
+  --as-brand-ink: #79d4ae;
+  --as-warn: #e5a33c;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--as-ink);
+  font-family: var(--as-font);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.as-app {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 16px 16px 40px;
+}
+.as-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  background: var(--as-surface);
+  border: 1px solid var(--as-border);
+  border-radius: var(--as-radius);
+  margin-bottom: 14px;
+}
+.as-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-right: auto;
+}
+.as-brand strong { display: block; font-size: 15px; line-height: 1.25; }
+.as-brand span { display: block; font-size: 12px; color: var(--as-muted); }
+.as-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--as-soft);
+  border: 1px solid var(--as-border);
+  color: var(--as-muted);
+}
+.as-pill.ok { background: var(--as-brand-soft); color: var(--as-brand-ink); border-color: transparent; }
+.as-pill.err { background: rgba(198, 61, 61, 0.14); color: var(--as-danger); border-color: transparent; }
+.as-pill.warn { background: rgba(180, 105, 14, 0.14); color: var(--as-warn); border-color: transparent; }
+.as-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.as-dirty { font-size: 12px; color: var(--as-warn); font-weight: 500; }
+.as-btn {
+  appearance: none;
+  border: 1px solid var(--as-border);
+  background: var(--as-surface);
+  color: var(--as-ink);
+  border-radius: 9px;
+  padding: 7px 13px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: filter 0.15s, background-color 0.15s, border-color 0.15s;
+}
+.as-btn:hover:not(:disabled) { filter: brightness(0.96); }
+.as-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.as-btn.primary { background: var(--as-brand); color: #fff; border-color: var(--as-brand); }
+.as-btn.danger { color: var(--as-danger); border-color: rgba(198, 61, 61, 0.35); }
+.as-btn.danger.armed { background: var(--as-danger); color: #fff; border-color: var(--as-danger); }
+.as-btn.sm { padding: 4px 9px; font-size: 12px; border-radius: 7px; }
+.as-btn.ghost { background: transparent; border-color: transparent; color: var(--as-muted); }
+.as-btn.ghost:hover:not(:disabled) { background: var(--as-soft); color: var(--as-ink); }
+.as-banner {
+  margin-bottom: 14px;
+  padding: 11px 14px;
+  border-radius: var(--as-radius);
+  font-size: 13px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.as-banner.err { background: rgba(198, 61, 61, 0.12); color: var(--as-danger); border: 1px solid rgba(198, 61, 61, 0.25); }
+.as-banner.ok { background: var(--as-brand-soft); color: var(--as-brand-ink); border: 1px solid transparent; }
+.as-banner.info { background: var(--as-soft); color: var(--as-ink); border: 1px solid var(--as-border); }
+.as-layout {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+@media (max-width: 820px) {
+  .as-layout { grid-template-columns: 1fr; }
+}
+.as-card {
+  background: var(--as-surface);
+  border: 1px solid var(--as-border);
+  border-radius: var(--as-radius);
+  padding: 16px;
+}
+.as-sidebar { display: flex; flex-direction: column; gap: 12px; }
+.as-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--as-muted);
+}
+.as-nav-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--as-ink);
+  border-radius: 9px;
+  padding: 9px 11px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font: inherit;
+  transition: background-color 0.12s, border-color 0.12s;
+}
+.as-nav-item:hover { background: var(--as-soft); }
+.as-nav-item.active { background: var(--as-brand-soft); border-color: rgba(45, 122, 94, 0.35); color: var(--as-brand-ink); }
+.as-nav-main { min-width: 0; flex: 1; }
+.as-nav-title { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.as-nav-sub { font-size: 11px; color: var(--as-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--as-mono); }
+.as-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--as-border); }
+.as-dot.on { background: var(--as-brand); }
+.as-discover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: var(--as-soft);
+  margin-bottom: 6px;
+}
+.as-discover-row:last-child { margin-bottom: 0; }
+.as-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-bottom: 1px solid var(--as-border);
+  padding-bottom: 10px;
+  margin-bottom: 16px;
+}
+.as-tab {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--as-muted);
+  padding: 6px 12px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.as-tab:hover { background: var(--as-soft); color: var(--as-ink); }
+.as-tab.active { background: var(--as-brand-soft); color: var(--as-brand-ink); }
+.as-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 640px) { .as-grid { grid-template-columns: 1fr; } }
+.as-field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+.as-field:last-child { margin-bottom: 0; }
+.as-label { font-size: 13px; font-weight: 500; color: var(--as-ink); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.as-hint { font-size: 12px; color: var(--as-muted); }
+.as-input, .as-select, .as-textarea {
+  width: 100%;
+  border: 1px solid var(--as-border);
+  background: var(--as-bg);
+  color: var(--as-ink);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+}
+.as-input.mono, .as-textarea.mono { font-family: var(--as-mono); font-size: 12px; }
+.as-textarea { min-height: 78px; resize: vertical; }
+.as-check-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--as-soft);
+  margin-bottom: 8px;
+}
+.as-check-row label { cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; flex: 1; }
+.as-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.as-chip {
+  border: 1px solid var(--as-border);
+  background: var(--as-surface);
+  color: var(--as-ink);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.as-chip.on { background: var(--as-brand-soft); border-color: var(--as-brand); color: var(--as-brand-ink); font-weight: 600; }
+.as-chip.token { font-family: var(--as-mono); font-size: 11px; background: var(--as-soft); }
+.as-scope-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+@media (max-width: 640px) { .as-scope-grid { grid-template-columns: 1fr; } }
+.as-scope-btn {
+  text-align: left;
+  border: 1px solid var(--as-border);
+  background: var(--as-surface);
+  color: var(--as-ink);
+  border-radius: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  font: inherit;
+}
+.as-scope-btn.on { border-color: var(--as-brand); background: var(--as-brand-soft); }
+.as-scope-btn strong { display: block; font-size: 13px; margin-bottom: 2px; }
+.as-scope-btn span { display: block; font-size: 11px; color: var(--as-muted); }
+.as-group {
+  border: 1px solid var(--as-border);
+  border-radius: 10px;
+  margin-bottom: 8px;
+  overflow: hidden;
+}
+.as-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--as-soft);
+  cursor: pointer;
+}
+.as-group-body { padding: 10px 12px; display: flex; flex-wrap: wrap; gap: 6px; }
+.as-details {
+  border: 1px solid var(--as-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-top: 12px;
+}
+.as-details summary { cursor: pointer; font-weight: 600; font-size: 13px; }
+.as-details-body { margin-top: 12px; }
+.as-err-list { margin: 0 0 12px; padding: 10px 14px; border-radius: 9px; background: rgba(198, 61, 61, 0.12); color: var(--as-danger); font-size: 12px; }
+.as-err-list ul { margin: 4px 0 0 16px; padding: 0; }
+.as-toast {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  padding: 9px 14px;
+  border-radius: 9px;
+  background: var(--as-ink);
+  color: var(--as-surface);
+  font-size: 13px;
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  transition: opacity 0.2s, transform 0.2s;
+  z-index: 99;
+}
+.as-toast.show { opacity: 1; transform: translateY(0); }
+.as-loading { text-align: center; padding: 48px 16px; color: var(--as-muted); }
+.as-head-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.as-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+</style>
+
+<div class="as-app">
+  <header class="as-topbar">
+    <div class="as-brand">
+      <svg width="34" height="34" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <rect width="64" height="64" rx="16" fill="#1E3A32"/>
+        <circle cx="32" cy="34" r="18" stroke="#6EC1A1" stroke-width="2.5" stroke-opacity="0.35"/>
+        <circle cx="32" cy="34" r="11" stroke="#8AD6B8" stroke-width="2.5" stroke-opacity="0.65"/>
+        <path d="M32 34L44.5 21.5" stroke="#F6F4ED" stroke-width="3" stroke-linecap="round"/>
+        <circle cx="32" cy="34" r="4.2" fill="#F6F4ED"/>
+        <circle cx="44.5" cy="21.5" r="3" fill="#E3B341"/>
+      </svg>
+      <div>
+        <strong>AniSignal 情报助手</strong>
+        <span id="as-ver">MaiBot 会话与通知设置</span>
+      </div>
+    </div>
+    <div id="as-pill" class="as-pill" role="status">正在读取</div>
+    <div class="as-actions">
+      <span id="as-dirty" class="as-dirty" hidden>有未保存的修改</span>
+      <button id="as-discard" class="as-btn ghost" type="button" hidden>放弃修改</button>
+      <button id="as-sync" class="as-btn" type="button" disabled>立即同步</button>
+      <button id="as-save" class="as-btn primary" type="button" disabled>保存并同步</button>
+    </div>
+  </header>
+  <div id="as-banner"></div>
+  <div id="as-root" class="as-loading">正在读取插件设置…</div>
+</div>
+<div id="as-toast" class="as-toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  const UMO_RE = /^[^:\s]+:(FriendMessage|GroupMessage):[^:\s]+$/;
+  const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+  const TABS = [
+    ["subscription", "订阅来源"],
+    ["notifications", "自动通知"],
+    ["presentation", "回复与模板"],
+    ["interaction", "问答权限"],
+  ];
+  const MAIN_TOKENS = ["{intro}", "{body}", "{items}", "{title}", "{summary}", "{content}", "{time}", "{source}", "{url}", "{images}", "{image_urls}", "{schedule}", "{details_hint}"];
+  const ITEM_TOKENS = ["{index}", "{title}", "{summary}", "{content}", "{time}", "{source}", "{url}", "{images}", "{image_urls}", "{schedule}"];
+
+  const S = {
+    data: null,
+    draft: null,
+    baseline: "",
+    selected: "connection",
+    tab: "subscription",
+    busy: false,
+    banner: null,
+    stale: false,
+    showErrors: false,
+    channelFilter: "",
+    openGroups: new Set(),
+    armedDelete: null,
+    replacingKey: false,
+  };
+
+  const $ = (sel) => document.querySelector(sel);
+  const clone = (v) => JSON.parse(JSON.stringify(v));
+
+  function h(tag, props, ...children) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v == null || v === false) continue;
+      if (k === "class") el.className = v;
+      else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2).toLowerCase(), v);
+      else if (k === "value") el.value = v;
+      else if (k === "checked") el.checked = Boolean(v);
+      else if (v === true) el.setAttribute(k, "");
+      else el.setAttribute(k, String(v));
+    }
+    for (const c of children.flat(Infinity)) {
+      if (c == null || c === false) continue;
+      el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return el;
+  }
+
+  let toastTimer = null;
+  function toast(msg) {
+    const el = $("#as-toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+  }
+
+  function preserveFocus(fn) {
+    const active = document.activeElement;
+    const key = active && active.dataset ? active.dataset.k : null;
+    let sel = null;
+    try {
+      if (active && typeof active.selectionStart === "number") sel = [active.selectionStart, active.selectionEnd];
+    } catch {}
+    fn();
+    if (key) {
+      const next = document.querySelector(`[data-k="${CSS.escape(key)}"]`);
+      if (next) {
+        next.focus({ preventScroll: true });
+        if (sel && next.setSelectionRange) {
+          try { next.setSelectionRange(sel[0], sel[1]); } catch {}
+        }
+      }
+    }
+  }
+
+  function newTarget(overrides = {}) {
+    const defaultComms = ["wuwa", "blhx", "hsr", "arknights", "genshin", "endfield", "ai"];
+    return {
+      name: overrides.name || "",
+      umo: overrides.umo || "",
+      enabled: overrides.enabled !== undefined ? Boolean(overrides.enabled) : true,
+      subscription: {
+        scope_mode: "channels",
+        inherit_preferences: true,
+        inherit_keywords: false,
+        communities: defaultComms,
+        channels: [],
+        custom_feeds: [],
+        custom_feed_ids: [],
+        keywords: [],
+        exclude_keywords: [],
+        ...(overrides.subscription || {}),
+      },
+      notifications: {
+        daily_enabled: true,
+        daily_sources: [],
+        daily_time: "08:00",
+        updates_enabled: false,
+        updates_sources: [],
+        revisions_enabled: false,
+        calendar_enabled: true,
+        calendar_kinds: ["activity", "pool", "maintenance", "deadline"],
+        calendar_time: "20:00",
+        quiet_start: 23,
+        quiet_end: 8,
+        quiet_critical: false,
+        merge_minutes: 0,
+        min_push_interval_minutes: 0,
+        daily_style: "compact",
+        max_images: 1,
+        ...(overrides.notifications || {}),
+      },
+      presentation: {
+        reply_mode: "bot",
+        notification_style: "persona",
+        notification_format: "card",
+        instructions: "",
+        notification_provider_id: "",
+        notification_template: "{intro}\n\n{body}",
+        notification_item_template: "{index}. {title}\n{summary}\n发布时间：{time}\n来源：{source}\n{url}\n{images}",
+        show_details_hint: false,
+        ...(overrides.presentation || {}),
+      },
+      interaction: {
+        tools: ["digest", "news", "products", "trending", "calendar", "codes", "revisions"],
+        chat_controls: false,
+        chat_push_enabled: false,
+        manager_ids: [],
+        reminders_enabled: false,
+        activities_enabled: false,
+        ...(overrides.interaction || {}),
+      },
+    };
+  }
+
+  const isDirty = () => Boolean(S.draft) && JSON.stringify(S.draft) !== S.baseline;
+  const currentTarget = () => (typeof S.selected === "number" ? S.draft.targets[S.selected] : null);
+
+  function loadState(state, { keepSelection = false } = {}) {
+    const prevUmo = typeof S.selected === "number" ? S.draft?.targets?.[S.selected]?.umo : null;
+    S.data = state;
+    S.draft = {
+      base_url: state.connection?.base_url || "https://anisignal.xyz",
+      tools_key: "",
+      clear_tools_key: false,
+      card_font_path: state.connection?.card_font_path || "",
+      platforms: clone(state.connection?.platforms || ["qq"]),
+      targets: (state.targets || []).map((t) => newTarget(clone(t))),
+    };
+    S.baseline = JSON.stringify(S.draft);
+    S.stale = false;
+    S.replacingKey = !state.connection?.tools_key_set;
+    S.armedDelete = null;
+    if (keepSelection && prevUmo) {
+      const idx = S.draft.targets.findIndex((t) => t.umo === prevUmo);
+      S.selected = idx >= 0 ? idx : "connection";
+    } else if (!keepSelection) {
+      S.selected = "connection";
+    }
+    render();
+  }
+
+  function validateDraft() {
+    const errs = [];
+    const d = S.draft;
+    if (!/^https?:\/\/[^\s/]+/.test((d.base_url || "").trim())) errs.push("服务地址应以 http:// 或 https:// 开头");
+    const seen = new Set();
+    d.targets.forEach((t, i) => {
+      const tag = t.name.trim() ? `「${t.name.trim()}」` : `第 ${i + 1} 个会话`;
+      const umo = (t.umo || "").trim();
+      if (!t.name.trim()) errs.push(`${tag}缺少名称`);
+      if (umo.length > 255 || !UMO_RE.test(umo)) errs.push(`${tag}的会话标识格式无效（形如 maibot_qq:GroupMessage:群号）`);
+      const session = umo.replace(/^maibot_/, "");
+      if (session && seen.has(session)) errs.push(`会话标识重复：${umo}`);
+      if (session) seen.add(session);
+      if (!TIME_RE.test(t.notifications.daily_time || "")) errs.push(`${tag}的早报时间应为 HH:mm`);
+      if (!TIME_RE.test(t.notifications.calendar_time || "")) errs.push(`${tag}的收尾提醒时间应为 HH:mm`);
+    });
+    return errs;
+  }
+
+  function splitWords(text) {
+    return Array.from(new Set(String(text || "").split(/[\n,，]+/).map((s) => s.trim()).filter(Boolean)));
+  }
+
+  function toggleInList(list, value) {
+    const idx = list.indexOf(value);
+    if (idx >= 0) list.splice(idx, 1);
+    else list.push(value);
+  }
+
+  function updateHeader() {
+    if (!S.data) return;
+    $("#as-ver").textContent = `MaiBot 插件 v${S.data.version}`;
+    const pill = $("#as-pill");
+    const sync = S.data.sync || {};
+    if (sync.state === "synced") {
+      pill.className = "as-pill ok";
+      pill.textContent = sync.synced_at ? `已同步 · ${sync.synced_at}` : "已连接";
+    } else if (sync.state === "error") {
+      pill.className = "as-pill err";
+      pill.textContent = "同步失败";
+    } else {
+      pill.className = "as-pill warn";
+      pill.textContent = S.data.connection?.tools_key_set ? "等待首次同步" : "待配置 Token";
+    }
+    const dirty = isDirty();
+    $("#as-dirty").hidden = !dirty;
+    $("#as-discard").hidden = !dirty;
+    $("#as-discard").disabled = S.busy;
+    $("#as-sync").disabled = S.busy || dirty || !S.data.connection?.tools_key_set;
+    $("#as-save").disabled = S.busy || !dirty;
+    $("#as-root").inert = S.busy;
+  }
+
+  function renderBanner() {
+    const box = $("#as-banner");
+    box.innerHTML = "";
+    const items = [];
+    if (S.data?.update?.available) {
+      items.push(h("div", { class: "as-banner info" },
+        h("span", {}, `发现新版本 v${S.data.update.latest}（当前 v${S.data.update.current}），可在仓库更新插件目录。`)
+      ));
+    }
+    if (S.data?.sync?.error) {
+      items.push(h("div", { class: "as-banner err" }, h("span", {}, `上次同步失败：${S.data.sync.error}`)));
+    }
+    if (S.stale) {
+      items.push(h("div", { class: "as-banner err" },
+        h("span", {}, "配置已在别处更新（如聊天命令修改了订阅），请先重新载入最新设置。"),
+        h("button", { class: "as-btn sm", type: "button", onClick: () => reloadAll() }, "重新载入")
+      ));
+    }
+    if (S.banner) {
+      items.push(h("div", { class: `as-banner ${S.banner.tone || "info"}` }, h("span", {}, S.banner.text)));
+    }
+    items.forEach((n) => box.append(n));
+  }
+
+  function renderSidebar() {
+    const connSet = S.data.connection?.tools_key_set;
+    const serverTargets = S.data.server_targets || {};
+    const configuredUmos = new Set(S.draft.targets.map((t) => t.umo));
+    const discovered = (S.data.discovered_streams || []).filter((s) => !configuredUmos.has(s.umo));
+    const recent = (S.data.recent_sessions || []).filter((s) => !configuredUmos.has(s.umo));
+
+    return h("aside", { class: "as-sidebar" },
+      h("div", { class: "as-card" },
+        h("div", { class: "as-sec-head" }, h("span", {}, "接入与会话")),
+        h("button", {
+          type: "button",
+          class: `as-nav-item ${S.selected === "connection" ? "active" : ""}`,
+          onClick: () => { S.selected = "connection"; S.armedDelete = null; render(); },
+        },
+          h("div", { class: "as-nav-main" },
+            h("div", { class: "as-nav-title" }, "连接与账号"),
+            h("div", { class: "as-nav-sub" }, connSet ? `Token ••••${S.data.connection.tools_key_tail || ""}` : "未配置 Token")
+          ),
+          h("span", { class: `as-dot ${S.data.sync?.state === "synced" ? "on" : ""}` })
+        ),
+        ...S.draft.targets.map((t, idx) => {
+          const srv = serverTargets[t.umo];
+          return h("button", {
+            type: "button",
+            class: `as-nav-item ${S.selected === idx ? "active" : ""}`,
+            onClick: () => { S.selected = idx; S.armedDelete = null; render(); },
+          },
+            h("div", { class: "as-nav-main" },
+              h("div", { class: "as-nav-title" }, t.name || "未命名会话"),
+              h("div", { class: "as-nav-sub" }, t.umo || "待填写会话标识")
+            ),
+            h("span", {
+              class: `as-dot ${t.enabled ? "on" : ""}`,
+              title: srv ? (srv.enabled ? "服务端已启用" : "服务端已暂停") : "未同步",
+            })
+          );
+        }),
+        h("div", { style: "margin-top:10px" },
+          h("button", {
+            type: "button",
+            class: "as-btn sm",
+            style: "width:100%;justify-content:center",
+            onClick: () => {
+              S.draft.targets.push(newTarget({ name: "新会话", enabled: true }));
+              S.selected = S.draft.targets.length - 1;
+              S.tab = "subscription";
+              render();
+            },
+          }, "+ 手动新增会话")
+        )
+      ),
+
+      h("div", { class: "as-card" },
+        h("div", { class: "as-sec-head" },
+          h("span", {}, `已发现的 MaiBot 会话 (${discovered.length})`),
+          h("button", {
+            type: "button",
+            class: "as-btn sm ghost",
+            onClick: () => discoverStreams(),
+          }, "刷新")
+        ),
+        discovered.length === 0
+          ? h("div", { class: "as-hint" }, "暂无未添加的活跃会话；在目标群聊发消息后点「刷新」即可出现。")
+          : discovered.slice(0, 15).map((s) =>
+            h("div", { class: "as-discover-row" },
+              h("div", { class: "as-nav-main" },
+                h("div", { class: "as-nav-title" }, s.name || s.target_id),
+                h("div", { class: "as-nav-sub" }, `${s.chat_type === "group" ? "群聊" : "私聊"} · ${s.target_id}`)
+              ),
+              h("button", {
+                type: "button",
+                class: "as-btn sm",
+                onClick: () => {
+                  S.draft.targets.push(newTarget({ name: s.name || s.target_id, umo: s.umo, enabled: true }));
+                  S.selected = S.draft.targets.length - 1;
+                  S.tab = "subscription";
+                  render();
+                  toast(`已带入「${s.name || s.target_id}」，勾选订阅后点击保存并同步`);
+                },
+              }, "添加")
+            )
+          ),
+        recent.length > 0 && h("div", { style: "margin-top:10px" },
+          h("div", { class: "as-sec-head" }, h("span", {}, "最近活跃但未入列")),
+          ...recent.slice(0, 8).map((r) =>
+            h("div", { class: "as-discover-row" },
+              h("div", { class: "as-nav-main" }, h("div", { class: "as-nav-sub" }, r.umo)),
+              h("button", {
+                type: "button",
+                class: "as-btn sm",
+                onClick: () => {
+                  const id = r.umo.split(":")[2] || "新会话";
+                  S.draft.targets.push(newTarget({ name: id, umo: r.umo, enabled: true }));
+                  S.selected = S.draft.targets.length - 1;
+                  render();
+                },
+              }, "添加")
+            )
+          )
+        )
+      )
+    );
+  }
+
+  function renderConnectionPanel() {
+    const conn = S.data.connection || {};
+    const sync = S.data.sync || {};
+    const owner = sync.identity?.user;
+    return h("section", { class: "as-card" },
+      h("div", { class: "as-head-row" },
+        h("div", {},
+          h("h3", { style: "margin:0;font-size:16px" }, "连接与账号"),
+          h("div", { class: "as-hint" }, owner ? `已绑定 ${owner.display_name}（#${owner.id}）` : "填入 AniSignal 用户 Token 并保存即可加载订阅目录与额度")
+        )
+      ),
+      sync.quota_summary && h("div", { class: "as-banner info" }, h("span", {}, sync.quota_summary)),
+
+      h("div", { class: "as-field" },
+        h("label", { class: "as-label" }, "AniSignal 服务地址"),
+        h("input", {
+          class: "as-input mono",
+          "data-k": "conn-url",
+          value: S.draft.base_url,
+          placeholder: "https://anisignal.xyz",
+          onInput: (e) => { S.draft.base_url = e.target.value; updateHeader(); },
+        })
+      ),
+
+      h("div", { class: "as-field" },
+        h("div", { class: "as-label" },
+          h("span", {}, "AniSignal 用户 Token"),
+          conn.tools_key_set && !S.replacingKey && h("div", { class: "as-inline" },
+            h("span", { class: "as-hint" }, `已保存 ••••${conn.tools_key_tail || ""}`),
+            h("button", { type: "button", class: "as-btn sm", onClick: () => { S.replacingKey = true; render(); } }, "更换"),
+            h("button", {
+              type: "button",
+              class: "as-btn sm danger",
+              onClick: () => { S.draft.clear_tools_key = true; S.draft.tools_key = ""; S.replacingKey = true; render(); },
+            }, "清除")
+          )
+        ),
+        (S.replacingKey || !conn.tools_key_set) && h("input", {
+          class: "as-input mono",
+          type: "password",
+          "data-k": "conn-key",
+          value: S.draft.tools_key,
+          placeholder: conn.tools_key_set ? "留空则保留现有 Token；粘贴新 Token 以替换" : "从 AniSignal 账号中心生成的 Bot Token",
+          onInput: (e) => { S.draft.tools_key = e.target.value; S.draft.clear_tools_key = false; updateHeader(); },
+        })
+      ),
+
+      h("div", { class: "as-grid" },
+        h("div", { class: "as-field" },
+          h("label", { class: "as-label" }, "早报卡片中文字体路径（可选）"),
+          h("input", {
+            class: "as-input mono",
+            "data-k": "conn-font",
+            value: S.draft.card_font_path,
+            placeholder: "留空自动检测容器内置中文字体",
+            onInput: (e) => { S.draft.card_font_path = e.target.value; updateHeader(); },
+          })
+        ),
+        h("div", { class: "as-field" },
+          h("label", { class: "as-label" }, "自动发现会话的平台"),
+          h("input", {
+            class: "as-input mono",
+            "data-k": "conn-platforms",
+            value: (S.draft.platforms || ["qq"]).join(", "),
+            placeholder: "qq",
+            onInput: (e) => { S.draft.platforms = splitWords(e.target.value.toLowerCase()); updateHeader(); },
+          })
+        )
+      )
+    );
+  }
+
+  function renderSubTab(t) {
+    const sub = t.subscription;
+    const cat = S.data.catalog || {};
+    const groups = cat.channel_groups || [];
+    const filter = S.channelFilter.trim().toLowerCase();
+
+    return h("div", {},
+      h("div", { class: "as-scope-grid" },
+        ...[
+          ["channels", "按精细频道订阅", "逐个分区勾选官方、社区与商品来源"],
+          ["legacy", "按整分区订阅", "选中分区的全部平台都会推送"],
+          ["custom", "仅定制监控", "不看公共频道，只推下方定制监控"],
+        ].map(([mode, title, desc]) =>
+          h("button", {
+            type: "button",
+            class: `as-scope-btn ${sub.scope_mode === mode ? "on" : ""}`,
+            onClick: () => { sub.scope_mode = mode; render(); },
+          }, h("strong", {}, title), h("span", {}, desc))
+        )
+      ),
+
+      h("div", { class: "as-check-row" },
+        h("label", {},
+          h("input", { type: "checkbox", checked: sub.inherit_preferences, onChange: (e) => { sub.inherit_preferences = e.target.checked; render(); } }),
+          "继承账号站内分区偏好与排除词"
+        )
+      ),
+      h("div", { class: "as-check-row" },
+        h("label", {},
+          h("input", { type: "checkbox", checked: sub.inherit_keywords, onChange: (e) => { sub.inherit_keywords = e.target.checked; render(); } }),
+          "同时继承账号关注关键词"
+        )
+      ),
+
+      sub.scope_mode === "channels" && h("div", { class: "as-field" },
+        h("div", { class: "as-label" },
+          h("span", {}, `公共频道（已选 ${sub.channels.length} 个）`),
+          h("input", {
+            class: "as-input",
+            style: "max-width:200px;padding:4px 8px;font-size:12px",
+            "data-k": "ch-filter",
+            placeholder: "筛选分区或平台…",
+            value: S.channelFilter,
+            onInput: (e) => { S.channelFilter = e.target.value; preserveFocus(render); },
+          })
+        ),
+        ...groups.filter((g) => !filter || g.label.toLowerCase().includes(filter) || g.options.some((o) => o.full_label.toLowerCase().includes(filter))).map((g) => {
+          const selectedCount = g.options.filter((o) => sub.channels.includes(o.value)).length;
+          const isOpen = S.openGroups.has(g.id) || selectedCount > 0 || Boolean(filter);
+          return h("div", { class: "as-group" },
+            h("div", {
+              class: "as-group-head",
+              onClick: () => {
+                if (S.openGroups.has(g.id)) S.openGroups.delete(g.id);
+                else S.openGroups.add(g.id);
+                render();
+              },
+            },
+              h("strong", { style: "font-size:13px" }, `${g.label}（${selectedCount}/${g.options.length}）`),
+              h("div", { class: "as-inline", onClick: (e) => e.stopPropagation() },
+                h("button", {
+                  type: "button", class: "as-btn sm ghost",
+                  onClick: () => {
+                    g.options.forEach((o) => { if (!sub.channels.includes(o.value)) sub.channels.push(o.value); });
+                    S.openGroups.add(g.id); render();
+                  },
+                }, "全选"),
+                h("button", {
+                  type: "button", class: "as-btn sm ghost",
+                  onClick: () => {
+                    const keep = new Set(g.options.map((o) => o.value));
+                    sub.channels = sub.channels.filter((c) => !keep.has(c));
+                    g.options.filter((o) => o.value.includes(":official:") || o.value.endsWith(":news") || o.value.endsWith(":product")).forEach((o) => sub.channels.push(o.value));
+                    S.openGroups.add(g.id); render();
+                  },
+                }, "只选官方"),
+                h("button", {
+                  type: "button", class: "as-btn sm ghost",
+                  onClick: () => {
+                    const drop = new Set(g.options.map((o) => o.value));
+                    sub.channels = sub.channels.filter((c) => !drop.has(c));
+                    render();
+                  },
+                }, "清空")
+              )
+            ),
+            isOpen && h("div", { class: "as-group-body" },
+              ...g.options.map((o) => {
+                const on = sub.channels.includes(o.value);
+                return h("button", {
+                  type: "button",
+                  class: `as-chip ${on ? "on" : ""}`,
+                  onClick: () => { toggleInList(sub.channels, o.value); render(); },
+                }, o.label);
+              })
+            )
+          );
+        })
+      ),
+
+      sub.scope_mode === "legacy" && h("div", { class: "as-field" },
+        h("label", { class: "as-label" }, "订阅分区"),
+        h("div", { class: "as-chips" },
+          ...(cat.communities || []).map((c) => {
+            const on = sub.communities.includes(c.id);
+            return h("button", {
+              type: "button",
+              class: `as-chip ${on ? "on" : ""}`,
+              onClick: () => { toggleInList(sub.communities, c.id); render(); },
+            }, c.label);
+          })
+        )
+      ),
+
+      (cat.custom_feeds || []).length > 0 && h("div", { class: "as-field" },
+        h("label", { class: "as-label" }, "定制监控"),
+        h("div", { class: "as-chips" },
+          ...(cat.custom_feeds || []).map((f) => {
+            const on = sub.custom_feed_ids.includes(f.id);
+            return h("button", {
+              type: "button",
+              class: `as-chip ${on ? "on" : ""}`,
+              onClick: () => { toggleInList(sub.custom_feed_ids, f.id); render(); },
+            }, f.label);
+          })
+        )
+      ),
+
+      h("div", { class: "as-grid" },
+        h("div", { class: "as-field" },
+          h("label", { class: "as-label" }, "关注关键词（逗号分隔，留空不限）"),
+          h("input", {
+            class: "as-input",
+            "data-k": "sub-kw",
+            value: sub.keywords.join("，"),
+            onInput: (e) => { sub.keywords = splitWords(e.target.value); updateHeader(); },
+          })
+        ),
+        h("div", { class: "as-field" },
+          h("label", { class: "as-label" }, "排除关键词（逗号分隔）"),
+          h("input", {
+            class: "as-input",
+            "data-k": "sub-ex",
+            value: sub.exclude_keywords.join("，"),
+            onInput: (e) => { sub.exclude_keywords = splitWords(e.target.value); updateHeader(); },
+          })
+        )
+      )
+    );
+  }
+
+  function renderNotiTab(t) {
+    const n = t.notifications;
+    const cat = S.data.catalog || {};
+    const sub = t.subscription;
+    const allowedSources = (cat.sources || []).filter((s) => {
+      if (s.value.startsWith("feed:")) return sub.custom_feed_ids.includes(Number(s.value.slice(5)));
+      if (s.value.startsWith("preset:")) return sub.custom_feeds.includes(s.value.slice(7));
+      if (sub.scope_mode === "channels") return sub.channels.includes(s.value);
+      if (sub.scope_mode === "legacy") return sub.communities.includes(s.value.split(":")[0]);
+      return false;
+    });
+
+    return h("div", {},
+      h("div", { class: "as-check-row" },
+        h("label", {},
+          h("input", { type: "checkbox", checked: n.daily_enabled, onChange: (e) => { n.daily_enabled = e.target.checked; render(); } }),
+          "每日早报推送"
+        ),
+        n.daily_enabled && h("input", {
+          class: "as-input mono",
+          style: "width:96px",
+          "data-k": "noti-daily-time",
+          value: n.daily_time,
+          placeholder: "08:00",
+          onInput: (e) => { n.daily_time = e.target.value; updateHeader(); },
+        })
+      ),
+
+      h("div", { class: "as-check-row" },
+        h("label", {},
+          h("input", { type: "checkbox", checked: n.updates_enabled, onChange: (e) => { n.updates_enabled = e.target.checked; render(); } }),
+          "重要动态推送"
+        )
+      ),
+
+      h("div", { class: "as-check-row" },
+        h("label", {},
+          h("input", { type: "checkbox", checked: n.revisions_enabled, onChange: (e) => { n.revisions_enabled = e.target.checked; render(); } }),
+          "官方公告修订提醒（抓暗改）"
+        )
+      ),
+
+      n.updates_enabled && h("div", { class: "as-check-row" },
+        h("label", {},
+          h("input", { type: "checkbox", checked: n.calendar_enabled, onChange: (e) => { n.calendar_enabled = e.target.checked; render(); } }),
+          "活动收尾提醒（24 小时内截止与维护）"
+        ),
+        n.calendar_enabled && h("input", {
+          class: "as-input mono",
+          style: "width:96px",
+          "data-k": "noti-cal-time",
+          value: n.calendar_time,
+          placeholder: "20:00",
+          onInput: (e) => { n.calendar_time = e.target.value; updateHeader(); },
+        })
+      ),
+
+      n.updates_enabled && n.calendar_enabled && h("div", { class: "as-field" },
+        h("label", { class: "as-label" }, "收尾提醒类别"),
+        h("div", { class: "as-chips" },
+          ...(cat.calendar_kinds || []).map((k) => {
+            const on = n.calendar_kinds.includes(k.id);
+            return h("button", {
+              type: "button",
+              class: `as-chip ${on ? "on" : ""}`,
+              onClick: () => { toggleInList(n.calendar_kinds, k.id); render(); },
+            }, k.label);
+          })
+        )
+      ),
+
+      h("details", { class: "as-details" },
+        h("summary", {}, "高级选项（免打扰、频控、来源细分与附图上限）"),
+        h("div", { class: "as-details-body" },
+          h("div", { class: "as-grid" },
+            h("div", { class: "as-field" },
+              h("label", { class: "as-label" }, "早报发送方式"),
+              h("select", { class: "as-select", value: n.daily_style, onChange: (e) => { n.daily_style = e.target.value; updateHeader(); } },
+                h("option", { value: "compact" }, "compact（合并发送）"),
+                h("option", { value: "split" }, "split（总览与重点分条）")
+              )
+            ),
+            h("div", { class: "as-field" },
+              h("label", { class: "as-label" }, "单次最多附图（1～9，早报卡片占 1 张）"),
+              h("input", {
+                class: "as-input", type: "number", min: 1, max: 9,
+                value: n.max_images,
+                onInput: (e) => { n.max_images = Math.max(1, Math.min(9, Number(e.target.value) || 1)); updateHeader(); },
+              })
+            ),
+            h("div", { class: "as-field" },
+              h("label", { class: "as-label" }, "免打扰开始小时（0～23）"),
+              h("input", {
+                class: "as-input", type: "number", min: 0, max: 23,
+                value: n.quiet_start,
+                onInput: (e) => { n.quiet_start = Math.max(0, Math.min(23, Number(e.target.value) || 0)); updateHeader(); },
+              })
+            ),
+            h("div", { class: "as-field" },
+              h("label", { class: "as-label" }, "免打扰结束小时（与开始相同则关闭）"),
+              h("input", {
+                class: "as-input", type: "number", min: 0, max: 23,
+                value: n.quiet_end,
+                onInput: (e) => { n.quiet_end = Math.max(0, Math.min(23, Number(e.target.value) || 0)); updateHeader(); },
+              })
+            ),
+            h("div", { class: "as-field" },
+              h("label", { class: "as-label" }, "普通动态合并窗口（分钟，0～60）"),
+              h("input", {
+                class: "as-input", type: "number", min: 0, max: 60,
+                value: n.merge_minutes,
+                onInput: (e) => { n.merge_minutes = Math.max(0, Math.min(60, Number(e.target.value) || 0)); updateHeader(); },
+              })
+            ),
+            h("div", { class: "as-field" },
+              h("label", { class: "as-label" }, "最小推送间隔（分钟，0 表示默认）"),
+              h("input", {
+                class: "as-input", type: "number", min: 0,
+                value: n.min_push_interval_minutes,
+                onInput: (e) => { n.min_push_interval_minutes = Math.max(0, Number(e.target.value) || 0); updateHeader(); },
+              })
+            )
+          ),
+          h("div", { class: "as-check-row" },
+            h("label", {},
+              h("input", { type: "checkbox", checked: n.quiet_critical, onChange: (e) => { n.quiet_critical = e.target.checked; render(); } }),
+              "关键动态穿透免打扰"
+            )
+          ),
+          allowedSources.length > 0 && h("div", { class: "as-field" },
+            h("label", { class: "as-label" }, "仅限以下来源进入每日早报（留空表示全部已订来源）"),
+            h("div", { class: "as-chips" },
+              ...allowedSources.map((s) =>
+                h("button", {
+                  type: "button",
+                  class: `as-chip ${n.daily_sources.includes(s.value) ? "on" : ""}`,
+                  onClick: () => { toggleInList(n.daily_sources, s.value); render(); },
+                }, s.label)
+              )
+            )
+          ),
+          allowedSources.length > 0 && h("div", { class: "as-field" },
+            h("label", { class: "as-label" }, "仅限以下来源触发即时动态（留空表示全部已订来源）"),
+            h("div", { class: "as-chips" },
+              ...allowedSources.map((s) =>
+                h("button", {
+                  type: "button",
+                  class: `as-chip ${n.updates_sources.includes(s.value) ? "on" : ""}`,
+                  onClick: () => { toggleInList(n.updates_sources, s.value); render(); },
+                }, s.label)
+              )
+            )
+          )
+        )
+      )
+    );
+  }
+
+  function renderPresTab(t) {
+    const p = t.presentation;
+    const models = S.data.models || [];
+    return h("div", {},
+      h("div", { class: "as-grid" },
+        h("div", { class: "as-field" },
+          h("label", { class: "as-label" }, "主动查询回复方式"),
+          h("select", { class: "as-select", value: p.reply_mode, onChange: (e) => { p.reply_mode = e.target.value; updateHeader(); } },
+            h("option", { value: "bot" }, "跟随当前人格（MaiBot Replyer）"),
+            h("option", { value: "card" }, "早报卡片，其余返回资料文字"),
+            h("option", { value: "text" }, "直接返回资料文字")
+          )
+        ),
+        h("div", { class: "as-field" },
+          h("label", { class: "as-label" }, "主动通知的引导语"),
+          h("select", { class: "as-select", value: p.notification_style, onChange: (e) => { p.notification_style = e.target.value; updateHeader(); } },
+            h("option", { value: "persona" }, "当前人格简短开场"),
+            h("option", { value: "original" }, "关闭引导语，直接发原文/卡片")
+          )
+        ),
+        h("div", { class: "as-field" },
+          h("label", { class: "as-label" }, "主动通知的展示格式"),
+          h("select", { class: "as-select", value: p.notification_format, onChange: (e) => { p.notification_format = e.target.value; updateHeader(); } },
+            h("option", { value: "card" }, "早报卡片，其余使用文字正文"),
+            h("option", { value: "text" }, "文字正文，可附图")
+          )
+        ),
+        h("div", { class: "as-field" },
+          h("label", { class: "as-label" }, "通知引导语模型（留空跟随默认）"),
+          models.length > 0
+            ? h("select", { class: "as-select", value: p.notification_provider_id, onChange: (e) => { p.notification_provider_id = e.target.value; updateHeader(); } },
+                h("option", { value: "" }, "跟随宿主默认模型"),
+                ...models.map((m) => h("option", { value: m }, m))
+              )
+            : h("input", {
+                class: "as-input mono",
+                "data-k": "pres-model",
+                value: p.notification_provider_id,
+                placeholder: "留空跟随宿主默认模型",
+                onInput: (e) => { p.notification_provider_id = e.target.value; updateHeader(); },
+              })
+        )
+      ),
+
+      h("div", { class: "as-field" },
+        h("label", { class: "as-label" }, "情报排版与详略补充（可选）"),
+        h("textarea", {
+          class: "as-textarea",
+          "data-k": "pres-inst",
+          value: p.instructions,
+          placeholder: "例如：偏简短、重点标注截止时间；与当前人格冲突时仍以人格为准",
+          onInput: (e) => { p.instructions = e.target.value; updateHeader(); },
+        })
+      ),
+
+      h("div", { class: "as-check-row" },
+        h("label", {},
+          h("input", { type: "checkbox", checked: p.show_details_hint, onChange: (e) => { p.show_details_hint = e.target.checked; render(); } }),
+          "资料被压缩时显示「查看详情：/展开」提示"
+        )
+      ),
+
+      h("details", { class: "as-details" },
+        h("summary", {}, "自定义通知模板"),
+        h("div", { class: "as-details-body" },
+          h("div", { class: "as-field" },
+            h("label", { class: "as-label" }, "通知消息模板"),
+            h("textarea", {
+              class: "as-textarea mono",
+              "data-k": "pres-tpl",
+              value: p.notification_template,
+              onInput: (e) => { p.notification_template = e.target.value; updateHeader(); },
+            }),
+            h("div", { class: "as-chips" },
+              ...MAIN_TOKENS.map((tok) =>
+                h("button", {
+                  type: "button", class: "as-chip token",
+                  onClick: () => { p.notification_template += tok; render(); },
+                }, tok)
+              )
+            )
+          ),
+          h("div", { class: "as-field" },
+            h("label", { class: "as-label" }, "每条内容模板（配合 {items} 使用）"),
+            h("textarea", {
+              class: "as-textarea mono",
+              "data-k": "pres-item-tpl",
+              value: p.notification_item_template,
+              onInput: (e) => { p.notification_item_template = e.target.value; updateHeader(); },
+            }),
+            h("div", { class: "as-chips" },
+              ...ITEM_TOKENS.map((tok) =>
+                h("button", {
+                  type: "button", class: "as-chip token",
+                  onClick: () => { p.notification_item_template += tok; render(); },
+                }, tok)
+              )
+            )
+          )
+        )
+      )
+    );
+  }
+
+  function renderInterTab(t) {
+    const inter = t.interaction;
+    const cat = S.data.catalog || {};
+    const group = (t.umo || "").split(":")[1] === "GroupMessage";
+    const canSetPush = group && cat.chat_push_available;
+    return h("div", {},
+      h("div", { class: "as-field" },
+        h("label", { class: "as-label" }, "开放的查询工具"),
+        h("div", { class: "as-chips" },
+          ...(cat.tools || []).map((tool) => {
+            const on = inter.tools.includes(tool.id);
+            return h("button", {
+              type: "button",
+              class: `as-chip ${on ? "on" : ""}`,
+              onClick: () => { toggleInList(inter.tools, tool.id); render(); },
+            }, tool.label);
+          })
+        )
+      ),
+      h("div", { class: "as-check-row" },
+        h("label", {},
+          h("input", { type: "checkbox", checked: inter.chat_controls, onChange: (e) => { inter.chat_controls = e.target.checked; render(); } }),
+          "允许在聊天中通过自然语言修改订阅"
+        )
+      ),
+      canSetPush && h("div", { class: "as-check-row" },
+        h("label", {},
+          h("input", { type: "checkbox", checked: inter.chat_push_enabled, onChange: (e) => { inter.chat_push_enabled = e.target.checked; render(); } }),
+          "允许授权管理者 @ 机器人向本群主动推送"
+        )
+      ),
+      group && (inter.chat_controls || (canSetPush && inter.chat_push_enabled)) && h("div", { class: "as-field" },
+        h("label", { class: "as-label" }, "群管理用户标识（逗号分隔，发送 /情报会话 获取）"),
+        h("input", {
+          class: "as-input mono",
+          "data-k": "inter-mgr",
+          value: inter.manager_ids.join(", "),
+          placeholder: "QQ 号或平台用户 ID",
+          onInput: (e) => { inter.manager_ids = splitWords(e.target.value); updateHeader(); },
+        })
+      ),
+      h("div", { class: "as-check-row" },
+        h("label", {},
+          h("input", { type: "checkbox", checked: inter.reminders_enabled, onChange: (e) => { inter.reminders_enabled = e.target.checked; render(); } }),
+          "开启个人定时提醒（/我的提醒 与口述定时）"
+        )
+      ),
+      h("div", { class: "as-check-row" },
+        h("label", {},
+          h("input", { type: "checkbox", checked: inter.activities_enabled, onChange: (e) => { inter.activities_enabled = e.target.checked; render(); } }),
+          "开启资讯互动（/聊点什么、/情报挑战）"
+        )
+      )
+    );
+  }
+
+  function renderSessionPanel(t) {
+    const idx = S.selected;
+    const isArmed = S.armedDelete === idx;
+    return h("section", { class: "as-card" },
+      h("div", { class: "as-head-row" },
+        h("div", { class: "as-inline" },
+          h("label", { style: "display:inline-flex;align-items:center;gap:6px;font-weight:600;cursor:pointer" },
+            h("input", { type: "checkbox", checked: t.enabled, onChange: (e) => { t.enabled = e.target.checked; render(); } }),
+            "启用此会话"
+          )
+        ),
+        h("button", {
+          type: "button",
+          class: `as-btn sm danger ${isArmed ? "armed" : ""}`,
+          onClick: () => {
+            if (!isArmed) {
+              S.armedDelete = idx;
+              render();
+              return;
+            }
+            S.draft.targets.splice(idx, 1);
+            S.selected = "connection";
+            S.armedDelete = null;
+            render();
+            toast("已从列表移除，点击「保存并同步」后生效");
+          },
+        }, isArmed ? "再次点击确认移除" : "移除会话")
+      ),
+
+      h("div", { class: "as-grid" },
+        h("div", { class: "as-field" },
+          h("label", { class: "as-label" }, "会话名称"),
+          h("input", {
+            class: "as-input",
+            "data-k": "sess-name",
+            value: t.name,
+            placeholder: "例如：鸣潮小群",
+            onInput: (e) => { t.name = e.target.value; updateHeader(); },
+          })
+        ),
+        h("div", { class: "as-field" },
+          h("label", { class: "as-label" }, "会话标识（UMO）"),
+          h("input", {
+            class: "as-input mono",
+            "data-k": "sess-umo",
+            value: t.umo,
+            placeholder: "maibot_qq:GroupMessage:群号",
+            onInput: (e) => { t.umo = e.target.value; updateHeader(); },
+          })
+        )
+      ),
+
+      h("div", { class: "as-tabs" },
+        ...TABS.map(([id, label]) =>
+          h("button", {
+            type: "button",
+            class: `as-tab ${S.tab === id ? "active" : ""}`,
+            onClick: () => { S.tab = id; render(); },
+          }, label)
+        )
+      ),
+
+      S.tab === "subscription" && renderSubTab(t),
+      S.tab === "notifications" && renderNotiTab(t),
+      S.tab === "presentation" && renderPresTab(t),
+      S.tab === "interaction" && renderInterTab(t)
+    );
+  }
+
+  function render() {
+    updateHeader();
+    renderBanner();
+    const root = $("#as-root");
+    if (!S.data || !S.draft) return;
+    root.className = "";
+    root.innerHTML = "";
+
+    const errs = S.showErrors ? validateDraft() : [];
+    const mainCol = h("div", {},
+      errs.length > 0 && h("div", { class: "as-err-list" },
+        h("strong", {}, "保存前请修正以下问题："),
+        h("ul", {}, ...errs.slice(0, 6).map((msg) => h("li", {}, msg)))
+      ),
+      S.selected === "connection" ? renderConnectionPanel() : renderSessionPanel(currentTarget())
+    );
+
+    root.append(h("div", { class: "as-layout" }, renderSidebar(), mainCol));
+  }
+
+  async function reloadAll({ keepSelection = true } = {}) {
+    S.busy = true;
+    updateHeader();
+    try {
+      const state = await window.maibot.query("load");
+      S.banner = null;
+      S.showErrors = false;
+      loadState(state, { keepSelection });
+    } catch (err) {
+      S.banner = { tone: "err", text: `读取设置失败：${err.message || err}` };
+      renderBanner();
+    } finally {
+      S.busy = false;
+      updateHeader();
+    }
+  }
+
+  async function discoverStreams() {
+    S.busy = true;
+    updateHeader();
+    try {
+      const state = await window.maibot.action("discover");
+      S.data.discovered_streams = state.discovered_streams || [];
+      S.data.recent_sessions = state.recent_sessions || [];
+      render();
+      toast(`已扫描到 ${S.data.discovered_streams.length} 个未添加的活跃会话`);
+    } catch (err) {
+      toast(`刷新会话失败：${err.message || err}`);
+    } finally {
+      S.busy = false;
+      updateHeader();
+    }
+  }
+
+  async function syncNow() {
+    S.busy = true;
+    updateHeader();
+    try {
+      const state = await window.maibot.action("sync");
+      S.banner = null;
+      loadState(state, { keepSelection: true });
+      toast(state.sync?.error ? `同步未成功：${state.sync.error}` : "同步完成");
+    } catch (err) {
+      S.banner = { tone: "err", text: `同步失败：${err.message || err}` };
+      renderBanner();
+    } finally {
+      S.busy = false;
+      updateHeader();
+    }
+  }
+
+  async function saveAll() {
+    S.showErrors = true;
+    const errs = validateDraft();
+    if (errs.length > 0) {
+      render();
+      toast("请先修正标红的校验问题");
+      return;
+    }
+    const payload = JSON.stringify({
+      revision: S.data.revision,
+      config: S.draft,
+    });
+    if (payload.length > 60000 || new TextEncoder().encode(JSON.stringify({ payload })).length > 65536) {
+      S.banner = { tone: "err", text: "配置超过单次保存上限，请缩短模板或减少会话后重试" };
+      renderBanner();
+      return;
+    }
+    S.busy = true;
+    updateHeader();
+    try {
+      const result = await window.maibot.action("save", { payload });
+      if (!result || !result.saved) {
+        if (result && result.status === 409) S.stale = true;
+        S.banner = { tone: "err", text: (result && result.error) || "保存失败" };
+        render();
+        return;
+      }
+      const synced = result.sync?.ready;
+      const message = synced ? "已保存并同步到 AniSignal" : result.sync?.error
+        ? `已保存本地设置。同步失败：${result.sync.error}`
+        : "已保存本地设置，配置 Token 后可同步";
+      S.banner = { tone: synced ? "ok" : "warn", text: message };
+      S.showErrors = false;
+      loadState(result, { keepSelection: true });
+      toast(synced ? "保存并同步完成" : "已保存本地设置");
+    } catch (err) {
+      S.banner = { tone: "err", text: `保存请求失败：${err.message || err}` };
+      renderBanner();
+    } finally {
+      S.busy = false;
+      updateHeader();
+    }
+  }
+
+  $("#as-discard").addEventListener("click", () => {
+    if (!S.data) return;
+    loadState(S.data, { keepSelection: true });
+    toast("已恢复上次保存的设置");
+  });
+  $("#as-sync").addEventListener("click", () => syncNow());
+  $("#as-save").addEventListener("click", () => saveAll());
+
+  (async () => {
+    try {
+      await window.maibot.ready;
+      await reloadAll({ keepSelection: false });
+    } catch (err) {
+      $("#as-root").textContent = `初始化失败：${err.message || err}`;
+    }
+  })();
+})();
+</script>

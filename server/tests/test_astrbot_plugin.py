@@ -369,6 +369,8 @@ async def test_model_failure_falls_back_to_original_and_timeout_is_unknown(plugi
     await plugin.send_delivery(delivery())
     receipt = plugin.api.call_args.args[1]
     assert receipt['status'] == 'unknown' and receipt['rendered_body'] == '原始资料'
+    assert 'TimeoutError' in receipt['error'] and '附图 0 张' in receipt['error']
+    assert '准备' in receipt['error'] and 'model offline' not in receipt['error']
     assert plugin.context.send_message.await_count == 1
 
 
@@ -584,6 +586,45 @@ async def test_notifications_resolve_native_session_rules_on_every_call(plugin,c
     manager.new_conversation.assert_not_awaited()
 
 
+async def test_notifications_resolve_persona_with_astrbot_430_signature(plugin):
+    calls = []
+
+    async def resolver(*, umo, platform_name):
+        calls.append((umo, platform_name))
+        return ('catgirl', {'prompt': 'v4.30 原生人格'}, False)
+
+    plugin.context.get_platform_inst = lambda _: SimpleNamespace(meta=lambda: SimpleNamespace(name='aiocqhttp'))
+    plugin.context.persona_manager = SimpleNamespace(resolve_selected_persona=resolver)
+    plugin.context.get_current_chat_provider_id = AsyncMock(return_value='native-model')
+    assert await plugin._resolve_persona('qq:GroupMessage:123') == ('native-model', 'v4.30 原生人格', 'catgirl')
+    assert calls == [('qq:GroupMessage:123', 'aiocqhttp')]
+    plugin.context.conversation_manager.get_curr_conversation_id.assert_not_awaited()
+
+
+async def test_notifications_resolve_persona_falls_back_on_typeerror_wrapper(plugin):
+    async def strict_resolver(*, umo, platform_name):
+        return ('catgirl', {'prompt': '包装器回退人格'}, False)
+
+    async def wrapped(**kwargs):
+        return await strict_resolver(**kwargs)
+
+    plugin.context.persona_manager = SimpleNamespace(resolve_selected_persona=wrapped)
+    plugin.context.get_config = lambda umo: {'provider_settings': {}}
+    plugin.context.get_current_chat_provider_id = AsyncMock(return_value='native-model')
+    assert await plugin._resolve_persona('qq:FriendMessage:self') == ('native-model', '包装器回退人格', 'catgirl')
+
+
+async def test_notifications_do_not_retry_internal_persona_typeerror(plugin):
+    resolver = AsyncMock(side_effect=TypeError('internal persona error'))
+    plugin.context.persona_manager = SimpleNamespace(resolve_selected_persona=resolver)
+    plugin.context.get_config = lambda umo: {'provider_settings': {}}
+
+    with pytest.raises(TypeError, match='internal persona error'):
+        await plugin._resolve_persona('qq:FriendMessage:self')
+
+    resolver.assert_awaited_once()
+
+
 async def test_omitting_intro_skips_persona_generation_and_follows_template(plugin):
     plugin._resolve_persona=AsyncMock()
     plugin.context.llm_generate=AsyncMock()
@@ -788,6 +829,7 @@ async def test_structured_send_error_never_sends_a_second_fallback(plugin):
     await plugin.send_delivery(row)
     plugin.context.send_message.assert_awaited_once()
     assert plugin.api.await_args.args[1]['status']=='unknown'
+    assert '附图 1 张' in plugin.api.await_args.args[1]['error']
 
 
 async def test_card_send_error_does_not_send_a_second_text_message(plugin, monkeypatch):

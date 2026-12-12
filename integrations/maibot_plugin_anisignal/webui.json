@@ -1,0 +1,44 @@
+{
+  "schema_version": 2,
+  "required_capabilities": [
+    "custom_pages"
+  ],
+  "pages": [
+    {
+      "id": "settings",
+      "title": "AniSignal 情报设置",
+      "description": "配置 AniSignal 连接、发现并一键添加 MaiBot 群聊与私聊、定制订阅频道、早报卡片与推送模板",
+      "icon": "settings",
+      "mode": "custom",
+      "entry": "webui/settings.html",
+      "layout": "document",
+      "queries": {
+        "load": {
+          "api": "anisignal_settings_load",
+          "version": "1"
+        }
+      },
+      "actions": {
+        "save": {
+          "api": "anisignal_settings_save",
+          "version": "1",
+          "parameters": {
+            "payload": {
+              "type": "string",
+              "required": true,
+              "max_length": 60000
+            }
+          }
+        },
+        "sync": {
+          "api": "anisignal_settings_sync",
+          "version": "1"
+        },
+        "discover": {
+          "api": "anisignal_discover_streams",
+          "version": "1"
+        }
+      }
+    }
+  ]
+}

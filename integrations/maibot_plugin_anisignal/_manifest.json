@@ -1,0 +1,66 @@
+{
+  "manifest_version": 2,
+  "id": "tianyin231.anisignal",
+  "version": "1.17.2",
+  "name": "AniSignal 情报助手",
+  "description": "在 MaiBot 中订阅二游、AI 与定制监控资讯，支持每日早报情报笺卡片、即时动态与官方修订推送、活动日程提醒、商品履约检索、个人定时提醒，以及完整的插件 WebUI 设置页。",
+  "author": {
+    "name": "tianyin231",
+    "url": "https://github.com/tianyin231"
+  },
+  "license": "AGPL-3.0-or-later",
+  "urls": {
+    "repository": "https://github.com/tianyin231/MaiBot_Plugin_AniSignal",
+    "homepage": "https://github.com/tianyin231/MaiBot_Plugin_AniSignal",
+    "documentation": "https://github.com/tianyin231/MaiBot_Plugin_AniSignal#readme",
+    "issues": "https://github.com/tianyin231/MaiBot_Plugin_AniSignal/issues"
+  },
+  "changelog": "CHANGELOG.md",
+  "host_application": {
+    "min_version": "1.4.4",
+    "max_version": "1.4.99"
+  },
+  "sdk": {
+    "min_version": "2.20.0",
+    "max_version": "2.99.99"
+  },
+  "dependencies": [
+    {
+      "type": "python_package",
+      "name": "aiohttp",
+      "version_spec": ">=3.8.0"
+    },
+    {
+      "type": "python_package",
+      "name": "pillow",
+      "version_spec": ">=10.0.0"
+    }
+  ],
+  "plugin_type": "chat",
+  "display": {
+    "icon": {
+      "type": "local",
+      "value": "assets/icon.png",
+      "fallback": "newspaper"
+    }
+  },
+  "capabilities": [
+    "send.text",
+    "send.image",
+    "send.hybrid",
+    "chat.get_all_streams",
+    "chat.get_stream_by_group_id",
+    "chat.get_stream_by_user_id",
+    "chat.open_session",
+    "llm.generate",
+    "llm.get_available_models",
+    "personality.get_current",
+    "maisaka.reply.generate"
+  ],
+  "i18n": {
+    "default_locale": "zh-CN",
+    "supported_locales": [
+      "zh-CN"
+    ]
+  }
+}
