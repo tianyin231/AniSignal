@@ -1286,9 +1286,9 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
         "chat.receive.before_process",
         name="anisignal_track_activity",
         description="记录会话活跃时间与聊天流 UMO 映射，不拦截消息",
-        mode=HookMode.BLOCKING,
+        mode=HookMode.OBSERVE,
         order=HookOrder.EARLY,
-        timeout_ms=2000,
+        timeout_ms=15000,
         error_policy=ErrorPolicy.SKIP,
     )
     async def hook_track_activity(self, message: dict[str, Any] | None = None, **kwargs: Any) -> None:
@@ -1380,7 +1380,7 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
         description="仅在用户指定 AniSignal 来源时呈现该会话可用的情报工具",
         mode=HookMode.BLOCKING,
         order=HookOrder.NORMAL,
-        timeout_ms=5000,
+        timeout_ms=15000,
         error_policy=ErrorPolicy.SKIP,
     )
     async def hook_planner_before_request(self, **kwargs: Any) -> dict[str, Any]:

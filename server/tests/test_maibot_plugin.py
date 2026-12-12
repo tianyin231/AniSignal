@@ -934,3 +934,17 @@ def test_http_client_keeps_api_errors_retryable_and_rejects_invalid_success(maib
     response.text = AsyncMock(return_value="<html>maintenance</html>")
     with pytest.raises(ValueError, match="有效的 JSON"):
         asyncio.run(client.api("https://example.com", "fixture-token", "/configuration"))
+
+
+def test_activity_hook_is_nonblocking_with_generous_timeout(maibot_pkg):
+    """活跃度记录钩子应采用非阻塞观察模式与宽松超时，避免宿主机高负载抖动连带触发插件熔断。"""
+    p = maibot_pkg.plugin
+    track_args, track_kwargs = p.hook_track_activity._decorator_args
+    assert track_args == ("chat.receive.before_process",)
+    assert track_kwargs["mode"] == "observe"
+    assert track_kwargs["timeout_ms"] >= 10000
+
+    planner_args, planner_kwargs = p.hook_planner_before_request._decorator_args
+    assert planner_args == ("maisaka.planner.before_request",)
+    assert planner_kwargs["mode"] == "blocking"
+    assert planner_kwargs["timeout_ms"] >= 10000

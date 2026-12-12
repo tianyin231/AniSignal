@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 
-VERSION = "1.17.2"
+VERSION = "1.17.3"
 PLUGIN_ID = "tianyin231.anisignal"
 UMO_PATTERN = re.compile(r"^[^:\s]+:(FriendMessage|GroupMessage):[^:\s]+$")
 TIME_PATTERN = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
