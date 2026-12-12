@@ -434,30 +434,26 @@ async def raw_news_feed(
     return items, total
 
 
-async def load_bot_news(session: AsyncSession, keywords, start_at, end_at, *, collected_after=None, collapse=True) -> list[dict]:
+async def load_bot_news(session: AsyncSession, keywords, start_at, end_at, *, collected_after=None,
+                        collapse=True, all_matches=False) -> list[dict]:
     from app.services import aihot
     if aihot.enabled():
-        return await aihot.bot_items(keywords, start_at, end_at, collected_after=collected_after)
-    id_query = (await approved_news_query(session, only_ids=True)).where(
-        RawContent.published_at >= start_at, RawContent.published_at < end_at,
-        ContentReview.updated_at < end_at,
-    )
+        return await aihot.bot_items(keywords, start_at, end_at, collected_after=collected_after, all_matches=all_matches)
+    published = func.coalesce(RawContent.published_at, RawContent.collected_at) if all_matches else RawContent.published_at
+    id_query = (await approved_news_query(session, only_ids=True)).where(published >= start_at, published < end_at)
+    if not all_matches:
+        id_query = id_query.where(ContentReview.updated_at < end_at)
     if collected_after:
         # 审核异步完成；按审核时间扫增量，避免采集后先扫过、审核后再也收不到。
         id_query = id_query.where(ContentReview.updated_at > collected_after)
-    candidate_ids = list(
-        await session.scalars(
-            id_query.order_by(RawContent.published_at.desc(), RawContent.id.desc()).limit(200)
-        )
-    )
-    fetched = {
-        row[0].id: row
-        for row in (
-            await session.execute(
-                (await approved_news_query(session)).where(RawContent.id.in_(candidate_ids))
-            )
-        ).all()
-    } if candidate_ids else {}
+    id_query = id_query.order_by(published.desc(), RawContent.id.desc())
+    candidate_ids = list(await session.scalars(id_query if all_matches else id_query.limit(200)))
+    fetched = {}
+    if candidate_ids:
+        stmt = await approved_news_query(session)
+        for i in range(0, len(candidate_ids), 200):
+            fetched.update((row[0].id, row) for row in
+                           (await session.execute(stmt.where(RawContent.id.in_(candidate_ids[i:i + 200])))).all())
     rows = [fetched[cid] for cid in candidate_ids if cid in fetched]
     items = []
     for raw, version, source, review in rows:

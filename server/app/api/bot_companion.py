@@ -1,11 +1,12 @@
-"""AstrBot 插件领取播报、回传结果及按真实会话身份操作订阅。"""
+"""机器人插件领取播报、回传结果及按真实会话身份操作订阅。"""
 import hashlib
 import logging
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import OperationalError
@@ -13,17 +14,30 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.bot import TargetBody, apply_target, require_tools
 from app.api.deps import require_admin
-from app.clock import utcnow
+from app.clock import BJ_OFFSET, beijing_date, to_naive_utc, utcnow
 from app.db import get_session
 from app.models import BotDelivery, BotReminder, BotTarget, RawContent
 from app.services.bot_policy import reserve_delivery
-from app.services.bot import image_limit, prepare_delivery, subscribed_communities
+from app.services.bot import (
+    SEARCH_LIST_LIMIT,
+    SEARCH_PAGE_LIMIT,
+    collect_images,
+    format_search_results,
+    image_limit,
+    prepare_delivery,
+    query_target,
+    search_delivery_brief,
+    search_evidence,
+    search_target,
+    subscribed_communities,
+)
 from app.services.bot_channels import channel_options
 from app.services.bot_briefs import format_detail, publication_label
 from app.services.settings import get_setting, set_setting
 from app.services.bot_clients import setting_key
-from app.services.bot_access import actor_error, target_error
+from app.services.bot_access import actor_error, chat_push_error, target_error
 from app.services.bot_preferences import resolve_target
+from app.services.bot_push import create_delivery
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/bot", dependencies=[Depends(require_tools)])
@@ -43,6 +57,87 @@ async def actor_target(body, session, client_id):
     if reason := actor_error(body.umo, body.actor_id) or await target_error(session, target):
         raise HTTPException(403, reason)
     return target
+
+
+class SearchFilters(Actor):
+    query: str = Field(default="", max_length=180)
+    days: int = Field(default=7, ge=1, le=31)
+    since: date | None = None
+    until: date | None = None
+    source_type: Literal["all", "official", "community"] = "all"
+
+    def window(self, now: datetime) -> tuple[datetime, datetime]:
+        if min(value.year for value in (self.since, self.until, now) if value) < 1970:
+            raise HTTPException(422, "检索日期须为 1970 年或之后")
+        end = now
+        if self.until and self.until < beijing_date(now):
+            end = datetime.combine(self.until + timedelta(days=1), time.min) - BJ_OFFSET
+        start = datetime.combine(self.since, time.min) - BJ_OFFSET if self.since else end - timedelta(days=self.days)
+        if not timedelta(0) < end - start <= timedelta(days=31):
+            raise HTTPException(422, "请指定最多 31 天的检索范围")
+        if len(self.query.split("|")) > 5:
+            raise HTTPException(422, "每次最多组合 5 组关键词条件")
+        return start, end
+
+
+class SearchBody(SearchFilters):
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=SEARCH_LIST_LIMIT, ge=1, le=SEARCH_PAGE_LIMIT)
+    as_of: datetime | None = None
+    summarize: bool = False
+
+
+@router.post("/search")
+async def conversation_search(body: SearchBody, session: AsyncSession = Depends(get_session), client_id: str = Depends(require_tools)):
+    target = await actor_target(body, session, client_id)
+    if "news" not in target.config.get("tools", []):
+        raise HTTPException(403, "此会话未开放资讯查询")
+    now = utcnow()
+    if body.as_of:
+        now = min(now, to_naive_utc(body.as_of))
+    start, end = body.window(now)
+    result = await search_target(session, target, body.query, start, end, source_type=body.source_type)
+    if body.summarize and body.offset == 0:
+        result["evidence"] = search_evidence(result["items"])
+    result["items"] = result["items"][body.offset:body.offset + body.limit]
+    next_offset = body.offset + len(result["items"])
+    return {**result, "offset": body.offset, "next_offset": next_offset if next_offset < result["total"] else None,
+            "as_of": now.isoformat()}
+
+
+class ChatPushBody(SearchFilters):
+    tool: Literal["digest", "news", "search"] = "digest"
+    request_id: str = Field(min_length=1, max_length=255, pattern=r"\S")
+    summarize: bool = False
+
+
+@router.post("/push")
+async def chat_push(body: ChatPushBody, session: AsyncSession = Depends(get_session), client_id: str = Depends(require_tools)):
+    target = await actor_target(body, session, client_id)
+    if reason := chat_push_error(target, body.actor_id, body.tool):
+        raise HTTPException(403, reason)
+    key = "chat_push:" + hashlib.sha256(f"{target.id}:{body.request_id}".encode()).hexdigest()
+    row = await session.scalar(select(BotDelivery).where(BotDelivery.dedupe_key == key))
+    if row is None:
+        now = utcnow()
+        if body.tool == "search":
+            start, end = body.window(now)
+            found = await search_target(session, target, body.query, start, end, source_type=body.source_type)
+            if not body.summarize and found["total"] > SEARCH_LIST_LIMIT:
+                return {"delivery_id": None, "status": "too_many", "total": found["total"], "limit": SEARCH_LIST_LIMIT}
+            brief = search_delivery_brief(found, body.summarize)
+            text, media = format_search_results(brief, limit=SEARCH_LIST_LIMIT), []
+        else:
+            notification = "daily" if body.tool == "digest" else "updates"
+            result = await query_target(session, target, body.tool, body.query[:100], now=now, notification=notification)
+            brief, text = result["brief"], result["text"]
+            media = collect_images(result["items"], image_limit(target.config))
+        if not brief or not brief["items"]:
+            return {"delivery_id": None, "status": "empty"}
+        brief = {**brief, "chat_push_actor": body.actor_id, "chat_push_tool": body.tool,
+                 "expires_at": (now + timedelta(minutes=10)).isoformat()}
+        row = await create_delivery(session, target, "chat_push", text, key, media, jsonable_encoder(brief))
+    return {"delivery_id": row.id, "status": row.status}
 
 
 class SubscriptionBody(Actor):

@@ -92,10 +92,10 @@ async def edition(day=None):
     }
 
 
-async def bot_items(keywords, start_at, end_at, *, collected_after=None):
+async def bot_items(keywords, start_at, end_at, *, collected_after=None, all_matches=False):
     from app.services import native_news
 
-    return await native_news.bot_items(keywords, start_at, end_at, collected_after=collected_after)
+    return await native_news.bot_items(keywords, start_at, end_at, collected_after=collected_after, all_matches=all_matches)
 
 
 async def validate_bot_items(items):

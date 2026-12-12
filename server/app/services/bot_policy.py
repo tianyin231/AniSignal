@@ -56,7 +56,7 @@ async def expire_pending_deliveries(session, now: datetime) -> None:
     rows = await session.execute(
         select(BotDelivery, BotTarget.config["daily_time"].as_string())
         .join(BotTarget, BotTarget.id == BotDelivery.target_id)
-        .where(BotDelivery.kind.in_(AUTOMATIC_KINDS), *waiting)
+        .where(BotDelivery.kind.in_(AUTOMATIC_KINDS | {"chat_push"}), *waiting)
         .order_by(BotDelivery.id)
         .execution_options(populate_existing=True)
     )

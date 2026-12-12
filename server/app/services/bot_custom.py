@@ -1,6 +1,6 @@
 """将站点维护的定制信息源接入现有通知，不再次采集或进入公共事件库。"""
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 
 from app.custom_presets import CUSTOM_PRESETS
 from app.models import CustomFeed, CustomFeedItem, CustomSourceItem
@@ -12,7 +12,7 @@ def public_feed_query():
         CustomFeed.enabled.is_(True), CustomFeed.status == "active")
 
 
-async def candidates(session, target, keywords, start_at, end_at, *, collected_after=None):
+async def candidates(session, target, keywords, start_at, end_at, *, collected_after=None, all_matches=False):
     result = []
     selected = []
     for key in target.config.get("custom_feeds", []):
@@ -26,14 +26,18 @@ async def candidates(session, target, keywords, start_at, end_at, *, collected_a
         for feed in await session.scalars(accessible_feeds(user.id if user else None).where(CustomFeed.id.in_(ids))):
             selected.append((feed, {"feed_id": feed.id}, feed.name, "community"))
     for feed, info, name, identity in selected:
+        published = func.coalesce(CustomFeedItem.published_at, CustomFeedItem.collected_at) if all_matches else CustomFeedItem.published_at
         query = select(CustomFeedItem, CustomSourceItem.normalized).outerjoin(CustomSourceItem, and_(
             CustomSourceItem.source_id == feed.source_id,
             CustomSourceItem.external_id == CustomFeedItem.external_id)).where(
-            CustomFeedItem.feed_id == feed.id, CustomFeedItem.published_at >= start_at,
-            CustomFeedItem.published_at <= end_at)
+            CustomFeedItem.feed_id == feed.id, published >= start_at,
+            published < end_at if all_matches else published <= end_at)
         if collected_after:
             query = query.where(CustomFeedItem.collected_at > collected_after)
-        for item, normalized in (await session.execute(query.order_by(CustomFeedItem.published_at.desc()).limit(100))).all():
+        query = query.order_by(published.desc(), CustomFeedItem.id.desc())
+        if not all_matches:
+            query = query.limit(100)
+        for item, normalized in (await session.execute(query)).all():
             text = (normalized or {}).get("text") or ""
             if keywords and not any(term.casefold() in f"{item.title} {text}".casefold() for term in keywords):
                 continue

@@ -125,15 +125,16 @@ async def revision_item(session, revision):
             "fulfillment_revision": revision.id, "notification_channels": [f"{product.community}:product"]}
 
 
-async def candidates(session, target, keywords, start_at, end_at, *, collected_after=None):
+async def candidates(session, target, keywords, start_at, end_at, *, collected_after=None, all_matches=False):
     communities = [key.split(":", 1)[0] for key in target.config.get("channels", []) if key.endswith(":product")]
     if not communities:
         return []
-    rows = list(await session.scalars(select(ProductFulfillmentRevision).where(
+    stmt = select(ProductFulfillmentRevision).where(
         ProductFulfillmentRevision.community.in_(communities),
         ProductFulfillmentRevision.created_at >= max(start_at, collected_after or start_at),
         ProductFulfillmentRevision.created_at < end_at,
-    ).order_by(ProductFulfillmentRevision.id.desc()).limit(50)))
+    ).order_by(ProductFulfillmentRevision.id.desc())
+    rows = list(await session.scalars(stmt if all_matches else stmt.limit(50)))
     output = []
     for revision in rows:
         item = await revision_item(session, revision)

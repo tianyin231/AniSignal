@@ -24,9 +24,23 @@ def actor_error(umo: str, actor_id: str) -> str | None:
     return None
 
 
+def chat_push_error(target, actor_id: str, tool: str) -> str | None:
+    config = target.config
+    if ":GroupMessage:" not in target.umo or config.get("delivery_mode") != "astrbot":
+        return "主动推送仅支持由机器人插件投递的群聊"
+    if not config.get("chat_push_enabled"):
+        return "此群未开启聊天主动推送"
+    if not actor_id or actor_id not in config.get("manager_ids", []):
+        return "仅插件设置中授权的群管理者可以主动推送"
+    if ("news" if tool == "search" else tool) not in config.get("tools", []):
+        return "此群未开放该资讯查询"
+    return None
+
+
 def matches_keywords(config: dict, item: dict) -> bool:
     sources = [item, *(item.get("sources") or [])]
-    text = " ".join(str(source.get(key) or "") for source in sources for key in ("title", "text", "summary", "name")).casefold()
+    text = " ".join(str(source.get(key) or "") for source in sources
+                    for key in ("title", "text", "original_text", "summary", "name")).casefold()
     if any(word.casefold() in text for word in config.get("exclude_keywords", [])):
         return False
     return not config.get("keywords") or any(word.casefold() in text for word in config["keywords"])

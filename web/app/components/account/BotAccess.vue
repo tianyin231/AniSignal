@@ -4,7 +4,7 @@ import { apiErrorDetail, apiErrorStatus } from '~/utils/api-errors'
 import { copyText } from '~/utils/clipboard'
 import { relativeTime, toTimestamp } from '~/utils/schedule'
 
-// 机器人接入：为自己的 AstrBot 签发专用 Token；Token 只在签发当次展示。
+// 机器人接入：为自己的机器人插件签发专用 Token；Token 只在签发当次展示。
 interface BotAccess {
   id: string; name: string; enabled: boolean; token_tail: string
   created_at: string; last_seen: string | null; online: boolean; version: string; target_count: number
@@ -16,7 +16,7 @@ interface BotQuota {
 const { user } = useAuth()
 const clients = ref<BotAccess[]>([])
 const quota = ref<BotQuota | null>(null)
-const name = ref('我的 AstrBot')
+const name = ref('我的机器人')
 const loading = ref(true)
 const busy = ref('')
 const error = ref('')
@@ -63,7 +63,7 @@ async function action(key: string, run: () => Promise<void>) {
   }
 }
 async function issue(row?: BotAccess) {
-  if (row && !confirm(`重置「${row.name}」的 Token？原 Token 会立即失效，需要在 AstrBot 中填写新 Token。`)) return
+  if (row && !confirm(`重置「${row.name}」的 Token？原 Token 会立即失效，需要在机器人插件中填写新 Token。`)) return
   await action(row ? `rotate-${row.id}` : 'create', async () => {
     issued.value = await $fetch<{ name: string, token: string }>(row ? `/api/account/bot-clients/${row.id}/rotate` : '/api/account/bot-clients', {
       method: 'POST', ...(row ? {} : { body: { name: name.value } }),
@@ -97,7 +97,7 @@ async function copyToken() {
       <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-ai-soft text-ai-ink" aria-hidden="true"><Bot :size="19" /></span>
       <div class="min-w-0 flex-1">
         <h2 id="bot-access-title" class="text-base font-bold text-ink">机器人接入</h2>
-        <p class="mt-0.5 text-xs leading-relaxed text-muted">把 Token 填进 AstrBot 的 AniSignal 插件，再在插件里按会话选择推送内容。</p>
+        <p class="mt-0.5 text-xs leading-relaxed text-muted">为每个机器人实例单独生成 Token，再在 AstrBot、DSH 或 MaiBot 的插件设置中选择推送会话。</p>
       </div>
       <NuxtLink to="/bot-rules" class="link shrink-0 text-[13px]">接入守则</NuxtLink>
     </header>
@@ -161,7 +161,7 @@ async function copyToken() {
     </ul>
 
     <form class="mt-4 flex gap-2" @submit.prevent="issue()">
-      <input v-model.trim="name" required maxlength="100" aria-label="接入名称" placeholder="接入名称，例如：我的 AstrBot" class="input h-10 min-w-0 flex-1">
+      <input v-model.trim="name" required maxlength="100" aria-label="接入名称" placeholder="例如：我的 MaiBot" class="input h-10 min-w-0 flex-1">
       <button type="submit" class="btn-primary inline-flex h-10 shrink-0 items-center gap-1 px-3.5" :disabled="!!busy || !name || !quota || quota.bot_clients_used >= quota.max_bot_clients">
         <Plus :size="15" />{{ busy === 'create' ? '生成中…' : '新建 Token' }}
       </button>

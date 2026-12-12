@@ -1,4 +1,4 @@
-"""管理员通知面板，以及 AstrBot 专用的情报查询接口。"""
+"""管理员通知面板，以及机器人插件的情报查询接口。"""
 
 import secrets
 from typing import Literal
@@ -60,6 +60,7 @@ class TargetBody(BaseModel):
     tools: list[Literal["digest", "news", "products", "trending", "calendar", "codes", "revisions"]] = Field(default_factory=lambda: list(bot.TOOLS))
     delivery_mode: Literal["direct", "astrbot"] = "direct"
     chat_controls: bool = False
+    chat_push_enabled: bool = False
     reminders_enabled: bool = False
     activities_enabled: bool = False
     manager_ids: list[str] = Field(default_factory=list, max_length=20)
@@ -268,7 +269,7 @@ async def add_target(body: TargetBody, session: AsyncSession = Depends(get_sessi
 async def edit_target(target_id: int, body: TargetBody, session: AsyncSession = Depends(get_session)):
     row = await get_target(target_id, session)
     if row.managed_by_plugin:
-        raise HTTPException(409, "此会话由 AstrBot 插件设置维护")
+        raise HTTPException(409, "此会话由机器人插件设置维护")
     if body.umo != row.umo:
         raise HTTPException(409, "变更收件人请新建会话，避免旧投递被重发给其他人")
     await apply_target(row, body, session)
@@ -288,16 +289,19 @@ async def apply_target(row, body, session, *, check_quota=True):
     previous = TargetBody(name=row.name, umo=row.umo, enabled=row.enabled, **row.config).model_dump(exclude={"name", "umo", "enabled"})
     def comparable(value):
         selected = value.get("communities") or (list(COMMUNITIES) if value.get("community") == "all" else [value.get("community")])
-        return {**value, "communities": sorted(selected), "channels": sorted(value.get("channels", []))}
+        return {**value, "communities": sorted(selected), "channels": sorted(value.get("channels", [])),
+                "chat_push_enabled": False}
     changed = comparable(config) != comparable(previous)
     # 重新启用或修改订阅范围时从现在开始，避免补发停用期间的旧消息。
     if body.enabled and (not row.enabled or changed):
         row.last_scan_at = utcnow()
     if changed or (row.enabled and not body.enabled):
         await session.execute(delete(SiteSetting).where(SiteSetting.key == f"bot_query_{row.id}"))
-        await session.execute(delete(BotDelivery).where(BotDelivery.target_id == row.id, BotDelivery.status == "pending", BotDelivery.kind != "reminder"))
+        await session.execute(delete(BotDelivery).where(BotDelivery.target_id == row.id, BotDelivery.status == "pending",
+                                                        BotDelivery.kind.not_in(["reminder", "chat_push"])))
         # 已失败的旧范围消息保留审计，但不再自动重试。
-        await session.execute(update(BotDelivery).where(BotDelivery.target_id == row.id, BotDelivery.status == "failed", BotDelivery.kind != "reminder").values(attempts=3))
+        await session.execute(update(BotDelivery).where(BotDelivery.target_id == row.id, BotDelivery.status == "failed",
+                                                        BotDelivery.kind.not_in(["reminder", "chat_push"])).values(attempts=3))
     row.name, row.umo, row.enabled, row.config = body.name, body.umo, body.enabled, config
 
 
@@ -305,7 +309,7 @@ async def apply_target(row, body, session, *, check_quota=True):
 async def remove_target(target_id: int, session: AsyncSession = Depends(get_session)):
     row = await get_target(target_id, session)
     if row.managed_by_plugin:
-        raise HTTPException(409, "请在 AstrBot 插件设置中移除此会话，投递记录会保留")
+        raise HTTPException(409, "请在机器人插件设置中移除此会话，投递记录会保留")
     await session.execute(delete(BotDelivery).where(BotDelivery.target_id == target_id))
     await session.execute(delete(BotReminder).where(BotReminder.target_id == target_id))
     await session.execute(delete(BotTarget).where(BotTarget.id == target_id))
@@ -322,7 +326,7 @@ async def preview(target_id: int, body: QueryBody, session: AsyncSession = Depen
 async def send(target_id: int, body: MessageBody, session: AsyncSession = Depends(get_session)):
     target = await get_target(target_id, session)
     if not target.config.get("_plugin_configured", True):
-        raise HTTPException(409, "此会话已从 AstrBot 插件设置中移除")
+        raise HTTPException(409, "此会话已从机器人插件设置中移除")
     payload = {} if body.content.strip() else await bot.query_target(session, target)
     text = body.content.strip() or payload["text"]
     row = await bot.create_delivery(session, target, "manual", text, f"manual:{secrets.token_hex(16)}", brief=payload.get("brief"))

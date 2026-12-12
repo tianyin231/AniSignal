@@ -4,6 +4,7 @@
 不维护停用词表：哪个词是重点交给模型判断，查不到时由调用方报告每个词各自的命中数，让模型换词重查。
 """
 
+import html
 import re
 
 from sqlalchemy import and_, or_
@@ -49,7 +50,7 @@ def split_communities(terms: list[str]) -> tuple[list[str], set[str]]:
 def matches_terms(item: dict, terms: list[str]) -> bool:
     sources = [item, *(item.get("sources") or [])]
     text = " ".join(str(source.get(key) or "") for source in sources
-                    for key in ("title", "source_title", "text", "summary", "name")).casefold()
+                    for key in ("title", "source_title", "text", "original_text", "summary", "name")).casefold()
     names = _NAMES.get(item.get("community") or "", set())
     return all(term.casefold() in text or term.casefold() in names for term in terms)
 
@@ -61,3 +62,16 @@ def search_condition(terms: list[str]):
         return or_(ContentVersion.title.ilike(pattern, escape="\\"), ContentVersion.text.ilike(pattern, escape="\\"),
                    ContentTranslation.text.ilike(pattern, escape="\\"))
     return and_(*(contains(term) for term in terms))
+
+
+def search_excerpt(item: dict, terms: list[str], limit: int = 550) -> str:
+    """优先保留关键词附近的正文，英文原文和中文译文都可作为汇总资料。"""
+    choices = [" ".join(re.sub(r"<[^>]*>", "", html.unescape(str(item.get(key) or ""))).split())
+               for key in ("summary", "text", "original_text")]
+    for text in choices:
+        positions = [index for term in terms if (index := text.casefold().find(term.casefold())) >= 0]
+        if positions:
+            start = max(0, min(positions) - limit // 4)
+            return ("…" if start else "") + text[start:start + limit] + ("…" if len(text) > start + limit else "")
+    text = next((value for value in choices if value), "")
+    return text[:limit] + ("…" if len(text) > limit else "")

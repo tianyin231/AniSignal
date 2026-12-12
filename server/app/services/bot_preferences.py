@@ -35,6 +35,7 @@ async def catalog(session, client_id):
     keywords = list(await session.scalars(select(UserKeyword.keyword).where(
         UserKeyword.user_id == user.id, UserKeyword.enabled.is_(True)))) if user else []
     return {
+        "features": {"chat_push": True, "search": True},
         "communities": {key: meta.label for key, meta in COMMUNITIES.items()},
         "channels": channel_options(),
         "custom_presets": {key: p["name"] for key, p in CUSTOM_PRESETS.items() if not p.get("community")},

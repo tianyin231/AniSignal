@@ -197,6 +197,7 @@ async def load_candidates(
     text_limit: int | None = 800,
     content_ids: list[int] | None = None,
     extra_conditions: tuple = (),
+    all_matches: bool = False,
 ) -> list[dict]:
     """None 表示全站早报；关键词通知只取明确命中内容，正文命中交给 AI 复核。"""
     if keywords == [] or content_ids == []:
@@ -227,7 +228,7 @@ async def load_candidates(
         )
         .order_by(published.desc(), RawContent.id.desc())
     )
-    if keywords is None:
+    if keywords is None and not all_matches:
         id_query = id_query.limit(200)
 
     # 两阶段先取排序后的 ID 再分批水合，避免大正文/JSON 撑爆 MySQL sort_buffer（1038），
@@ -296,9 +297,11 @@ async def load_candidates(
                 "strength": "strong" if keywords is None or strong else "weak",
                 "category": version.category,
             }
+            if all_matches and translated:
+                candidate["original_text"] = text
             if not is_empty_dynamic_item(candidate):
                 candidates.append(candidate)
-                if len(candidates) == 200:
+                if not all_matches and len(candidates) == 200:
                     return candidates
     return candidates
 

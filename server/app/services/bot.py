@@ -2,20 +2,22 @@
 
 import hashlib
 import logging
+from collections import Counter, defaultdict, deque
 from datetime import datetime, timedelta
 
 import httpx
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.clock import utcnow
+from app.clock import format_beijing, utcnow
 from app.communities import COMMUNITIES, COMMUNITY_LABELS, ensure_communities_synced
 from app.models import BotDelivery, BotReminder, BotTarget, ContentMatch, ContentVersion, Event, Evidence, Product, RawContent, RedeemCode, Source
+from app.schemas.validators import safe_link
 from app.services.notifications import group_candidates, is_empty_dynamic_item, load_candidates
 from app.services.bot_briefs import (_published, _source, build_brief, build_shared_brief, changed_points, fallback_items, format_brief,
                                     LAYOUT, is_recent_item, news_points, point_key, products_brief, prune_shared_copies, publication_label,
                                     single_item_brief)
-from app.services.settings import get_setting, set_setting
+from app.services.settings import get_media_visibility, get_setting, hidden_platforms, set_setting
 from app.services.views import product_to_out
 from app.services.bot_calendar import calendar_brief, upcoming_entries, refresh_calendar, scheduled_at, normalized_title
 from app.services.bot_policy import (
@@ -29,12 +31,15 @@ from app.services.bot_push import create_delivery, matches_target_scope
 from app.services.bot_channels import subscribed_communities
 from app.services import bot_channels, bot_custom
 from app.services.bot_preferences import resolve_target
-from app.services.bot_access import matches_keywords, target_error
-from app.services.bot_search import matches_terms, search_condition, search_terms, split_communities
+from app.services.bot_access import chat_push_error, matches_keywords, target_error
+from app.services.bot_search import matches_terms, search_condition, search_excerpt, search_terms, split_communities
 
 logger = logging.getLogger(__name__)
 
 SEARCH_DAYS = 30
+SEARCH_PAGE_LIMIT = 120
+SEARCH_LIST_LIMIT = 12
+SEARCH_EVIDENCE_LIMIT = 12
 GROUNDING = "仅根据查询结果回答，保留来源和时间；待核验消息不得表述为已证实。检索不到不能凭记忆补写。"
 SEARCH_MISS = ("这只说明 AniSignal 没有收录，不代表没有这件事；需要时改用联网搜索核实，"
                "不要把群聊里的说法或记忆当成查询结果。")
@@ -124,7 +129,7 @@ def classify_item(item: dict) -> str:
 
 
 async def load_target_candidates(session, target, keywords, start_at, end_at, *, collected_after=None,
-                                 communities: set[str] | None = None, search: list[str] | None = None):
+                                 communities: set[str] | None = None, search: list[str] | None = None, all_matches=False):
     selected = subscribed_communities(target)
     if communities:
         selected = [key for key in selected if key in communities]
@@ -133,21 +138,26 @@ async def load_target_candidates(session, target, keywords, start_at, end_at, *,
     conditions = (bot_channels.channel_condition(channels),) if channels else ()
     if search:
         conditions += (search_condition(search),)
+    if all_matches and (hidden := hidden_platforms(await get_media_visibility(session))):
+        conditions += (RawContent.platform.notin_(hidden),)
     candidates = await load_candidates(session, keywords, start_at, end_at,
         preferences={"communities": games, "exclude_keywords": target.config.get("exclude_keywords", [])}, collected_after=collected_after, text_limit=None,
-        extra_conditions=conditions) if games else []
+        extra_conditions=conditions, all_matches=all_matches) if games else []
     if any(COMMUNITIES[key].domain == "news" for key in selected):
         from app.services.ai_news import load_bot_news
 
-        candidates += await load_bot_news(session, keywords, start_at, end_at, collected_after=collected_after)
+        candidates += await load_bot_news(session, keywords, start_at, end_at, collected_after=collected_after,
+                                          collapse=not all_matches, all_matches=all_matches)
     if channels:
         from app.services import bot_products
         candidates = await bot_channels.annotate_candidates(session, candidates)
-        revisions = await bot_products.candidates(session, target, keywords, start_at, end_at, collected_after=collected_after)
+        revisions = await bot_products.candidates(session, target, keywords, start_at, end_at,
+                                                   collected_after=collected_after, all_matches=all_matches)
         # 同一公告同时形成履约修订时只保留状态变化，避免官方频道和商品频道各发一次。
         covered = {cid for item in revisions for cid in item["fulfillment_evidence_ids"]}
-        candidates = [item for item in candidates if item["id"] not in covered] + revisions
-    candidates += await bot_custom.candidates(session, target, keywords, start_at, end_at, collected_after=collected_after)
+        candidates = [item for item in candidates if all_matches or item["id"] not in covered] + revisions
+    candidates += await bot_custom.candidates(session, target, keywords, start_at, end_at,
+                                               collected_after=collected_after, all_matches=all_matches)
     return candidates
 
 
@@ -553,6 +563,89 @@ async def query_target(session: AsyncSession, target: BotTarget, tool: str = "di
     return {"text": "\n".join(lines), "items": items, "brief": brief, "grounding": grounding}
 
 
+async def search_target(session: AsyncSession, target: BotTarget, query: str, start_at: datetime, end_at: datetime,
+                        *, source_type: str = "all") -> dict:
+    """在会话权限内检索所有匹配的原始资料，再按页取用。"""
+    await ensure_communities_synced(session)
+    target = await resolve_target(session, target)
+    found = {}
+    conditions = [part.strip() for part in query.split("|") if part.strip()] or [""]
+    for condition in conditions:
+        terms = search_terms(condition)
+        text_terms, communities = split_communities(terms)
+        candidates = await load_target_candidates(
+            session, target, text_terms or None, start_at, end_at, communities=communities,
+            search=text_terms, all_matches=True,
+        )
+        for item in candidates:
+            if source_type != "all" and item.get("identity") != source_type:
+                continue
+            if item["id"] in found or not matches_terms(item, terms) or not matches_target_scope(target, item):
+                continue
+            published = item.get("published_at")
+            found[item["id"]] = (published or item.get("collected_at") or start_at, {
+                "id": item["id"], "title": item["title"], "summary": search_excerpt(item, text_terms),
+                "community": item.get("community"), "community_label": _community_label(item.get("community")),
+                "source": item.get("source") or item.get("platform") or "来源未署名",
+                "url": safe_link(item.get("url")), "identity": item.get("identity"),
+                "matched_condition": condition,
+                "published_at": published.isoformat() if published else None, "published_label": publication_label(item),
+                "content_ids": item.get("content_ids") or ([item["id"]] if isinstance(item["id"], int) else []),
+                **{key: item[key] for key in ("custom_feed", "fulfillment_revision", "notification_channels") if item.get(key)},
+                **({"news": {"kind": item["news"]["kind"]}} if item.get("news") else {}),
+            })
+    items = [item for _, item in sorted(found.values(), key=lambda pair: (pair[0], str(pair[1]["id"])), reverse=True)]
+    return {
+        "mode": "search", "title": "综合检索", "query": query, "source_type": source_type, "items": items, "total": len(items),
+        "source_counts": dict(Counter(item.get("identity") or "unknown" for item in items)),
+        "start_at": start_at.isoformat(), "end_at": end_at.isoformat(),
+        "range": f"{format_beijing(start_at)} 至 {format_beijing(end_at)}（北京时间）",
+    }
+
+
+def search_evidence(items: list[dict]) -> list[dict]:
+    """按原文和实际内容去重，交替取不同主题与分区的证据。"""
+    unique = {}
+    for item in items:
+        key = (item.get("community"), item.get("url") or item["title"], item["summary"])
+        previous = unique.get(key)
+        if previous is None or (item["identity"] == "official" and previous["identity"] != "official"):
+            unique[key] = item
+    buckets = defaultdict(deque)
+    for item in unique.values():
+        buckets[(item["matched_condition"], item["community"] or item["source"])].append(item)
+    active = deque(buckets.values())
+    result = []
+    while active and len(result) < SEARCH_EVIDENCE_LIMIT:
+        bucket = active.popleft()
+        result.append(bucket.popleft())
+        if bucket:
+            active.append(bucket)
+    return result
+
+
+def search_delivery_brief(result: dict, summarize: bool) -> dict:
+    return {**result, "items": search_evidence(result["items"]) if summarize else result["items"], "summarize": summarize}
+
+
+def format_search_results(result: dict, *, offset: int = 0, limit: int = 8) -> str:
+    lines = [f"综合检索 · {result['total']} 条", result["range"]]
+    items = result["items"][:limit]
+    for number, item in enumerate(items, offset + 1):
+        source = " · ".join(filter(None, (item.get("source"), item.get("published_label"))))
+        label = item.get("community_label") or "定制订阅"
+        lines.append(f"{number}. [{label}] {item['title'][:140]}\n{source}".strip())
+        if item.get("url"):
+            lines.append(item["url"])
+    if not result["total"]:
+        lines.append("当前会话的订阅来源中没有匹配资料。")
+    elif result.get("summarize") and len(items) < result["total"]:
+        lines.append(f"本条展示 {len(items)} 条代表资料，可按原条件继续查看。")
+    elif offset + len(items) < result["total"]:
+        lines.append(f"本页列出 {offset + 1}–{offset + len(items)} 条，可继续查看。")
+    return "\n".join(lines)
+
+
 async def send_message(bridge: dict, umo: str, content: str) -> tuple[str, str | None]:
     if not bridge.get("endpoint") or not bridge.get("api_key"):
         return "failed", "请先配置 AstrBot 通道"
@@ -810,6 +903,8 @@ async def _delivery_cancel_reason(
         return reason
     if reason := await target_error(session, target):
         return reason
+    if row.kind == "chat_push":
+        return chat_push_error(target, brief.get("chat_push_actor", ""), brief.get("chat_push_tool", ""))
     if row.kind in {"updates", "critical", "calendar"} and notification != "daily" and not config.get("updates_enabled"):
         return "此会话已关闭自动动态，取消积压消息"
     if row.kind == "revisions" and not config.get("revisions_enabled"):
@@ -951,10 +1046,13 @@ async def prepare_delivery(session: AsyncSession, row: BotDelivery, *, target=No
     """发送前重新检查开关、时效和日程，不补发过期快照。"""
     now = now or utcnow()
     target = target or await session.get(BotTarget, row.target_id)
-    notification = "daily" if row.kind == "daily" or (row.kind in {"updates", "critical"} and (row.brief or {}).get("scheduled_at")) else "updates"
+    brief = dict(row.brief or {})
+    if row.kind == "chat_push":
+        notification = {"digest": "daily", "news": "updates"}.get(brief.get("chat_push_tool"))
+    else:
+        notification = "daily" if row.kind == "daily" or (row.kind in {"updates", "critical"} and brief.get("scheduled_at")) else "updates"
     target = await resolve_target(session, target, notification)
     config = target.config
-    brief = dict(row.brief or {})
 
     reason = await _delivery_cancel_reason(session, row, target, brief, notification, now)
     if reason:
@@ -963,21 +1061,42 @@ async def prepare_delivery(session: AsyncSession, row: BotDelivery, *, target=No
             await session.commit()
         return False
 
+    if row.kind == "chat_push" and brief.get("chat_push_tool") == "search":
+        result = await search_target(session, target, brief["query"], datetime.fromisoformat(brief["start_at"]),
+                                     datetime.fromisoformat(brief["end_at"]), source_type=brief["source_type"])
+        if not result["total"] or (not brief.get("summarize") and result["total"] > SEARCH_LIST_LIMIT):
+            row.status, row.receipt, row.error, row.updated_at = (
+                "cancelled", None, "订阅范围内资料为空或超过单次推送容量，请重新检索", now
+            )
+            if commit:
+                await session.commit()
+            return False
+        # 同一时间窗口重新检索，确保隐藏、审核和订阅权限变化立即生效。
+        row.brief = {**brief, **search_delivery_brief(result, brief.get("summarize", False))}
+        row.body = format_search_results(row.brief, limit=SEARCH_LIST_LIMIT)
+        if commit:
+            await session.commit()
+        return True
     if row.kind == "revisions" and row.brief:
         return await _prepare_revision_delivery(session, row, target, now, commit)
-    if row.kind not in {"daily", "updates", "critical"} or not row.brief:
+    if row.kind not in {"daily", "updates", "critical", "chat_push"} or not row.brief:
         return True
 
     items = row.brief.get("items") or []
     scoped = [item for item in items if matches_target_scope(target, item)]
-    if config.get("channels"):
+    if config.get("channels") or row.kind == "chat_push":
         def _item_ids(item: dict) -> set[int]:
             return {
                 cid for source in (item.get("sources") or [item])
                 for cid in (source.get("content_ids") or [source.get("id")]) if isinstance(cid, int)
             }
         raw_ids = list({cid for item in scoped for cid in _item_ids(item)})
-        allowed = await bot_channels.allowed_content_ids(session, config["channels"], raw_ids)
+        if config.get("channels"):
+            allowed = await bot_channels.allowed_content_ids(session, config["channels"], raw_ids)
+        else:
+            allowed = set(await session.scalars(select(RawContent.id).where(
+                RawContent.id.in_(raw_ids), RawContent.hidden.is_(False),
+            ))) if raw_ids else set()
         scoped = [item for item in scoped if _item_ids(item) <= allowed]
 
     empty_sources = any(is_empty_dynamic_item(item) for item in scoped)
@@ -997,7 +1116,7 @@ async def prepare_delivery(session: AsyncSession, row: BotDelivery, *, target=No
     if row.kind in {"updates", "critical"} and not brief.get("scheduled_at"):
         usable, duplicate_reposts = await _filter_duplicate_reposts(session, row, target, usable, now)
 
-    if any(item.get("news") for item in usable) and not brief.get("news_dedupe_checked"):
+    if row.kind != "chat_push" and any(item.get("news") for item in usable) and not brief.get("news_dedupe_checked"):
         # 去重需要模型比较事实，在 worker 中完成，不能占着领取行锁等待模型。
         return False
 
@@ -1027,7 +1146,7 @@ async def prepare_delivery(session: AsyncSession, row: BotDelivery, *, target=No
     else:
         error_msg = (
             "同一原帖或同一官方发布物已推送或已排队，取消重复转发" if duplicate_reposts else
-            "消息已不符合此会话订阅范围或审核结果" if invalid_review or len(scoped) < len(items) else
+            "消息已不符合此会话订阅范围或审核结果" if row.kind == "chat_push" or invalid_review or len(scoped) < len(items) else
             "来源动态正文和图片均为空，已取消本次推送" if empty_sources else
             "来源发布时间未知或已超过 24 小时，不再作为新动态推送"
         )

@@ -113,30 +113,34 @@ async def sources():
         return [row.model_dump() for row in await source_status(session)]
 
 
-async def bot_items(keywords, start_at, end_at, *, collected_after=None):
+async def bot_items(keywords, start_at, end_at, *, collected_after=None, all_matches=False):
     async with SessionLocal() as session:
         records = await load_news_records(session, since=start_at, until=end_at)
-        policy = await get_policy(session)
+        policy = {} if all_matches else await get_policy(session)
+        visible_at = utcnow() if all_matches else end_at
         selected = []
         for row in reversed(records):
             imported = row.news.get("imported_publication") or {}
             ready = max(row.review.updated_at, date((row.news.get("selection") or {}).get("scored_at")) or row.review.updated_at)
-            if not available(row, end_at) or not selected_score(row, policy)[1] or imported.get("seat") is False:
+            if not available(row, visible_at):
                 continue
-            if ready >= end_at or collected_after and (ready <= collected_after or imported.get("backfill")):
+            if not all_matches and (not selected_score(row, policy)[1] or imported.get("seat") is False or ready >= end_at):
+                continue
+            if collected_after and (ready <= collected_after or imported.get("backfill")):
                 continue
             text = " ".join((row.version.title or "", row.version.text or "", row.news["headline"], row.news["summary"]))
             if keywords and not any(k.casefold() in text.casefold() for k in keywords):
                 continue
             selected.append(row)
-        selected = selected[:200]
+        if not all_matches:
+            selected = selected[:200]
         aliases = await article_aliases(session, [row.raw.id for row in selected])
         output, seen = [], set()
         for row in selected:
             key = article_id(row, aliases)
             imported = row.news.get("imported_publication") or {}
             fact_id = imported.get("fact_id") or (f"event-{row.grouping.event_id}" if row.current and row.grouping.event_id else None)
-            identity = fact_id or key
+            identity = key if all_matches else fact_id or key
             if identity in seen:
                 continue
             seen.add(identity)
@@ -149,7 +153,7 @@ async def bot_items(keywords, start_at, end_at, *, collected_after=None):
                 "source": row.source.name if row.source else "来源未署名", "identity": row.source.identity if row.source else "unknown",
                 "published_at": row.raw.published_at, "collected_at": row.raw.collected_at,
                 "keywords": keywords or [], "strength": "strong", "category": "ai_news", "event_id": None,
-                "importance": False, "content_ids": ["aihot:" + key]})
+                "importance": False, "content_ids": [row.raw.id] if all_matches else ["aihot:" + key]})
         return output
 
 

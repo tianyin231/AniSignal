@@ -38,6 +38,7 @@ const activeCount = computed(() => targets.value.filter(t => t.enabled).length)
 const onlineCount = computed(() => clients.value.filter(c => c.online).length)
 const inputClass = 'mt-1 w-full rounded-lg border border-line bg-card px-3 py-2 text-sm'
 const toolNames: Record<string, string> = { digest: '今日速报', news: '资讯查询', products: '商品进展', trending: '热度飙升', calendar: '活动日历', codes: '兑换码', revisions: '官方修订' }
+const deliveryKinds: Record<string, string> = { daily: '每日早报', updates: '重要动态', critical: '关键动态', revisions: '官方修订', manual: '手动发送', reminder: '定时提醒', calendar: '日历提醒', chat_push: '群聊主动推送' }
 const statuses: Record<string, string> = { pending: '待发送', sending: '发送中', accepted: '已接收', failed: '发送失败', unknown: '结果待核对', cancelled: '已取消' }
 
 function subscriptionLabel(target: Target) {
@@ -95,7 +96,7 @@ function createClient() {
   })
 }
 function rotateClient(client: BotClient) {
-  if (!confirm(`重置「${client.name}」的密钥？原密钥立即失效，需要在 AstrBot 插件设置中填写新密钥。`)) return
+  if (!confirm(`重置「${client.name}」的密钥？原密钥立即失效，需要在机器人插件设置中填写新密钥。`)) return
   action(`rotate-${client.id}`, async () => {
     const result = await api<{ key: string }>(`/api/admin/bot/clients/${client.id}/rotate`, { method: 'POST' })
     showKey(client.name, result.key)
@@ -121,7 +122,7 @@ function send() {
   action('send', async () => {
     const result = await api<{ status: string; error: string }>(`/api/admin/bot/targets/${selectedId.value}/send`, { method: 'POST', body: { content: previewText.value } })
     if (result.status === 'accepted') toast.ok('已接收，请在目标会话核对消息')
-    else if (result.status === 'pending') toast.ok('已排队，等待 AstrBot 接收')
+    else if (result.status === 'pending') toast.ok('已排队，等待机器人插件接收')
     else toast.err(result.error || '发送失败')
     await refresh()
   })
@@ -152,26 +153,26 @@ function cancelReminder(row: Reminder) {
     </div>
     <p v-if="loadError" role="alert" class="rounded-lg bg-red-500/10 p-3 text-red-600">{{ loadError }}</p>
     <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-      <div class="panel p-4"><p class="text-sm text-muted">AstrBot 已连接</p><p class="mt-2 text-xl font-semibold">{{ onlineCount }} / {{ clients.length }}</p></div>
+      <div class="panel p-4"><p class="text-sm text-muted">插件已连接</p><p class="mt-2 text-xl font-semibold">{{ onlineCount }} / {{ clients.length }}</p></div>
       <div class="panel p-4"><p class="text-sm text-muted">近 24 小时已接收</p><p class="mt-2 text-xl font-semibold">{{ companion.counts.accepted || 0 }}</p></div>
       <div class="panel p-4"><p class="text-sm text-muted">近 24 小时待处理</p><p class="mt-2 text-xl font-semibold">{{ (companion.counts.pending || 0) + (companion.counts.sending || 0) }}</p></div>
       <div class="panel p-4"><p class="text-sm text-muted">近 24 小时需核对</p><p class="mt-2 text-xl font-semibold">{{ (companion.counts.failed || 0) + (companion.counts.unknown || 0) }}</p></div>
     </div>
 
     <section class="panel p-5" aria-labelledby="bot-clients-title">
-      <h2 id="bot-clients-title" class="font-semibold">AstrBot 接入</h2>
-      <p class="mt-2 text-sm text-muted">订阅分区、早报、免打扰与工具权限在 AstrBot → 插件 → AniSignal → 插件配置中维护。</p>
+      <h2 id="bot-clients-title" class="font-semibold">机器人插件接入</h2>
+      <p class="mt-2 text-sm text-muted">订阅分区、早报、免打扰与工具权限在 AstrBot、DSH 或 MaiBot 的 AniSignal 插件设置中维护。</p>
       <form class="mt-4 flex flex-wrap items-end gap-3" @submit.prevent="createClient">
-        <label class="min-w-0 flex-1 text-sm">接入名称<input v-model.trim="clientName" required maxlength="100" :class="inputClass" placeholder="例如：我的 AstrBot"></label>
+        <label class="min-w-0 flex-1 text-sm">接入名称<input v-model.trim="clientName" required maxlength="100" :class="inputClass" placeholder="例如：我的 MaiBot"></label>
         <button class="min-h-11 rounded-lg bg-brand px-4 text-sm text-white disabled:opacity-50" :disabled="!!busy">{{ busy === 'client-create' ? '创建中…' : '创建独立接入密钥' }}</button>
       </form>
       <div v-if="issuedKey" class="mt-4 rounded-xl border border-line bg-chip p-4">
         <p class="text-sm font-semibold">{{ issuedFor }} · 接入密钥</p>
-        <p class="mt-1 text-xs text-muted">密钥仅展示这一次。复制到 AstrBot 的 AniSignal 插件设置中。</p>
+        <p class="mt-1 text-xs text-muted">密钥仅展示这一次。复制到机器人插件的 AniSignal 设置中。</p>
         <input :value="issuedKey" :type="keyVisible ? 'text' : 'password'" readonly aria-label="新接入密钥" :class="inputClass" @focus="($event.target as HTMLInputElement).select()">
         <div class="mt-2 flex gap-4"><button class="min-h-11 text-sm text-brand-ink" @click="keyVisible = !keyVisible">{{ keyVisible ? '隐藏密钥' : '显示密钥' }}</button><button class="min-h-11 text-sm" @click="issuedKey = ''">关闭</button></div>
       </div>
-      <div v-if="!clients.length && !loading" class="mt-5 text-sm text-muted">创建接入后，将服务地址和密钥填写到 AstrBot 插件设置中。</div>
+      <div v-if="!clients.length && !loading" class="mt-5 text-sm text-muted">创建接入后，将服务地址和密钥填写到机器人插件设置中。</div>
       <div v-for="client in clients" :key="client.id" class="mt-4 flex flex-wrap items-center gap-3 border-t border-line pt-4">
         <div class="min-w-0 flex-1"><h3 class="font-semibold">{{ client.name }}</h3><p class="mt-1 text-xs text-muted">{{ targets.filter(t => t.client_id === client.id).length }} 个会话 · {{ client.version || '等待连接' }} · 最近连接 {{ relTime(client.last_seen) }}</p></div>
         <span class="text-sm" :class="client.online ? 'text-ok' : 'text-muted'">{{ !client.enabled ? '已停用' : client.online ? '在线' : '未连接' }}</span>
@@ -181,7 +182,7 @@ function cancelReminder(row: Reminder) {
     </section>
 
     <section aria-labelledby="bot-targets-title">
-      <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2"><h2 id="bot-targets-title" class="font-semibold">会话订阅</h2><p class="text-xs text-muted">由 AstrBot 插件设置同步</p></div>
+      <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2"><h2 id="bot-targets-title" class="font-semibold">会话订阅</h2><p class="text-xs text-muted">由机器人插件设置同步</p></div>
       <div v-if="!targets.length && !loading" class="panel p-8 text-center text-sm text-muted">连接插件后，在插件配置中添加群聊或私聊。</div>
       <div class="grid gap-4 sm:grid-cols-2">
         <article v-for="target in targets" :key="target.id" class="panel min-w-0 p-5">
@@ -192,7 +193,7 @@ function cancelReminder(row: Reminder) {
           <p class="mt-2 text-sm text-muted">{{ target.keywords.length ? target.keywords.join(' / ') : '不限关键词' }}</p>
           <p v-if="target.exclude_keywords?.length" class="mt-2 text-sm text-muted">排除：{{ target.exclude_keywords.join(' / ') }}</p>
           <p class="mt-2 text-sm text-muted">查询工具：{{ target.tools.map(t => toolNames[t]).join('、') || '全部关闭' }}</p>
-          <p class="mt-3 text-xs text-faint">{{ target.managed_by_plugin ? '配置来源：AstrBot 插件' : target.delivery_mode === 'astrbot' ? '等待插件接管已有配置' : '旧版直发通道' }} · 最近活跃 {{ relTime(target.last_activity) }}</p>
+          <p class="mt-3 text-xs text-faint">{{ target.managed_by_plugin ? '配置来源：机器人插件' : target.delivery_mode === 'astrbot' ? '等待插件接管已有配置' : '旧版直发通道' }} · 最近活跃 {{ relTime(target.last_activity) }}</p>
         </article>
       </div>
     </section>
@@ -214,7 +215,7 @@ function cancelReminder(row: Reminder) {
     <section class="panel p-5">
       <h2 class="font-semibold">最近投递</h2>
       <p v-if="!deliveries.length" class="py-5 text-sm text-muted">暂无投递记录</p>
-      <div class="mt-3 divide-y divide-line"><details v-for="row in deliveries" :key="row.id" class="py-3"><summary class="flex cursor-pointer flex-wrap items-center gap-x-4 gap-y-1 text-sm"><span class="font-medium">{{ row.name }}</span><span>{{ { daily: '每日早报', updates: '重要动态', critical: '关键动态', revisions: '官方修订', manual: '手动发送', reminder: '定时提醒', calendar: '日历提醒' }[row.kind] || row.kind }}</span><span :class="row.status === 'accepted' ? 'text-ok' : ['failed', 'unknown'].includes(row.status) ? 'text-warn' : 'text-muted'">{{ statuses[row.status] || row.status }}</span><span class="ml-auto text-xs text-muted">{{ fmtTime(row.created_at) }}</span></summary><p v-if="row.error" class="mt-2 text-sm text-warn">{{ row.error }}</p><pre class="mt-3 whitespace-pre-wrap break-words text-sm text-ink-2">{{ row.rendered_body || row.body }}</pre><details v-if="row.rendered_body && row.rendered_body !== row.body" class="mt-3 text-sm"><summary class="cursor-pointer text-muted">原始资料</summary><pre class="mt-2 whitespace-pre-wrap break-words">{{ row.body }}</pre></details><button v-if="['failed', 'unknown'].includes(row.status)" class="mt-3 min-h-11 text-sm text-brand-ink" :disabled="!!busy" @click="retry(row)">核对后重试</button></details></div>
+      <div class="mt-3 divide-y divide-line"><details v-for="row in deliveries" :key="row.id" class="py-3"><summary class="flex cursor-pointer flex-wrap items-center gap-x-4 gap-y-1 text-sm"><span class="font-medium">{{ row.name }}</span><span>{{ deliveryKinds[row.kind] || row.kind }}</span><span :class="row.status === 'accepted' ? 'text-ok' : ['failed', 'unknown'].includes(row.status) ? 'text-warn' : 'text-muted'">{{ statuses[row.status] || row.status }}</span><span class="ml-auto text-xs text-muted">{{ fmtTime(row.created_at) }}</span></summary><p v-if="row.error" class="mt-2 text-sm text-warn">{{ row.error }}</p><pre class="mt-3 whitespace-pre-wrap break-words text-sm text-ink-2">{{ row.rendered_body || row.body }}</pre><details v-if="row.rendered_body && row.rendered_body !== row.body" class="mt-3 text-sm"><summary class="cursor-pointer text-muted">原始资料</summary><pre class="mt-2 whitespace-pre-wrap break-words">{{ row.body }}</pre></details><button v-if="['failed', 'unknown'].includes(row.status)" class="mt-3 min-h-11 text-sm text-brand-ink" :disabled="!!busy" @click="retry(row)">核对后重试</button></details></div>
     </section>
   </div>
 </template>
