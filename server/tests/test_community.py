@@ -88,7 +88,8 @@ async def test_repair_official_history_keeps_original_and_locked_events(session)
     assert await session.scalar(select(func.count()).select_from(RedeemCode)) == 2
     assert existing.expires_at == deadline and existing.reward == "道具" and existing.source_count == 1
     assert not _business_revision(await session.scalar(select(EventRevision)))
-    assert b.community == "genshin" and a.raw_json == videos[0]
+    assert b.community == "genshin"
+    assert await session.scalar(select(RawContent.raw_json).where(RawContent.id == rid)) == videos[0]
     assert (await session.get(ContentVersion, a.latest_version_id)).version == 2
     assert list(await session.scalars(select(Event.community).order_by(Event.id))) == ["hsr", "genshin"]
     assert (await repair(session))["revisions_written"] == 0

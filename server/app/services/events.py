@@ -227,9 +227,12 @@ def _shared_title(left: ContentRow, right: ContentRow) -> bool:
         return False
     if a == b:
         return True
+    if a.isascii() or b.isascii():
+        return False
     same_account = (left.platform == right.platform and left.source_external_id
                     and left.source_external_id == right.source_external_id)
-    if same_account or a.isascii() or b.isascii():
+    updates = ("更新", "修订", "补充")
+    if same_account and not (a.endswith(updates) or b.endswith(updates)):
         return False
     if any((word in a) != (word in b) for word in ("预告", "回顾")):
         return False
@@ -636,7 +639,8 @@ async def _aggregate_official_community(
     if historical:
         titles = {row.raw_id: row.title[:255] for row in rows}
         for event in unlocked:
-            matches = [rid for rid in evidence_by_event[event.id] if titles.get(rid) == event.title]
+            ids = evidence_by_event[event.id]
+            matches = [rid for rid in ids if len(ids) == 1 or titles.get(rid) == event.title]
             if matches:
                 anchors[event.id] = min(matches)
     used_event_ids: set[int] = set()
