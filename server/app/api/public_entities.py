@@ -17,7 +17,7 @@ from app.api.public import (
     PUBLIC_CACHE_SECONDS,
 )
 from app.clock import utcnow
-from app.communities import CommunityOrAllSlug, CommunitySlug, community_conditions
+from app.communities import COMMUNITIES, CommunityOrAllSlug, CommunitySlug, community_conditions, is_all_community
 from app.db import get_session
 from app.models import ContentReview, ContentVersion, Evidence, RawContent, Source
 from app.schemas.api import (
@@ -27,7 +27,7 @@ from app.schemas.api import (
     ProductOut,
     ProductSignalListOut,
 )
-from app.services.hidden_communities import request_hidden
+from app.services.hidden_communities import request_blocks, request_hidden
 from app.services.public_cache import (
     CACHE_PREFIX,
     cached_model,
@@ -38,6 +38,52 @@ from app.services.urls import safe_link
 router = APIRouter(prefix="/api")
 
 _EVENTS_CACHE_LIMITS = frozenset({6, 20, 30})
+
+
+@router.get("/home-changes")
+async def home_changes(
+    request: Request,
+    community: CommunityOrAllSlug = COMMUNITY_AGGREGATE_QUERY,
+    session: AsyncSession = Depends(get_session),
+):
+    """首页只返回实质修订和有公开证据的近期履约变化，不传正文或待审核结论。"""
+    from app.models import Product, ProductSignal, ProductSignalEvidence
+    from app.services.fulfillment import SIGNAL_LABELS
+    from app.services.revision_notifications import load_official_revision_events
+
+    blocks = request_blocks(request).scoped(community)
+    scope = [key for key, meta in COMMUNITIES.items() if meta.domain == "game" and (
+        (meta.active and key not in blocks.communities) if is_all_community(community) else key == community
+    )]
+    now = utcnow()
+    revisions, _ = await load_official_revision_events(
+        session, communities=scope, since_parsed_at=now - timedelta(days=3), limit=30,
+    )
+    hidden = blocks.raw_platforms("game")
+    notices = [
+        {k: r[k] for k in ("content_id", "community", "title", "parsed_at", "change_label")}
+        for r in revisions if r["platform"] not in hidden
+    ]
+    rows = await session.execute(
+        select(Product.slug, Product.name, Product.community, ProductSignal.signal_type, ProductSignal.updated_at)
+        .join(ProductSignal, Product.id == ProductSignal.product_id)
+        .join(ProductSignalEvidence, ProductSignal.id == ProductSignalEvidence.signal_id)
+        .join(RawContent, RawContent.id == ProductSignalEvidence.raw_content_id)
+        .where(
+            Product.community.in_(scope), ProductSignal.community == Product.community,
+            ProductSignal.active.is_(True), ProductSignal.review_status == "verified",
+            ProductSignal.updated_at >= now - timedelta(days=7),
+            RawContent.community == Product.community, RawContent.hidden.is_(False),
+            RawContent.platform.notin_(hidden), ProductSignalEvidence.role != "excluded",
+        )
+        .order_by(ProductSignal.updated_at.desc(), ProductSignal.id.desc()).limit(30)
+    )
+    products = {}
+    for slug, name, key, kind, at in rows:
+        # 可能是送测或未注明购买方式的开箱，不能在首页推断为自购到货。
+        label = "实物开箱" if kind == "consumer_received" else SIGNAL_LABELS.get(kind, "履约进展")
+        products.setdefault(slug, dict(slug=slug, name=name, community=key, label=label, updated_at=at))
+    return {"revisions": notices[:4], "products": list(products.values())[:4]}
 
 
 @router.get("/events", response_model=EventListOut)

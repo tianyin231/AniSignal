@@ -3,7 +3,7 @@
  * 时间一律按北京时间展示；后端时间串是 UTC（无时区后缀按 UTC 解析）。
  */
 
-import type { CalendarDto, CalendarEntry, RedeemCodeDto } from '../composables/usePublicApi'
+import type { CalendarDto, CalendarEntry, HomeChanges, RedeemCodeDto } from '../composables/usePublicApi'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -119,6 +119,44 @@ export interface UpNextItem {
   contentId?: number
   url?: string | null
   code?: string
+}
+
+export interface HomeChange {
+  kind: 'deadline' | 'revision' | 'product'
+  title: string
+  community?: string
+  to: string
+  at: number
+  label: string
+  detail: string
+}
+
+/** 首屏按类型各取一条，展开后可看到其余变化。所有日期都使用同一个 SSR 时间基准。 */
+export function homeChanges(calendar: CalendarDto | null | undefined, changes: HomeChanges | null | undefined, now: number) {
+  const deadlines: HomeChange[] = []
+  for (const entry of [...(calendar?.ongoing ?? []), ...(calendar?.upcoming ?? [])]) {
+    const deadline = entry.kind === 'deadline'
+    if (!deadline && (entry.kind === 'maintenance' || !(toTimestamp(entry.start_at) <= now))) continue
+    const at = toTimestamp(deadline ? entry.start_at : entry.end_at)
+    if (!(at > now && at - now <= 48 * HOUR)) continue
+    deadlines.push({
+      kind: 'deadline', title: entry.title, community: entry.community, to: `/contents/${entry.content_id}`,
+      at, label: '即将截止', detail: entry.all_day ? relativeDay(at, now) : `剩余 ${fmtRemaining(at - now)}`,
+    })
+  }
+  deadlines.sort((a, b) => a.at - b.at)
+  const revisions = (changes?.revisions ?? []).map((item): HomeChange => ({
+    kind: 'revision', title: item.title, community: item.community, to: `/contents/${item.content_id}#revisions`,
+    at: toTimestamp(item.parsed_at), label: '原文修订', detail: item.change_label,
+  }))
+  const products = (changes?.products ?? []).map((item): HomeChange => ({
+    kind: 'product', title: item.name, community: item.community, to: `/products/${encodeURIComponent(item.slug)}`,
+    at: toTimestamp(item.updated_at), label: '周边进展', detail: item.label,
+  }))
+  const buckets = [deadlines, revisions, products]
+  const ordered = [...buckets.flatMap(rows => rows.slice(0, 1)), ...buckets.flatMap(rows => rows.slice(1))]
+  return ordered.filter((item, i) => Number.isFinite(item.at)
+    && ordered.findIndex(other => other.to === item.to && other.title === item.title) === i)
 }
 
 /** "即将到来"：未开始的日程（含截止事项）与未过期的兑换码，按发生时间升序。 */

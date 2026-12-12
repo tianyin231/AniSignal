@@ -118,6 +118,39 @@ async def _add_version(
     return ver
 
 
+async def test_home_changes_only_visible_verified_and_scoped(client, session):
+    from app.models import Product, ProductSignal, ProductSignalEvidence
+
+    _, raw, _ = await _seed_official_notice(session, external_id="home")
+    await _add_version(session, raw, 2, title="维护延长公告", text="维护时间延长至十二点")
+    product = Product(slug="headphones", name="耳机", community="wuwa")
+    session.add(product)
+    await session.flush()
+    signal = ProductSignal(product_id=product.id, community="wuwa", signal_type="shipping_started",
+                           actor_type="official", summary="开始发货")
+    session.add(signal)
+    await session.flush()
+    session.add(ProductSignalEvidence(signal_id=signal.id, raw_content_id=raw.id, independent_source_key="official"))
+    await session.commit()
+
+    async def fetch(key="all"):
+        result = await client.get("/api/home-changes", params={"community": key})
+        assert result.status_code == 200
+        return result.json()
+
+    empty = {"revisions": [], "products": []}
+    changes = await fetch()
+    assert changes["revisions"][0]["content_id"] == raw.id
+    assert "text" not in changes["revisions"][0] and not changes["products"]
+    signal.review_status = "verified"
+    await session.commit()
+    assert (await fetch())["products"][0]["label"] == "开始发货"
+    assert await fetch("genshin") == empty
+    raw.hidden = True
+    await session.commit()
+    assert await fetch() == empty
+
+
 @pytest.mark.asyncio
 async def test_email_revision_opt_in_no_replay_and_noise_filter(client, session, monkeypatch):
     user = await _register_and_login(client, session, email="emailrev@t.com")

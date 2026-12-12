@@ -100,6 +100,11 @@ export interface PublicContentList {
   feed_status?: { automatic: boolean, updated_at: string | null, stale: boolean } | null
 }
 
+export interface HomeChanges {
+  revisions: { content_id: number, title: string, community: string, parsed_at: string, change_label: string }[]
+  products: { slug: string, name: string, community: string, updated_at: string, label: string }[]
+}
+
 export interface CalendarEntry {
   id: number
   content_id: number

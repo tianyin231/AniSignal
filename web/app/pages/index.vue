@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { RefreshCw } from 'lucide-vue-next'
 import { communityHomeTo, communityMeta } from '~/composables/useGameSection'
-import type { ApiEventBrief, ApiEventList, PublicContentList, PublicContentItem, CalendarDto, CodesDto, PublicSource } from '~/composables/usePublicApi'
+import type { ApiEventBrief, ApiEventList, PublicContentList, PublicContentItem, CalendarDto, CodesDto, HomeChanges, PublicSource } from '~/composables/usePublicApi'
 import { toRawItem, utcTimestamp } from '~/utils/public-utils'
 import { ongoingActivities, upNextItems } from '~/utils/schedule'
 
@@ -122,6 +122,11 @@ const calendarRequest = useLazyAsyncData(
   (_app, { signal }) => api<CalendarDto>('/api/calendar', { query: { community: homeCommunity.value }, signal }),
   { watch: [homeCommunity] },
 )
+const changesRequest = useLazyAsyncData(
+  () => `home-changes-${homeCommunity.value}`,
+  (_app, { signal }) => api<HomeChanges>('/api/home-changes', { query: sectionQuery.value, signal }),
+  { watch: [homeCommunity] },
+)
 const codesRequest = useLazyAsyncData(
   () => `home-codes-${homeCommunity.value}`,
   (_app, { signal }) => api<CodesDto>('/api/codes', { query: { community: homeCommunity.value }, signal }),
@@ -147,7 +152,7 @@ const sourcesRequest = useLazyAsyncData(
   { watch: [homeCommunity] },
 )
 
-const requests = [feedRequest, eventsRequest, highlightsRequest, trendingRequest, calendarRequest, codesRequest, pulseRequest, sourcesRequest]
+const requests = [feedRequest, eventsRequest, highlightsRequest, trendingRequest, calendarRequest, changesRequest, codesRequest, pulseRequest, sourcesRequest]
 // 频道入口与其他首屏数据并行预取，客户端挂载时直接复用缓存，避免头图二次展开。
 const { fetchOnce: fetchOfficialLinks } = useOfficialLinks(homeCommunity)
 const officialLinksRequest = import.meta.server && !aggregate.value ? fetchOfficialLinks() : Promise.resolve()
@@ -158,6 +163,7 @@ const { data: eventsData } = eventsRequest
 const { data: highlightsData, status: highlightsStatus } = highlightsRequest
 const { data: trendingData } = trendingRequest
 const { data: calendarData } = calendarRequest
+const { data: changesData } = changesRequest
 const { data: codesData } = codesRequest
 const { data: pulseData } = pulseRequest
 const { data: sourcesData } = sourcesRequest
@@ -244,6 +250,7 @@ async function probeHead(identity: 'official' | 'community', scope: string, sign
 
 async function checkForUpdates() {
   if (document.visibilityState !== 'visible') return
+  referenceTime.value = Date.now()
   if (feedTab.value !== 'all' || page.value !== 1 || pendingNewContent.value) return
   if (feedStatus.value === 'pending' || refreshing.value || homeError.value || probeController) return
   const scope = homeCommunity.value
@@ -336,6 +343,14 @@ onBeforeUnmount(() => {
     <section v-if="homeError" role="alert" class="panel mb-5 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
       部分内容暂时加载失败。<button type="button" class="ml-1 underline" :disabled="refreshing" @click="refreshHome">重新加载</button>
     </section>
+
+    <HomeChangesList
+      :key="homeCommunity"
+      :calendar="calendarData"
+      :changes="changesData"
+      :now="referenceTime"
+      :show-community="aggregate"
+    />
 
     <!-- 精选大图 16:9 定高，右栏最后一张卡吸收余量保持底边对齐 -->
     <div v-if="featuredHighlights.length" class="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">

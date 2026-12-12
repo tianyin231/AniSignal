@@ -1,11 +1,28 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { beijingParts, fmtRemaining, ongoingActivities, relativeDay, relativeTime, toTimestamp, upNextItems } from '../app/utils/schedule.ts'
+import { beijingParts, fmtRemaining, homeChanges, ongoingActivities, relativeDay, relativeTime, toTimestamp, upNextItems } from '../app/utils/schedule.ts'
 import type { CalendarEntry } from '../app/composables/usePublicApi'
 
 function entry(id: number, start_at: string | null, end_at: string | null, extra: Partial<CalendarEntry> = {}): CalendarEntry {
   return { id, content_id: id, title: `活动 ${id}`, kind: 'activity', start_at, end_at, all_day: false, delayed: false, url: null, ...extra }
 }
+
+test('首页优先展示截止、原文修订和周边各一条，排除已过期和未开始的活动', () => {
+  const now = Date.now()
+  const at = (hours: number) => new Date(now + hours * 3600000).toISOString()
+  const calendar = {
+    ongoing: [entry(1, at(-10), at(47)), entry(2, at(-12), at(-1)), entry(3, at(-2), at(49))],
+    upcoming: [entry(4, at(3), null, { kind: 'deadline' }), entry(5, at(2), at(4))],
+    recent: [], ended: [],
+  }
+  const changes = {
+    revisions: [{ content_id: 6, title: '更新', community: 'wuwa', parsed_at: at(-2), change_label: '标题变更' }],
+    products: [{ slug: 'key', name: '键盘', community: 'wuwa', updated_at: at(-3), label: '开始发货' }],
+  }
+  assert.deepEqual(homeChanges(calendar, changes, now).map(x => x.to),
+    ['/contents/4', '/contents/6#revisions', '/products/key', '/contents/1'])
+  assert.deepEqual(homeChanges(null, null, now), [])
+})
 
 // 2026-10-18 18:20 北京时间
 const NOW = toTimestamp('2026-10-18T10:20:00')
