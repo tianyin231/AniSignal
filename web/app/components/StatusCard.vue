@@ -25,22 +25,20 @@ function slimProduct(p: ApiProduct): StatusProduct {
 }
 const { api } = usePublicApi()
 const route = useRoute()
-const { community } = useGameSection()
+const { scope: pageScope } = useCommunityScope({ gameOnly: true })
 const { active } = useActiveChannel()
-// 履约信号跟随页面视角：community=all（首页聚合）时展示全部分区商品；
-// 其余页面跟随当前高亮的频道（详情页即内容所属分区），避免在星铁事件旁展示鸣潮商品
-const scope = computed(() => {
-  if (route.query.community === 'all' || (route.path === '/' && !route.query.community)) return 'all'
-  if (communityMeta(active.value)) return active.value!
-  return community.value === 'ai' ? 'all' : community.value
-})
+// 详情页使用内容所属游戏，聚合页及非游戏分区不继承上一次选择。
+const scope = computed(() => communityMeta(active.value)?.domain === 'game' ? active.value! : pageScope.value)
+const { selection } = useFavoriteGames()
+const games = computed(() => route.path === '/' && scope.value === 'all' ? selection.value : '')
+const productScope = computed(() => games.value ? 'favorites:' + games.value : scope.value)
 const overviewTo = computed(() => ({ path: '/products', query: { community: scope.value } }))
 const fetchedAt = useState<Record<string, number>>('status-products-fetched-at', () => ({}))
 const { data, error, status, refresh } = await useLazyAsyncData(
-  () => `status-product-${scope.value}`,
+  () => `status-product-${productScope.value}`,
   async (_app, { signal }) => {
-    const key = `status-product-${scope.value}`
-    const result = await api<ApiProductList>('/api/products', { query: { community: scope.value }, signal })
+    const key = `status-product-${productScope.value}`
+    const result = await api<ApiProductList>('/api/products', { query: { community: scope.value, games: games.value || undefined }, signal })
     fetchedAt.value[key] = Date.now()
     return { items: result.items.map(slimProduct) }
   },
@@ -56,7 +54,7 @@ const { data, error, status, refresh } = await useLazyAsyncData(
 const products = computed(() => sortProductsBySignal(data.value?.items ?? []))
 // 默认展示最近有信号变化的商品；详情页优先当前商品。
 const selectedSlug = ref<string | null>(null)
-watch([scope, () => route.params.slug], () => { selectedSlug.value = null })
+watch([productScope, () => route.params.slug], () => { selectedSlug.value = null })
 const product = computed(
   () => products.value.find((p) => p.slug === (selectedSlug.value || route.params.slug)) ?? products.value[0],
 )

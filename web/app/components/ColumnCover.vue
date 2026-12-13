@@ -81,7 +81,9 @@ function checkAspect(image: HTMLImageElement) {
 }
 @media (min-width: 40rem) {
   .edition-art {
-    mask-image: linear-gradient(to right, transparent, color-mix(in srgb, var(--sd-ink) 55%, transparent) 22%, var(--sd-ink) 46%);
+    mask-image: linear-gradient(to bottom, var(--sd-ink) 88%, color-mix(in srgb, var(--sd-ink) 28%, transparent)),
+      linear-gradient(to right, transparent, color-mix(in srgb, var(--sd-ink) 55%, transparent) 22%, var(--sd-ink) 46%);
+    mask-composite: intersect;
   }
 }
 </style>

@@ -139,9 +139,9 @@ async function handleLogout() {
   <header class="glass sticky top-0 z-40">
     <!-- 手机端两行：品牌 + 工具一行，频道独占一行横滑；md 起合并为一行 -->
     <div class="mx-auto flex max-w-[1280px] flex-wrap items-center gap-x-3 px-4 md:h-16 md:flex-nowrap lg:gap-6 lg:px-8">
-      <NuxtLink to="/" class="flex h-14 min-w-0 flex-1 items-center gap-2.5 md:h-auto md:flex-none md:shrink-0" aria-label="AniSignal 首页">
+      <NuxtLink to="/" class="@container md:[container-type:normal] flex h-14 min-w-0 flex-1 items-center gap-2.5 md:h-auto md:flex-none md:shrink-0" aria-label="AniSignal 首页">
         <img src="/icon-64.webp" alt="" width="32" height="32" class="size-8 shrink-0 rounded-[9px]">
-        <span class="num truncate text-[19px] font-bold tracking-tight text-ink">AniSignal</span>
+        <span class="num hidden text-[19px] font-bold tracking-tight text-ink @min-[128px]:inline md:inline">AniSignal</span>
       </NuxtLink>
       <nav
         ref="channelBar"
@@ -151,7 +151,7 @@ async function handleLogout() {
         <!-- 手机端频道条横滑、右缘渐隐提示还能滑；md 起放不下的频道收进"更多" -->
         <div
           ref="channelNav"
-          class="flex min-w-0 flex-1 items-stretch overflow-x-auto md:flex-initial [mask-image:linear-gradient(to_right,#000_calc(100%-28px),transparent)] [scrollbar-width:none] md:overflow-hidden md:[mask-image:none]"
+          class="flex min-w-0 flex-1 items-stretch overflow-x-auto md:flex-initial scroll-hint [scrollbar-width:none] md:overflow-hidden md:[mask-image:none]"
         >
           <NuxtLink
             v-for="ch in shownChannels"

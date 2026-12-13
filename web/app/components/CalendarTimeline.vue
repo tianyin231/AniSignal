@@ -241,7 +241,7 @@ function isCompleted(entry: CalendarEntry) {
               <div
                 v-for="day in model.axisDays"
                 :key="day.date"
-                class="relative flex flex-col items-center justify-end border-r border-line-soft/70 pb-1.5 pt-5 text-center last:border-r-0"
+                class="relative flex flex-col items-center justify-end border-r border-line-soft/70 pb-1.5 pt-9 text-center last:border-r-0"
                 :class="[
                   day.isToday ? 'bg-brand/[0.07]' : day.isWeekend ? 'bg-chip/35' : '',
                   day.isMonthStart ? 'border-l border-l-line' : '',
@@ -249,7 +249,7 @@ function isCompleted(entry: CalendarEntry) {
               >
                 <span
                   v-if="day.isMonthStart"
-                  class="absolute left-1 top-1 whitespace-nowrap text-[10px] font-semibold leading-none text-brand-ink"
+                  class="absolute left-1 top-5 whitespace-nowrap text-[10px] font-semibold leading-none text-brand-ink"
                 >
                   {{ day.monthLabel }}
                 </span>

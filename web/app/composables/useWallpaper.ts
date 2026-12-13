@@ -9,37 +9,42 @@ export type WallpaperStatus = 'off' | 'loading' | 'on' | 'failed'
 
 const STORAGE_KEY = 'anisignal-wallpaper'
 
+// 插件恢复与顶栏按钮共享同一次客户端请求。
+let cancelLoad: (() => void) | undefined
+
 export function useWallpaper() {
   const status = useState<WallpaperStatus>('wallpaper-status', () => 'off')
   // 当前展示的图床直连地址（同时用于下载链接）
   const src = useState<string>('wallpaper-src', () => '')
 
   function apply() {
+    cancelLoad?.()
     status.value = 'loading'
     src.value = ''
-    $fetch<{ url?: string }>('/api/wallpaper')
-      .then((res) => {
-        if (status.value !== 'loading') return
-        if (!res?.url) {
-          status.value = 'failed'
-          return
-        }
-        const probe = new Image()
-        probe.onload = () => {
-          if (status.value !== 'loading') return
-          src.value = res.url!
-          status.value = 'on'
-        }
-        probe.onerror = () => {
-          if (status.value !== 'loading') return
-          status.value = 'failed'
-        }
+    const controller = new AbortController()
+    const probe = new Image()
+    const timer = setTimeout(() => finish(false), 10_000)
+    function finish(success: boolean) {
+      if (controller.signal.aborted) return
+      clearTimeout(timer)
+      probe.onload = probe.onerror = null
+      controller.abort()
+      cancelLoad = undefined
+      if (success) src.value = probe.src
+      else probe.removeAttribute('src')
+      status.value = success ? 'on' : 'failed'
+    }
+    cancelLoad = () => finish(false)
+    $fetch<{ url?: string }>('/api/wallpaper', { signal: controller.signal, retry: 0 })
+      .then(({ url }) => {
+        if (controller.signal.aborted) return
+        if (!url) return finish(false)
+        probe.onload = () => finish(true)
+        probe.onerror = () => finish(false)
         probe.referrerPolicy = 'no-referrer'
-        probe.src = res.url
+        probe.src = url
       })
-      .catch(() => {
-        if (status.value === 'loading') status.value = 'failed'
-      })
+      .catch(() => finish(false))
   }
 
   function persist(value: string) {
@@ -55,6 +60,7 @@ export function useWallpaper() {
   }
 
   function disable() {
+    cancelLoad?.()
     persist('0')
     status.value = 'off'
     src.value = ''

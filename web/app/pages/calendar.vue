@@ -77,7 +77,7 @@ const viewMode = computed<'timeline' | 'month'>({
 })
 
 const community = computed({
-  get: () => communityMeta(String(route.query.community || '')) ? String(route.query.community) : 'all',
+  get: () => communityMeta(String(route.query.community || ''))?.domain === 'game' ? String(route.query.community) : 'all',
   set: (value: string) => router.replace({ query: { ...route.query, community: value } }),
 })
 
@@ -116,10 +116,19 @@ interface CalendarPayload {
   month?: string
 }
 
+const { selection, selected: favoriteKeys, setFavorites } = useFavoriteGames()
+const games = computed(() => community.value === 'all' ? selection.value : '')
+const calendarScope = computed(() => games.value || community.value)
+const calendarQuery = computed(() => ({ community: community.value, ...(games.value ? { games: games.value } : {}) }))
+function selectFilter(key: string) {
+  if (key === 'all' && selection.value) setFavorites(favoriteKeys.value, false)
+  community.value = key
+}
+
 const querySignature = computed(() => (
   viewMode.value === 'month'
-    ? `month-${community.value}-${month.value}`
-    : `range-${community.value}-${timelineOffsetDays.value === 0 ? 'default' : timelineStartDay.value}-${spanDays.value}`
+    ? `month-${calendarScope.value}-${month.value}`
+    : `range-${calendarScope.value}-${timelineOffsetDays.value === 0 ? 'default' : timelineStartDay.value}-${spanDays.value}`
 ))
 
 const { data, status, error, refresh } = await useLazyAsyncData(
@@ -127,12 +136,12 @@ const { data, status, error, refresh } = await useLazyAsyncData(
   (_app, { signal }) => {
     if (viewMode.value === 'month') {
       return api<CalendarPayload>('/api/calendar/month', {
-        query: { community: community.value, month: month.value },
+        query: { ...calendarQuery.value, month: month.value },
         signal,
       })
     }
     const query: Record<string, string | number> = {
-      community: community.value,
+      ...calendarQuery.value,
       days: spanDays.value,
       days_back: TIMELINE_DAYS_BACK,
     }
@@ -146,9 +155,9 @@ const { data, status, error, refresh } = await useLazyAsyncData(
 
 // ── 拉取当前范围有效兑换码 ──
 const { data: codesData, refresh: refreshCodes } = await useLazyAsyncData(
-  () => `calendar-codes-${community.value}`,
-  (_app, { signal }) => api<CodesDto>('/api/codes', { query: { community: community.value }, signal }),
-  { watch: [community] },
+  () => `calendar-codes-${calendarScope.value}`,
+  (_app, { signal }) => api<CodesDto>('/api/codes', { query: calendarQuery.value, signal }),
+  { watch: [calendarScope] },
 )
 
 const rawItems = computed<CalendarEntry[]>(() => (status.value === 'success' ? data.value?.items ?? [] : []))
@@ -195,7 +204,7 @@ const selectedTimelineEntry = computed<CalendarEntry | null>(() => {
     ?? null
 })
 
-watch([community, viewMode], () => { selectedTimelineId.value = null })
+watch([calendarScope, viewMode], () => { selectedTimelineId.value = null })
 
 function selectTimelineEntry(entry: CalendarEntry) {
   selectedTimelineId.value = entry.id
@@ -337,8 +346,8 @@ async function copyRedeemCode(code: string) {
 // ── 分区筛选 ──
 const { hidden } = useHiddenCommunities()
 const filters = computed(() => [
-  { key: 'all', label: '全部分区', color: 'blue' },
-  ...communities.value.filter(c => !hidden.value.has(c.key) || c.key === community.value)
+  { key: 'all', label: '全部游戏', color: 'blue' },
+  ...communities.value.filter(c => c.domain === 'game' && (!hidden.value.has(c.key) || c.key === community.value))
     .map(c => ({ ...c, label: c.key === 'ai' ? 'AI 快讯' : c.label })),
 ])
 
@@ -415,13 +424,17 @@ onBeforeUnmount(() => {
   clearInterval(nowTimer)
 })
 
-const icsPath = computed(() => `/calendar.ics?community=${community.value}`)
+const icsPath = computed(() => {
+  const params = new URLSearchParams({ community: community.value })
+  if (games.value) params.set('games', games.value)
+  return `/calendar.ics?${params.toString()}`
+})
 const icsHttpUrl = computed(() => `${siteOrigin.value}${icsPath.value}`)
 const webcalUrl = computed(() => {
   if (!siteOrigin.value) return icsPath.value
   return `${siteOrigin.value.replace(/^https?:/, 'webcal:')}${icsPath.value}`
 })
-const activeFilterLabel = computed(() => filters.value.find(f => f.key === community.value)?.label ?? '全部分区')
+const activeFilterLabel = computed(() => games.value ? '常玩游戏' : filters.value.find(f => f.key === community.value)?.label ?? '全部分区')
 async function copyIcsUrl() {
   if (await copyText(icsHttpUrl.value || icsPath.value)) {
     icsCopied.value = true
@@ -505,14 +518,15 @@ async function copyIcsUrl() {
 
     <!-- 游戏分区筛选：桌面端自然换行展示全部分区，移动端单行横滑 -->
     <div class="mb-3 flex min-w-0 items-center gap-1 overflow-x-auto rounded-2xl bg-chip/65 p-1 [scrollbar-width:none] sm:flex-wrap sm:overflow-visible" role="group" aria-label="游戏范围">
+      <FavoriteGames calendar :active="!!games" @apply="community = 'all'" />
       <button
         v-for="filter in filters"
         :key="filter.key"
         type="button"
         class="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[13px] transition-colors"
-        :class="community === filter.key ? 'bg-ink font-semibold text-card' : 'text-ink-2 hover:bg-card/60 hover:text-ink'"
-        :aria-pressed="community === filter.key"
-        @click="community = filter.key"
+        :class="!games && community === filter.key ? 'bg-ink font-semibold text-card' : 'text-ink-2 hover:bg-card/60 hover:text-ink'"
+        :aria-pressed="!games && community === filter.key"
+        @click="selectFilter(filter.key)"
       >
         <span v-if="filter.key !== 'all'" class="size-1.5 rounded-full" :class="communityClasses(filter.color).dot" aria-hidden="true" />
         {{ filter.label }}

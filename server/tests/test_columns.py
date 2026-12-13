@@ -8,9 +8,11 @@ from sqlalchemy import create_engine, text
 
 from app.api import main as api_main, public_feeds
 from app.clock import utcnow
-from app.models import ContentSchedule, ContentVersion, Event, Evidence, MetricSnapshot, RawContent, RedeemCode, Source
+from app.models import ContentSchedule, ContentVersion, Event, Evidence, MetricSnapshot, Product, RawContent, RedeemCode, Source
 from app.release_tags import backfill_release_tags, highlight_kind, release_name, release_tag
+from app.services.calendar import calendar_entries
 from app.services.content_preview import excerpt
+from app.services.product_matching import foreign_product
 from app.services.ingest import ingest_items
 
 
@@ -490,3 +492,46 @@ async def test_columns_public_cache_scope_and_visibility(client, session, monkey
     await client.get(url)
     assert redis.get.await_count == reads
     assert len(stored) == 6
+
+
+async def test_blank_event_uses_visible_evidence(client, session):
+    hidden = await _item(session, 4, "隐藏标题", hidden=True)
+    blank = await _item(session, 3, "  ")
+    visible = await _item(session, 2, "有效公告")
+    event = Event(title="  ", category="official_announce")
+    session.add(event)
+    await session.flush()
+    for item in (hidden, blank, visible):
+        session.add(Evidence(event_id=event.id, raw_content_id=item.id))
+    await session.commit()
+    assert (await client.get(f"/api/events/{event.id}")).json()["title"] == "有效公告"
+    visible.hidden = True
+    await session.commit()
+    assert (await client.get("/api/events?community=wuwa")).json()["items"][0]["title"] == "未命名事件"
+
+
+def test_steam_escaped_brackets():
+    assert excerpt(r"\[New Resonator\] [b]上线[/b]") == "[New Resonator] 上线"
+
+
+async def test_game_products_reject_foreign_names(client, session):
+    assert not foreign_product("鸣潮 × 战双联名手柄", "wuwa")
+    assert not foreign_product("角色手办", "wuwa")
+    product = Product(slug="foreign", community="wuwa", name="战双帕弥什福袋")
+    session.add(product)
+    await session.commit()
+    assert not (await client.get("/api/products?community=wuwa")).json()["items"]
+    assert (await client.get("/api/products/foreign")).status_code == 404
+
+
+async def test_calendar_and_columns_normalize_same_day_activities(client, session):
+    item = await _item(session, 1, "4.7版本更新公告")
+    start = (utcnow() + timedelta(days=1)).replace(hour=1)
+    for i, title in enumerate(["瑞幸咖啡 × 原神联动", "瑞幸咖啡·原神 联动上线", "[呜呜企划・整备]限时委托活动",
+                               "限时委托活动", "Lollo Campaign: Groundwork Featured Commission Event", "另一个活动"]):
+        session.add(ContentSchedule(raw_content_id=item.id, title=title, kind="activity",
+                                    start_at=start + timedelta(hours=int(i == 1)), end_at=start + timedelta(days=3)))
+    await session.commit()
+    expected = {"瑞幸咖啡 × 原神联动", "[呜呜企划・整备]限时委托活动", "另一个活动"}
+    assert {e["title"] for e in await calendar_entries(session, "wuwa")} == expected
+    assert {e["title"] for e in (await client.get("/api/columns?community=wuwa")).json()["schedules"]} == expected

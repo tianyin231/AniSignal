@@ -40,6 +40,10 @@ const { api } = usePublicApi()
 // 首页频道语义：/ 无 community 参数 = 跨分区聚合（community=all）；带参数 = 该分区首页
 const aggregate = computed(() => !route.query.community || route.query.community === 'all')
 const homeCommunity = computed(() => (aggregate.value ? 'all' : community.value))
+const { selection } = useFavoriteGames()
+const games = computed(() => aggregate.value ? selection.value : '')
+const homeScope = computed(() => games.value ? 'favorites:' + games.value : homeCommunity.value)
+const homeQuery = computed(() => ({ community: homeCommunity.value, games: games.value || undefined }))
 const sectionQuery = computed(() => ({ community: homeCommunity.value }))
 
 // 最新·最热混合流：官方内容视作更新 36h、高播放内容视作更新 12h，
@@ -62,9 +66,9 @@ const headId = (list: PublicContentList) => (list.items[0]?.id != null ? String(
 
 // 客户端先切换频道并显示加载状态；服务端首屏仍等待数据。
 const feedRequest = useLazyAsyncData(
-  () => `home-feed-${homeCommunity.value}-${feedTab.value}-${page.value}`,
+  () => `home-feed-${homeScope.value}-${feedTab.value}-${page.value}`,
   async (_app, { signal }): Promise<FeedResult> => {
-    const base = { community: homeCommunity.value, published_within_hours: 168 }
+    const base = { ...homeQuery.value, published_within_hours: 168 }
     if (feedTab.value === 'all') {
       const [official, rest] = await Promise.all([
         api<PublicContentList>('/api/contents', { signal, query: { ...base, identity: 'official', limit: OFFICIAL_PER_PAGE, offset: (page.value - 1) * OFFICIAL_PER_PAGE } }),
@@ -86,14 +90,14 @@ const feedRequest = useLazyAsyncData(
     })
     return { items: res.items, total: res.total, pages: Math.max(1, Math.ceil(res.total / TAB_PER_PAGE)), heads: [null, null] }
   },
-  { watch: [homeCommunity, page, feedTab] },
+  { watch: [homeScope, page, feedTab] },
 )
 // 侧栏卡片只用到标题、时间与来源平台；完整事件（证据链、事实、冲突）留给详情页，
 // 避免整份数据进入 SSR payload。
 const eventsRequest = useLazyAsyncData(
-  () => `home-events-${homeCommunity.value}`,
+  () => `home-events-${homeScope.value}`,
   async (_app, { signal }): Promise<{ items: ApiEventBrief[] }> => {
-    const res = await api<ApiEventList>('/api/events', { signal, query: { community: homeCommunity.value, limit: 6 } })
+    const res = await api<ApiEventList>('/api/events', { signal, query: { ...homeQuery.value, limit: 6 } })
     return {
       items: res.items.map(e => ({
         id: e.id,
@@ -105,51 +109,51 @@ const eventsRequest = useLazyAsyncData(
       })),
     }
   },
-  { watch: [homeCommunity] },
+  { watch: [homeScope] },
 )
 const highlightsRequest = useLazyAsyncData(
-  () => `home-highlights-${homeCommunity.value}`,
-  (_app, { signal }) => api<PublicContentList>('/api/highlights', { query: { community: homeCommunity.value, limit: 5 }, signal }),
-  { watch: [homeCommunity] },
+  () => `home-highlights-${homeScope.value}`,
+  (_app, { signal }) => api<PublicContentList>('/api/highlights', { query: { ...homeQuery.value, limit: 5 }, signal }),
+  { watch: [homeScope] },
 )
 const trendingRequest = useLazyAsyncData(
-  () => `home-trending-${homeCommunity.value}`,
-  (_app, { signal }) => api<PublicContentList>('/api/trending', { query: { community: homeCommunity.value, hours: 24, limit: 5 }, signal }),
-  { watch: [homeCommunity] },
+  () => `home-trending-${homeScope.value}`,
+  (_app, { signal }) => api<PublicContentList>('/api/trending', { query: { ...homeQuery.value, hours: 24, limit: 5 }, signal }),
+  { watch: [homeScope] },
 )
 const calendarRequest = useLazyAsyncData(
-  () => `home-calendar-${homeCommunity.value}`,
-  (_app, { signal }) => api<CalendarDto>('/api/calendar', { query: { community: homeCommunity.value }, signal }),
-  { watch: [homeCommunity] },
+  () => `home-calendar-${homeScope.value}`,
+  (_app, { signal }) => api<CalendarDto>('/api/calendar', { query: homeQuery.value, signal }),
+  { watch: [homeScope] },
 )
 const changesRequest = useLazyAsyncData(
-  () => `home-changes-${homeCommunity.value}`,
-  (_app, { signal }) => api<HomeChanges>('/api/home-changes', { query: sectionQuery.value, signal }),
-  { watch: [homeCommunity] },
+  () => `home-changes-${homeScope.value}`,
+  (_app, { signal }) => api<HomeChanges>('/api/home-changes', { query: homeQuery.value, signal }),
+  { watch: [homeScope] },
 )
 const codesRequest = useLazyAsyncData(
-  () => `home-codes-${homeCommunity.value}`,
-  (_app, { signal }) => api<CodesDto>('/api/codes', { query: { community: homeCommunity.value }, signal }),
-  { watch: [homeCommunity] },
+  () => `home-codes-${homeScope.value}`,
+  (_app, { signal }) => api<CodesDto>('/api/codes', { query: homeQuery.value, signal }),
+  { watch: [homeScope] },
 )
 // 页头数字：近 24 小时新内容数只取 total
 const pulseRequest = useLazyAsyncData(
-  () => `home-pulse-${homeCommunity.value}`,
-  (_app, { signal }) => api<PublicContentList>('/api/contents', { query: { community: homeCommunity.value, published_within_hours: 24, limit: 1 }, signal }),
-  { watch: [homeCommunity] },
+  () => `home-pulse-${homeScope.value}`,
+  (_app, { signal }) => api<PublicContentList>('/api/contents', { query: { ...homeQuery.value, published_within_hours: 24, limit: 1 }, signal }),
+  { watch: [homeScope] },
 )
 const sourcesRequest = useLazyAsyncData(
-  () => `home-sources-${homeCommunity.value}`,
+  () => `home-sources-${homeScope.value}`,
   async (_app, { signal }) => {
-    const res = await api<{ items: PublicSource[] }>('/api/sources', { query: { community: homeCommunity.value }, signal })
+    const res = await api<{ items: PublicSource[] }>('/api/sources', { query: homeQuery.value, signal })
     // 首页只统计启用中的来源健康度
     return {
       items: res.items
-        .filter(s => s.enabled)
-        .map(({ name, community, platform, enabled, consecutive_failures }) => ({ name, community, platform, enabled, consecutive_failures })),
+        .filter(s => s.enabled && s.target_type !== 'keyword_search' && (!games.value || games.value.split(',').includes(s.community || '')))
+        .map(({ name, community, platform, target_type, enabled, consecutive_failures }) => ({ name, community, platform, target_type, enabled, consecutive_failures })),
     }
   },
-  { watch: [homeCommunity] },
+  { watch: [homeScope] },
 )
 
 const requests = [feedRequest, eventsRequest, highlightsRequest, trendingRequest, calendarRequest, changesRequest, codesRequest, pulseRequest, sourcesRequest]
@@ -221,7 +225,7 @@ async function refreshHome() {
   try {
     await Promise.all([
       ...requests.map(request => request.refresh()),
-      refreshNuxtData(`status-product-${homeCommunity.value}`),
+      refreshNuxtData(`status-product-${homeScope.value}`),
     ])
   }
   finally {
@@ -239,7 +243,7 @@ async function probeHead(identity: 'official' | 'community', scope: string, sign
   const res = await api<PublicContentList>('/api/contents', {
     signal,
     query: {
-      community: scope,
+      community: scope, games: games.value || undefined,
       limit: 1,
       published_within_hours: 168,
       ...(identity === 'official' ? { identity } : { exclude_identity: 'official' }),
@@ -283,7 +287,7 @@ async function applyUpdates() {
   await refreshHome()
 }
 
-watch([page, homeCommunity, feedTab], () => {
+watch([page, homeScope, feedTab], () => {
   probeController?.abort()
   pendingNewContent.value = false
 })
@@ -319,6 +323,11 @@ onBeforeUnmount(() => {
       :sources-total="enabledSources.length"
     />
 
+    <VersionOverview v-if="!aggregate" :key="homeCommunity" :game="homeCommunity" :now="referenceTime" />
+    <div class="wall-surface mb-3 hidden w-fit flex-wrap items-center gap-2 has-[>button]:flex has-[>div]:flex">
+      <FavoriteGames v-if="aggregate" :active="!!games" @apply="page > 1 && router.replace({ query: { ...route.query, page: undefined } })" />
+      <DailyTasks :calendar="calendarData" :codes="codesData?.items ?? []" :now="referenceTime" />
+    </div>
     <SectionNav>
       <button
         v-if="pendingNewContent"
@@ -434,7 +443,7 @@ onBeforeUnmount(() => {
         <StatusCard v-if="featuredHighlights.length && !statusInline" embedded class="hidden lg:block" />
         <TrendingCard :items="trendingList" :deltas="trendingDelta" :more-to="{ path: '/contents', query: { ...sectionQuery, tab: 'trending' } }" />
         <EventsCard :events="eventsData?.items ?? []" :show-community="aggregate" :more-to="{ path: '/events', query: sectionQuery }" />
-        <CodesCard :codes="codesData?.items ?? []" :show-community="aggregate" />
+        <CodesCard compact :codes="codesData?.items ?? []" :show-community="aggregate" />
         <SourceHealthCard :sources="sourcesData?.items ?? []" compact />
         <SubscribeCta />
       </aside>

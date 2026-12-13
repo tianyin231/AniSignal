@@ -5,10 +5,10 @@ import { platformMeta, type Platform } from '~/utils/data'
 
 // 来源健康：一条正常/失败比例条 + 分组计数 + 失败来源点名。
 // 跨分区（聚合首页）按游戏分组，单分区按平台分组；只统计启用中的来源。
-type HealthSource = Pick<PublicSource, 'name' | 'community' | 'platform' | 'enabled' | 'consecutive_failures'>
+type HealthSource = Pick<PublicSource, 'name' | 'target_type' | 'community' | 'platform' | 'enabled' | 'consecutive_failures'>
 const props = defineProps<{ sources: HealthSource[]; compact?: boolean }>()
 
-const enabled = computed(() => props.sources.filter(s => s.enabled))
+const enabled = computed(() => props.sources.filter(s => s.enabled && s.target_type !== 'keyword_search'))
 const failing = computed(() =>
   enabled.value.filter(s => s.consecutive_failures > 0).sort((a, b) => b.consecutive_failures - a.consecutive_failures),
 )

@@ -106,9 +106,10 @@ async def calendar_subscription_feed(
     """整分区/全站活动日历订阅流（支持 webcal:// 与系统日历自动刷新）。"""
     from app.services.calendar import calendar_entries, calendar_feed_ics
 
+    hidden = request_hidden(request)
     cache = getattr(request.app.state, "redis", None)
     base = public_site_base(request)
-    cache_key = f"{CACHE_PREFIX}calendar_ics:{community}"
+    cache_key = f"{CACHE_PREFIX}calendar_ics:{community}" if not hidden else None
 
     async def _load() -> dict:
         now = utcnow()
@@ -118,9 +119,17 @@ async def calendar_subscription_feed(
             now=now,
             window_start=now - timedelta(days=14),
             window_end=now + timedelta(days=120),
+            exclude=hidden,
         )
         all_mode = is_all_community(community)
-        label = "全部分区" if all_mode else (COMMUNITIES.get(community).label if community in COMMUNITIES else community)
+        favorite_games = all_mode and bool(request.query_params.get("games"))
+        label = (
+            "常玩游戏"
+            if favorite_games
+            else "全部分区"
+            if all_mode
+            else (COMMUNITIES.get(community).label if community in COMMUNITIES else community)
+        )
         labels = {key: meta.label for key, meta in COMMUNITIES.items()}
         ics = calendar_feed_ics(
             entries,

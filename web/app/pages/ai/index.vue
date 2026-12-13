@@ -318,7 +318,7 @@ onBeforeUnmount(() => {
           <form class="flex min-w-0 flex-1 items-center gap-2" role="search" @submit.prevent="filterBy('q', search.trim())">
             <div class="relative min-w-0 flex-1">
               <Search :size="15" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" aria-hidden="true" />
-              <input v-model="search" maxlength="100" type="search" aria-label="搜索 AI 快讯" placeholder="模型、产品或作者" class="input h-10 w-full pl-9 text-[13px]">
+              <input v-model="search" maxlength="100" type="search" aria-label="搜索 AI 快讯" placeholder="筛选模型、产品或作者" class="input h-10 w-full pl-9 text-[13px]">
             </div>
             <button type="submit" class="btn-primary h-10 shrink-0 px-4">搜索</button>
           </form>
@@ -329,7 +329,7 @@ onBeforeUnmount(() => {
           </select>
         </div>
 
-        <div class="flex gap-1.5 overflow-x-auto border-b border-line px-4 py-2.5 [scrollbar-width:none] sm:px-5">
+        <div class="scroll-hint flex gap-1.5 overflow-x-auto border-b border-line px-4 py-2.5 [scrollbar-width:none] sm:px-5">
           <button
             v-for="kind in data?.engine === 'aihot' ? [] : kinds"
             :key="kind.key"

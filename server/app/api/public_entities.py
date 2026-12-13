@@ -28,6 +28,7 @@ from app.schemas.api import (
     ProductSignalListOut,
 )
 from app.services.hidden_communities import request_blocks, request_hidden
+from app.services.product_matching import foreign_product
 from app.services.public_cache import (
     CACHE_PREFIX,
     cached_model,
@@ -80,6 +81,8 @@ async def home_changes(
     )
     products = {}
     for slug, name, key, kind, at in rows:
+        if foreign_product(name, key):
+            continue
         # 可能是送测或未注明购买方式的开箱，不能在首页推断为自购到货。
         label = "实物开箱" if kind == "consumer_received" else SIGNAL_LABELS.get(kind, "履约进展")
         products.setdefault(slug, dict(slug=slug, name=name, community=key, label=label, updated_at=at))
@@ -228,7 +231,7 @@ async def list_products(
                 )
             ).scalars()
         )
-        items = await products_to_out(session, products)
+        items = await products_to_out(session, [p for p in products if not foreign_product(p.name, p.community)])
         return ProductListOut(items=items)
 
     return await cached_model(cache, cache_key, PUBLIC_CACHE_SECONDS, ProductListOut, _load)
@@ -242,7 +245,7 @@ async def get_product(slug: str, session: AsyncSession = Depends(get_session)):
     product = await session.scalar(
         select(ProductModel).where(ProductModel.slug == slug)
     )
-    if product is None:
+    if product is None or foreign_product(product.name, product.community):
         raise HTTPException(status_code=404, detail="product not found")
     return await product_to_out(session, product)
 
@@ -255,7 +258,7 @@ async def get_product_signals(
     from app.services.fulfillment import list_product_signals
 
     product = await session.scalar(select(ProductModel).where(ProductModel.slug == slug))
-    if product is None:
+    if product is None or foreign_product(product.name, product.community):
         raise HTTPException(status_code=404, detail="product not found")
     items = await list_product_signals(session, product.id, verified_only=True, include_notes=False)
     return ProductSignalListOut(items=items, total=len(items))

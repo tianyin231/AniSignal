@@ -29,6 +29,9 @@ watch(() => props.item.cover, () => (coverFailed.value = false))
 // 图片展示策略：show=封面图 / link=仅图片链接 / hide=不显示
 const imageMode = computed(() => mediaMode(props.item.platform, 'image'))
 const showCover = computed(() => !!props.item.cover && !coverFailed.value && imageMode.value === 'show')
+const account = computed(() => props.item.platform === 'steam'
+  ? props.item.account.replace(/(?:\s*·\s*Steam)+$/i, '').replace(/^Steam\s*·\s*/i, '')
+  : props.item.account)
 const platform = computed(() => platformMeta[props.item.platform] ?? { label: props.item.platform, short: '?', badge: 'bg-slate-500' })
 
 // 分区标记（仅跨分区列表启用，如聚合首页 / 关注流）
@@ -108,7 +111,7 @@ const excerpt = computed(() => {
           <span v-if="community" class="inline-flex items-center gap-1.5 text-ink-2">
             <span class="size-[7px] rounded-full" :class="community.dot" aria-hidden="true" />{{ community.label }}
           </span>
-          <span class="max-w-[14rem] truncate">{{ showCover ? item.account : `${platform.label} · ${item.account}` }}</span>
+          <span class="max-w-[14rem] truncate">{{ showCover || account === platform.label ? account : `${platform.label} · ${account}` }}</span>
           <span v-if="!shareUrl" class="mono text-faint">{{ item.publishedAt }}</span>
           <span v-if="isGitRepo && item.metrics?.like" class="num inline-flex items-center gap-1">
             <Star :size="11" class="text-faint" aria-hidden="true" />{{ formatCompactStars(item.metrics.like) }}

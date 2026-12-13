@@ -152,6 +152,15 @@ export interface MonitorKindMeta {
   placeholder: string
 }
 
+export const MONITOR_SCENARIOS = [
+  { key: 'gh_releases', title: '追踪开源项目发版' },
+  { key: 'page_watch', title: '留意官网价格或公告变动' },
+  { key: 'uid', title: '接收 UP 主更新提醒' },
+  { key: 'feed', title: '汇集博客新文章' },
+  { key: 'steam_app', title: '跟踪游戏更新公告' },
+  { key: 'channel_rss', title: '订阅 YouTube 频道新视频' },
+] as const
+
 export const MONITOR_KINDS: readonly MonitorKindMeta[] = [
   {
     key: 'feed',

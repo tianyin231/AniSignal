@@ -38,7 +38,7 @@ const CONFIDENCE_LABEL: Record<string, '高' | '中' | '低'> = {
 export function toAppEvent(e: ApiEvent): AppEvent {
   return {
     id: String(e.id),
-    title: decodeEntities(e.title),
+    title: decodeEntities(e.title || '').trim() || '未命名事件',
     summary: e.summary ?? e.conclusion ?? '',
     category: categoryMeta[e.category]?.label ?? e.category,
     identity: e.identity as Identity,
@@ -79,7 +79,7 @@ export function toRawItem(item: PublicContentItem): RawItem {
     contentType: item.content_type,
     account: item.source_name ?? '—',
     region: regionOf(item.platform),
-    title: cleanPlatformTitle(item.title || item.external_id),
+    title: cleanPlatformTitle(item.title || '').trim() || item.external_id || '未命名内容',
     publishedAt: item.published_at ? fmtTime(item.published_at) : '发布时间未知',
     identity: item.identity as Identity,
     category: item.category ? (categoryMeta[item.category]?.label ?? item.category) : undefined,

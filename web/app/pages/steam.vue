@@ -144,9 +144,10 @@ function fmtPointTime(value: string): string {
 function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
   const labels = app.series.map(point => fmtPointTime(point.ts))
   const sameDay = new Set(labels.map(label => label.split(' ')[0])).size <= 1
-  const muted = theme.value === 'dark' ? '#a1a1aa' : '#64748b'
-  const splitLine = theme.value === 'dark' ? '#27272a' : '#e2e8f0'
-  const accent = theme.value === 'dark' ? '#38bdf8' : '#0284c7'
+  const style = import.meta.client && theme.value ? getComputedStyle(document.documentElement) : null
+  const muted = style?.getPropertyValue('--sd-muted').trim()
+  const splitLine = style?.getPropertyValue('--sd-line').trim()
+  const accent = style?.getPropertyValue('--sd-brand').trim()
 
   return {
     aria: { enabled: true, description: `${app.name} 近 ${rangeLabel.value} Steam 在线人数趋势` },
@@ -169,7 +170,7 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
         hideOverlap: true,
         formatter: (value: string) => {
           const [day, hm] = value.split(' ')
-          return sameDay ? (hm ?? value) : (day ?? value)
+          return sameDay ? (hm ?? value) : hours.value <= 168 ? value : (day ?? value)
         },
       },
     },
@@ -255,7 +256,7 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
 
     <!-- 跨分区总览模式 -->
     <template v-else-if="isAll">
-      <div v-if="apps.length" class="grid grid-cols-1 gap-5 lg:grid-cols-2">
+      <div v-if="apps.length" class="grid grid-cols-1 gap-5" :class="{ 'lg:grid-cols-2': apps.length > 1 }">
         <article
           v-for="app in apps"
           :key="`${app.community ?? 'c'}-${app.app_id}`"

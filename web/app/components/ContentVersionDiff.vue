@@ -17,6 +17,7 @@ const props = defineProps<{
   revisionCount: number
   hasSourceRevision: boolean
   imageMode: 'show' | 'link' | 'hide'
+  inline?: boolean
   initialOpen?: boolean
 }>()
 
@@ -25,6 +26,7 @@ const emit = defineEmits<{
 }>()
 
 const { api } = usePublicApi()
+const sectionId = computed(() => props.inline ? 'revisions-' + props.contentId : 'revisions')
 const open = ref(Boolean(props.initialOpen))
 const loading = ref(false)
 const loadError = ref('')
@@ -50,9 +52,9 @@ const showCompareFirst = computed(() =>
 )
 
 const statToneClass: Record<string, string> = {
-  add: 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300',
-  del: 'bg-red-500/12 text-red-700 dark:bg-red-400/15 dark:text-red-300',
-  warn: 'bg-amber-500/12 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300',
+  add: 'bg-ok/12 text-ok',
+  del: 'bg-hot/12 text-hot',
+  warn: 'bg-warn/12 text-warn',
   neutral: 'bg-chip text-ink-2',
 }
 
@@ -156,30 +158,29 @@ watch(() => props.contentId, () => {
 
 <template>
   <section
-    id="revisions"
-    class="panel overflow-hidden scroll-mt-20"
-    :class="hasSourceRevision ? 'border-amber-500/30 dark:border-amber-400/25' : ''"
-    aria-labelledby="revisions-heading"
+    :id="sectionId" class="overflow-hidden scroll-mt-20"
+    :class="inline ? 'border-b border-line-soft bg-chip/30' : 'panel'"
+    :aria-labelledby="sectionId + '-heading'"
   >
     <button
       type="button"
       class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-line-soft/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand sm:px-5"
       :aria-expanded="open"
-      aria-controls="revisions-body"
+      :aria-controls="sectionId + '-body'"
       @click="toggleOpen"
     >
       <div class="flex min-w-0 flex-wrap items-center gap-2">
         <GitCompareArrows
           :size="17"
           class="shrink-0"
-          :class="hasSourceRevision ? 'text-amber-600 dark:text-amber-400' : 'text-muted'"
+          :class="hasSourceRevision ? 'text-warn' : 'text-muted'"
           aria-hidden="true"
         />
-        <h2 id="revisions-heading" class="text-base font-bold text-ink">修订对比</h2>
+        <h2 :id="sectionId + '-heading'" class="font-semibold text-ink" :class="inline ? 'text-sm' : 'text-base'">{{ inline ? (open ? '收起改动对比' : '展开改动对比') : '修订对比' }}</h2>
         <span
           v-if="headerBadge"
           class="inline-flex h-5 items-center rounded-md px-1.5 text-xs font-semibold"
-          :class="hasSourceRevision ? 'bg-amber-500/12 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300' : 'bg-chip text-ink-2'"
+          :class="hasSourceRevision ? 'bg-warn/12 text-warn' : 'bg-chip text-ink-2'"
         >
           {{ headerBadge }}
         </span>
@@ -200,12 +201,12 @@ watch(() => props.contentId, () => {
       />
     </button>
 
-    <div v-if="open" id="revisions-body" class="border-t border-line-soft px-4 py-4 sm:px-5">
+    <div v-if="open" :id="sectionId + '-body'" class="border-t border-line-soft px-4 py-4 sm:px-5">
       <div v-if="loading && !diff" class="py-4 text-center text-sm text-muted">
         加载版本对比中…
       </div>
 
-      <div v-else-if="loadError" role="alert" class="flex items-center justify-between gap-2 rounded-lg bg-amber-500/10 px-3 py-2.5 text-xs text-amber-700 dark:text-amber-300">
+      <div v-else-if="loadError" role="alert" class="flex items-center justify-between gap-2 rounded-lg bg-warn/10 px-3 py-2.5 text-xs text-warn">
         <span>{{ loadError }}</span>
         <button type="button" class="font-semibold underline" @click="fetchDiff(selectedFrom, selectedTo)">重试</button>
       </div>
@@ -272,7 +273,7 @@ watch(() => props.contentId, () => {
 
           <span
             class="inline-flex h-6 items-center rounded-md px-2 text-[11px] font-semibold"
-            :class="diff.to_origin === 'source' ? 'bg-amber-500/12 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300' : 'bg-chip text-muted'"
+            :class="diff.to_origin === 'source' ? 'bg-warn/12 text-warn' : 'bg-chip text-muted'"
           >
             {{ originLabel(diff.to_origin) }}
           </span>
@@ -296,7 +297,7 @@ watch(() => props.contentId, () => {
           >
             <span
               class="size-1.5 rounded-full"
-              :class="idx === 0 ? 'bg-faint' : v.origin === 'source' ? 'bg-amber-500' : 'bg-sky-500'"
+              :class="idx === 0 ? 'bg-faint' : v.origin === 'source' ? 'bg-warn' : 'bg-brand'"
               aria-hidden="true"
             />
             <span>{{ idx === 0 ? `v${v.version} 首版` : `v${v.version}` }}</span>
@@ -311,11 +312,11 @@ watch(() => props.contentId, () => {
             <template v-for="(seg, idx) in diff.title_segments" :key="idx">
               <del
                 v-if="seg.op === 'delete'"
-                class="rounded-xs bg-red-500/18 px-0.5 text-red-800 decoration-red-500/70 dark:bg-red-500/25 dark:text-red-200"
+                class="rounded-xs bg-hot/18 px-0.5 text-hot decoration-hot/70"
               >{{ seg.text }}</del>
               <ins
                 v-else-if="seg.op === 'insert'"
-                class="rounded-xs bg-emerald-500/18 px-0.5 font-medium text-emerald-900 no-underline dark:bg-emerald-500/25 dark:text-emerald-100"
+                class="rounded-xs bg-ok/18 px-0.5 font-medium text-ok no-underline"
               >{{ seg.text }}</ins>
               <span v-else>{{ seg.text }}</span>
             </template>
@@ -338,8 +339,8 @@ watch(() => props.contentId, () => {
                 :key="`${hIdx}-${lIdx}`"
                 class="flex items-start gap-2 px-2.5 py-1.5 sm:px-3"
                 :class="{
-                  'bg-red-500/8 text-ink dark:bg-red-500/12': line.op === 'delete',
-                  'bg-emerald-500/8 text-ink dark:bg-emerald-500/12': line.op === 'insert',
+                  'bg-hot/8 text-ink': line.op === 'delete',
+                  'bg-ok/8 text-ink': line.op === 'insert',
                   'text-muted': line.op === 'equal',
                 }"
               >
@@ -348,8 +349,8 @@ watch(() => props.contentId, () => {
                 <span
                   class="mono w-3.5 shrink-0 select-none text-center font-bold"
                   :class="{
-                    'text-red-600 dark:text-red-400': line.op === 'delete',
-                    'text-emerald-600 dark:text-emerald-400': line.op === 'insert',
+                    'text-hot': line.op === 'delete',
+                    'text-ok': line.op === 'insert',
                     'text-faint': line.op === 'equal',
                   }"
                   aria-hidden="true"
@@ -359,11 +360,11 @@ watch(() => props.contentId, () => {
                     <template v-for="(seg, sIdx) in line.segments" :key="sIdx">
                       <del
                         v-if="seg.op === 'delete'"
-                        class="rounded-xs bg-red-500/22 px-0.5 text-red-900 decoration-red-500/70 dark:bg-red-400/30 dark:text-red-100"
+                        class="rounded-xs bg-hot/22 px-0.5 text-hot decoration-hot/70"
                       >{{ seg.text }}</del>
                       <ins
                         v-else-if="seg.op === 'insert'"
-                        class="rounded-xs bg-emerald-500/22 px-0.5 font-medium text-emerald-950 no-underline dark:bg-emerald-400/30 dark:text-emerald-100"
+                        class="rounded-xs bg-ok/22 px-0.5 font-medium text-ok no-underline"
                       >{{ seg.text }}</ins>
                       <span v-else>{{ seg.text }}</span>
                     </template>
@@ -384,7 +385,7 @@ watch(() => props.contentId, () => {
           class="space-y-3"
         >
           <div v-if="diff.media_added.length">
-            <div class="mb-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+            <div class="mb-1.5 text-xs font-semibold text-ok">
               新增图片（{{ diff.media_added.length }}）
             </div>
             <div v-if="imageMode === 'show'" class="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -394,7 +395,7 @@ watch(() => props.contentId, () => {
                   :href="m"
                   target="_blank"
                   rel="noopener noreferrer"
-                  class="flex aspect-video w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-emerald-500/40 bg-emerald-500/5 px-2 text-center text-[11px] text-emerald-700 hover:underline dark:text-emerald-300"
+                  class="flex aspect-video w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-ok/40 bg-ok/5 px-2 text-center text-[11px] text-ok hover:underline"
                 >
                   <span>图片加载失败</span>
                   <span class="text-[10px] opacity-75">打开原图 #{{ idx + 1 }}</span>
@@ -403,7 +404,7 @@ watch(() => props.contentId, () => {
                   v-else
                   type="button"
                   aria-label="查看新增图片"
-                  class="overflow-hidden rounded-lg border-2 border-emerald-500/45 transition-opacity hover:opacity-90"
+                  class="overflow-hidden rounded-lg border-2 border-ok/45 transition-opacity hover:opacity-90"
                   @click="emit('openImage', m)"
                 >
                   <img
@@ -427,7 +428,7 @@ watch(() => props.contentId, () => {
                 :href="m"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="rounded-lg border border-emerald-500/35 px-2.5 py-1 text-xs text-emerald-700 hover:underline dark:text-emerald-300"
+                class="rounded-lg border border-ok/35 px-2.5 py-1 text-xs text-ok hover:underline"
               >
                 新增图片 #{{ idx + 1 }}
               </a>
@@ -435,7 +436,7 @@ watch(() => props.contentId, () => {
           </div>
 
           <div v-if="diff.media_removed.length">
-            <div class="mb-1.5 text-xs font-semibold text-red-700 dark:text-red-300">
+            <div class="mb-1.5 text-xs font-semibold text-hot">
               移除图片（{{ diff.media_removed.length }}）
             </div>
             <div v-if="imageMode === 'show'" class="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -445,7 +446,7 @@ watch(() => props.contentId, () => {
                   :href="m"
                   target="_blank"
                   rel="noopener noreferrer"
-                  class="flex aspect-video w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-red-500/35 bg-red-500/5 px-2 text-center text-[11px] text-red-700/80 hover:underline dark:text-red-300/80"
+                  class="flex aspect-video w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-hot/35 bg-hot/5 px-2 text-center text-[11px] text-hot/80 hover:underline"
                 >
                   <span>原图已被源站移除</span>
                   <span class="text-[10px] opacity-75">原链接 #{{ idx + 1 }}</span>
@@ -454,7 +455,7 @@ watch(() => props.contentId, () => {
                   v-else
                   type="button"
                   aria-label="查看移除图片"
-                  class="overflow-hidden rounded-lg border-2 border-red-500/45 opacity-80 transition-opacity hover:opacity-100"
+                  class="overflow-hidden rounded-lg border-2 border-hot/45 opacity-80 transition-opacity hover:opacity-100"
                   @click="emit('openImage', m)"
                 >
                   <img
@@ -478,7 +479,7 @@ watch(() => props.contentId, () => {
                 :href="m"
                 target="_blank"
                 rel="noopener noreferrer"
-                class="rounded-lg border border-red-500/35 px-2.5 py-1 text-xs text-red-700 hover:underline dark:text-red-300"
+                class="rounded-lg border border-hot/35 px-2.5 py-1 text-xs text-hot hover:underline"
               >
                 移除图片 #{{ idx + 1 }}
               </a>

@@ -42,6 +42,7 @@ def excerpt(text: str) -> str | None:
         import bleach
 
         text = bleach.clean(text, tags=[], strip=True).strip()
+    text = re.sub(r"\\(?=[\[\]])", "", text)
     text = " ".join(_BBCODE.sub(" ", text).split())
     if not text:
         return None

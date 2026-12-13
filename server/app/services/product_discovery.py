@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import utcnow
 from app.communities import COMMUNITIES, get_community
+from app.services.product_matching import foreign_product
 from app.models import (
     ContentVersion,
     MerchScan,
@@ -263,12 +264,13 @@ async def discover_merch_candidates(
         scan.scanned_at = max(now, utcnow())
         await session.commit()
         community = raw.community or ""
-        if get_community(community).domain != "game":
+        if get_community(community).domain != "game" or foreign_product(version.title or "", community):
             scan.content_version = version_number
             scan.result = {}
             await session.commit()
             continue
         catalog = list(await session.scalars(select(Product).where(Product.community == community)))
+        catalog = [p for p in catalog if not foreign_product(p.name, community)]
         from app.services.ai import _plain_evidence
         title, text = version.title or "", _plain_evidence(version.text or "")[:12000]
         images = official_image_candidates(version, raw.url)
@@ -284,7 +286,7 @@ async def discover_merch_candidates(
             response, usage = await chat(config, MERCH_SYSTEM, message, json_mode=True)
             items = parse_merch_response(response, title=title, text=text, published_at=raw.published_at or raw.collected_at,
                                          image_ids={image["id"] for image in images}, community=community)
-            confirmed = [item for item in items if item.confidence >= 85]
+            confirmed = [item for item in items if item.confidence >= 85 and not foreign_product(item.name, community)]
             from app.services.fulfillment_automation import SIGNAL_TYPES
             from app.services.product_matching import matches_product_text
             matched_ids = {p.id for p in catalog if matches_product_text(title, text, p.watch_terms or [])}

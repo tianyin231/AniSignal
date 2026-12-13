@@ -1,16 +1,25 @@
 <script setup lang="ts">
 import { GitCompareArrows } from 'lucide-vue-next'
+import { platformLabel } from '~/utils/lexicon'
 import { toRawItem } from '~/utils/public-utils'
 import { platformsForCommunity, useCommunityScope } from '~/composables/useGameSection'
 import type { PublicContentList } from '~/composables/usePublicApi'
 
+const { mediaMode } = useSiteConfig()
+const image = ref('')
+const viewer = ref<HTMLDialogElement>()
+function showImage(url: string) {
+  image.value = url
+  viewer.value?.showModal()
+}
+
 const tabs = [
   { key: 'all', label: '全部' },
-  { key: 'bilibili', label: 'B 站' },
-  { key: 'miyoushe', label: '米游社' },
-  { key: 'kuro', label: '库街区' },
-  { key: 'steam', label: 'Steam' },
-  { key: 'youtube', label: 'YouTube' },
+  { key: 'bilibili', label: platformLabel('bilibili') },
+  { key: 'miyoushe', label: platformLabel('miyoushe') },
+  { key: 'kuro', label: platformLabel('kuro') },
+  { key: 'steam', label: platformLabel('steam') },
+  { key: 'youtube', label: platformLabel('youtube') },
 ]
 const route = useRoute()
 const router = useRouter()
@@ -62,7 +71,7 @@ useSeoMeta({ title: '官方动态', description: '各游戏官方账号与官网
           type="button"
           :aria-pressed="revisedOnly"
           class="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] px-3 text-xs font-semibold transition-colors"
-          :class="revisedOnly ? 'bg-amber-500/15 text-amber-700 dark:bg-amber-400/20 dark:text-amber-300' : 'text-muted hover:bg-chip hover:text-ink'"
+          :class="revisedOnly ? 'bg-brand-soft text-brand-ink' : 'text-muted hover:bg-chip hover:text-ink'"
           @click="revisedOnly = !revisedOnly"
         >
           <GitCompareArrows :size="13" aria-hidden="true" />
@@ -76,7 +85,16 @@ useSeoMeta({ title: '官方动态', description: '各游戏官方账号与官网
     </section>
     <section v-else-if="error" role="alert" class="panel px-4 py-10 text-center text-sm text-amber-700 dark:text-amber-300">官方动态暂时加载失败。<button type="button" class="ml-1 underline" @click="refresh()">重新加载</button></section>
     <section v-else class="panel overflow-hidden">
-      <RawFeedRow v-for="row in list" :key="row.id" :item="row" :show-community="isAll" />
+      <template v-for="row in list" :key="row.id">
+        <RawFeedRow :item="row" :show-community="isAll" />
+        <ContentVersionDiff v-if="revisedOnly && row.hasSourceRevision" inline
+          :content-id="Number(row.id)" :revision-count="row.revisionCount ?? 0" has-source-revision
+          :image-mode="mediaMode(row.platform, 'image')" @open-image="showImage" />
+      </template>
+      <dialog ref="viewer" class="popover m-auto max-w-[95vw] p-2 backdrop:bg-ink/40" @click="viewer?.close()" @close="image = ''">
+        <button type="button" class="block p-2 text-sm text-ink">关闭图片</button>
+        <img v-if="image" :src="image" alt="修订图片" referrerpolicy="no-referrer" class="max-h-[80dvh] object-contain">
+      </dialog>
       <p v-if="!list.length" class="px-4 py-10 text-center text-sm text-slate-400">
         在已接入来源中暂无此筛选下的官方内容。
       </p>

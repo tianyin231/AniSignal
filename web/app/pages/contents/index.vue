@@ -102,7 +102,8 @@ const activeError = computed(() => (tab.value === 'trending' ? trendingError.val
 const retry = () => (tab.value === 'trending' ? trendingRequest.refresh() : contentsRequest.refresh())
 
 const list = computed(() =>
-  (tab.value === 'trending' ? (trendingData.value?.items ?? []) : (data.value?.items ?? [])).map(toRawItem),
+  (tab.value === 'trending' ? (trendingData.value?.items ?? []) : (data.value?.items ?? []))
+    .filter(item => isAll.value || item.community === scope.value).map(toRawItem),
 )
 const trendingDelta = computed(() =>
   new Map((trendingData.value?.items ?? []).map(item => [String(item.id), item.delta_view ?? 0])),
@@ -303,9 +304,10 @@ const customCreateTo = computed(() =>
         <template v-else-if="list.length">
           <div v-if="topic" class="space-y-3" :class="{ 'opacity-65 transition-opacity': activeStatus === 'pending' }">
             <TopicFeedCard
-              v-for="item in list"
+              v-for="(item, index) in list"
               :key="item.id"
               :item="item"
+              :priority="index < 2"
               :active-topic="activeTopic"
               @select-topic="toggleTopic"
             />

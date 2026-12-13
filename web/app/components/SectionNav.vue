@@ -8,14 +8,19 @@ import { communityHomeTo, communityMeta } from '~/composables/useGameSection'
  */
 const props = defineProps<{ sourceColumn?: boolean }>()
 const route = useRoute()
-const { community, communities } = useGameSection()
+const { communities } = useGameSection()
+const { scope } = useCommunityScope()
 
-const scope = computed(() => {
-  const query = String(route.query.community || '')
-  if (communityMeta(query)) return query
-  if (query === 'all' || route.path === '/' || route.path === '/columns') return 'all'
-  return community.value
-})
+const nav = ref<HTMLElement>()
+function revealActive() {
+  const el = nav.value
+  const active = el?.querySelector<HTMLElement>('[aria-current="page"]')
+  if (!el || !active) return
+  const right = active.getBoundingClientRect().right - el.getBoundingClientRect().right
+  if (right > -36) el.scrollLeft += right + 36
+}
+onMounted(revealActive)
+watch(scope, revealActive, { flush: 'post' })
 
 const homeTo = computed(() => communityHomeTo(scope.value))
 const isTopic = computed(() => communityMeta(scope.value)?.domain === 'feed')
@@ -47,7 +52,7 @@ const links = computed(() => [
 
 <template>
   <div class="wall-surface mb-5 flex items-center justify-between gap-3">
-    <nav class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]" aria-label="站点栏目">
+    <nav ref="nav" class="scroll-hint flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]" aria-label="站点栏目">
       <NuxtLink
         v-for="link in links"
         :key="link.key"

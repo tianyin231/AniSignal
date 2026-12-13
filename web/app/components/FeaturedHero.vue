@@ -37,7 +37,7 @@ function formatViews(value: number) {
 const meta = computed(() => {
   const item = current.value
   if (!item) return ''
-  const parts = [platformMeta[item.platform]?.label, item.account, item.publishedAt]
+  const parts = [platformMeta[item.platform]?.label, item.account, item.publishedAt?.replaceAll(' ', '\u00a0')]
   const views = Number(item.metrics?.view ?? 0)
   if (views > 0) parts.push(formatViews(views))
   return parts.filter(Boolean).join(' · ')

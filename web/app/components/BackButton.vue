@@ -17,7 +17,7 @@ function goBack() {
 <template>
   <button
     type="button"
-    class="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-slate-500 transition-colors hover:bg-slate-200/60 hover:text-slate-800 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-200"
+    class="wall-surface inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted transition-colors hover:bg-chip hover:text-ink"
     @click="goBack"
   >
     <ArrowLeft :size="13" />

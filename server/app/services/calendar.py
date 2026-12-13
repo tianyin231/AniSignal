@@ -23,14 +23,33 @@ def schedule_topic(title: str, kind: str) -> str:
     ):
         return f"version:{version.group()}"
     title = re.sub(r"[（(](?:延期|延后|时间变更)[）)]", "", title)
-    return re.sub(r"[^\w]", "", title)
+    topic = re.sub(r"[\W_]+", "", title)
+    if kind == "activity":
+        topic = re.sub(r"(?<=联动)(?:上线|开启|开始)$", "", topic)
+    return topic
+
+
+def duplicate_commissions(entries) -> set[int]:
+    """同一时段只有一个具名委托时，收起泛称和对应英文公告。"""
+    groups = {}
+    for entry in entries:
+        if entry["kind"] == "activity" and re.search(r"限时委托|commission event", entry["title"], re.I):
+            key = (entry["community"], entry["start_at"], entry["end_at"])
+            groups.setdefault(key, []).append(entry)
+    duplicates = set()
+    for group in groups.values():
+        named = [e for e in group if re.search(r".+限时委托", e["title"].strip())]
+        english = [e for e in group if re.search("commission event", e["title"], re.I)]
+        if len(named) == 1 and len(english) <= 1:
+            duplicates.update(e["id"] for e in group if e is not named[0])
+    return duplicates
 
 
 def schedule_entry(schedule: ContentSchedule, url: str | None) -> dict:
     return {
         "id": schedule.id,
         "content_id": schedule.raw_content_id,
-        "title": schedule.title,
+        "title": (schedule.title or "").strip() or "未命名日程",
         "kind": schedule.kind,
         "start_at": schedule.start_at,
         "end_at": schedule.end_at,
@@ -67,13 +86,19 @@ async def calendar_entries(
         if schedule.end_at and schedule.end_at < schedule.start_at:
             continue
         entry = schedule_entry(schedule, url)
-        key = (schedule.community, schedule.start_at, schedule_topic(schedule.title, schedule.kind))
+        # 活动公告常混用全天和精确时间，按北京时间归日。直播等场次保留精确时间。
+        start = schedule.start_at
+        topic = schedule_topic(entry["title"], schedule.kind)
+        by_day = schedule.kind == "activity" and not topic.startswith("version:")
+        when = (start + timedelta(hours=8)).date() if by_day else start
+        key = (schedule.community, when, topic)
         previous = unique.get(key)
         # 同一时间、同一主题的跨平台公告保留一条，优先完整时间与中文标题。
         rank = lambda e: (bool(e["end_at"]), bool(re.search(r"[\u4e00-\u9fff]", e["title"])), e["kind"] != "delay")
         if previous is None or rank(entry) > rank(previous):
             unique[key] = entry
-    return list(unique.values())
+    duplicates = duplicate_commissions(unique.values())
+    return [e for e in unique.values() if e["id"] not in duplicates]
 
 
 async def calendar_month(session: AsyncSession, community: str, month: str, *, exclude: tuple[str, ...] = ()) -> dict:
@@ -142,7 +167,18 @@ async def calendar_groups(session: AsyncSession, community: str, *, exclude: tup
     groups["upcoming"].sort(key=lambda e: e["start_at"])
     groups["recent"].sort(key=lambda e: e["start_at"], reverse=True)
     groups["ended"].sort(key=lambda e: e["end_at"] or e["start_at"], reverse=True)
-    return {key: values[:5 if key in {"recent", "ended"} else 10] for key, values in groups.items()}
+    result = {key: values[:5 if key in {"recent", "ended"} else 10] for key, values in groups.items()}
+    # 首页预览只取十条；待办在截断前取候选，全天日程仅在有明确结束日或本身为截止节点时按北京时间次日零点计。
+    due = []
+    for entry in (*groups["ongoing"], *groups["upcoming"], *groups["ended"], *groups["recent"]):
+        end = entry["start_at"] if entry["kind"] == "deadline" else entry["end_at"]
+        if end and entry["all_day"]:
+            day = (end + timedelta(hours=8)).date()
+            end = datetime.combine(day, datetime.min.time()) + timedelta(hours=16)
+        if end and now < end <= now + timedelta(hours=48):
+            due.append({**entry, "due_at": end})
+    result["due"] = sorted(due, key=lambda e: e["due_at"])
+    return result
 
 
 _ICS_KIND_LABELS = {

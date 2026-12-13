@@ -57,6 +57,7 @@ const updatedLabel = computed(() => {
   const ts = props.gitTrending?.current?.captured_at || props.overview?.updated_at
   return ts ? fmtTime(ts) : ''
 })
+const separateLead = computed(() => !props.hasGitEditions && !heroCover.value && leadHeadline.value && leadLink.value)
 const hasTopAside = computed(() => Boolean(props.hasGitEditions && topTrending.value?.raw_content_id))
 </script>
 
@@ -67,7 +68,7 @@ const hasTopAside = computed(() => Boolean(props.hasGitEditions && topTrending.v
     :accent-hex="accentHex"
     :has-aside="hasTopAside"
   >
-    <div class="space-y-3">
+    <div class="space-y-3" :class="{ 'lg:grid lg:grid-cols-2 lg:items-center lg:gap-x-8': separateLead }">
       <div class="flex flex-wrap items-center gap-2.5">
         <span class="size-2.5 shrink-0 rounded-full" :class="accent.dot" aria-hidden="true" />
         <p class="num text-xs font-medium uppercase tracking-[0.26em]" :class="accent.text">
@@ -92,7 +93,7 @@ const hasTopAside = computed(() => Boolean(props.hasGitEditions && topTrending.v
         <time v-if="updatedLabel" class="mono text-xs text-white/50">更新于 {{ updatedLabel }}</time>
       </div>
 
-      <NuxtLink v-if="leadHeadline && leadLink" :to="leadLink" class="group block max-w-2xl" :class="hasTopAside ? 'lg:hidden' : ''">
+      <NuxtLink v-if="leadHeadline && leadLink" :to="leadLink" class="group block" :class="{ 'lg:hidden': hasTopAside, 'max-w-2xl': heroCover, 'lg:col-start-2 lg:row-start-1 lg:row-span-4 lg:rounded-2xl lg:bg-card/10 lg:p-5': separateLead }">
         <p class="line-clamp-2 text-[15px] font-semibold leading-snug text-white/95 transition-colors group-hover:text-white">
           <span class="mr-1.5 rounded bg-white/12 px-1.5 py-0.5 text-[11px] font-semibold" :class="accent.text">
             {{ hasGitEditions ? '本期榜首' : '焦点动态' }}

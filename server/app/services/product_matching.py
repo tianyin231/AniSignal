@@ -5,6 +5,8 @@ import re
 import unicodedata
 from collections.abc import Iterable
 
+from app.communities import COMMUNITIES, crosstalk_names
+
 
 _SENTENCE_END = re.compile(r"[。！？!?；;\r\n.]+")
 _HTML_TAG = re.compile(r"<[^>]+>")
@@ -56,6 +58,19 @@ def product_terms(watch_terms: Iterable[str]) -> set[str]:
     terms = {_compact(_plain(term)) for term in watch_terms if term}
     terms.discard("")
     return terms
+
+
+def foreign_product(name: str, community: str) -> bool:
+    """只排除明确指向其他游戏的商品，保留未写游戏名的角色周边与跨游戏联名。"""
+    meta = COMMUNITIES.get(community)
+    if not meta or meta.domain != "game":
+        return False
+    text = _compact(_plain(name))
+
+    def mentions(names):
+        return any(len(term) >= 2 and term in text for term in product_terms(names))
+
+    return not mentions(meta.game_names) and mentions(crosstalk_names(community))
 
 
 def matches_product_text(title: str | None, text: str | None, watch_terms: Iterable[str]) -> bool:

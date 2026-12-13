@@ -7,6 +7,7 @@
  * - 默认分区若已被管理员隐藏，自动落到首个启用的分区。
  */
 
+import { routeScope } from '~/utils/community-scope'
 import type { PublicSiteConfig, SiteCommunityItem } from '~/composables/useSiteConfig'
 import {
   type CommunityColorValue,
@@ -167,8 +168,7 @@ export function useCommunityScope({ gameOnly = false } = {}) {
   const scope = computed<string>(() => {
     const query = String(route.query.community || '')
     const domain = communityMeta(community.value)?.domain
-    if (query === 'all' || (gameOnly && (domain === 'news' || domain === 'feed'))) return 'all'
-    return community.value
+    return routeScope(route.path, query, community.value, domain, gameOnly)
   })
   return { scope, isAll: computed(() => scope.value === 'all') }
 }
@@ -185,7 +185,7 @@ export function usePageCommunity(source: () => string | null | undefined) {
 
 export function useActiveChannel() {
   const route = useRoute()
-  const { community } = useGameSection()
+  const { scope } = useCommunityScope()
   const pageCommunity = useState<PageCommunity>('page-community', () => null)
   const mounted = useState('active-channel-mounted', () => false)
   if (import.meta.client) onMounted(() => { mounted.value = true })
@@ -201,15 +201,11 @@ export function useActiveChannel() {
       if (!mounted.value) return null
       if (pageCommunity.value?.path === route.path) return pageCommunity.value.key
     }
-    if (queryKey) return queryKey
-    if (query === 'all' || route.path === '/calendar' || route.path === '/columns') return null
-    if (community.value === 'ai' && GAME_ONLY_PATH.test(route.path)) return null
-    return community.value
+    return scope.value === 'all' ? null : scope.value
   })
   return { active }
 }
 
-const GAME_ONLY_PATH = /^\/(events|products|steam)(\/|$)/
 const DETAIL_PATH = /^\/(contents|events)\/[^/]+$/
 
 export const HIDDEN_COMMUNITIES_COOKIE = 'anisignal_hidden'

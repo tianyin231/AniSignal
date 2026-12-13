@@ -68,7 +68,7 @@ async def events_to_out(
         .join(RawContent, Evidence.raw_content_id == RawContent.id)
         .join(Source, RawContent.source_id == Source.id, isouter=True)
         .where(Evidence.event_id.in_(event_ids), RawContent.hidden.is_(False))
-        .order_by(Evidence.event_id, RawContent.published_at.asc())
+        .order_by(Evidence.event_id, RawContent.published_at.asc(), Evidence.id)
     )
     evidences_by_event: dict[int, list[EventSourceOut]] = {}
     conflicts_by_event: dict[int, list[EventSourceOut]] = {}
@@ -152,7 +152,10 @@ async def events_to_out(
         result.append(
             EventOut(
                 id=event.id,
-                title=event.title,
+                title=(event.title or "").strip() or next(
+                    (source.title.strip() for source in (*sources, *conflicts) if source.title and source.title.strip()),
+                    "未命名事件",
+                ),
                 summary=event.summary,
                 summary_status=event.summary_status,
                 summary_updated_at=event.summary_updated_at,

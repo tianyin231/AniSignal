@@ -33,7 +33,7 @@ const quickLinks = computed(() => links.value.slice(0, 6))
     cover-width="wide"
     :theme-class="channelThemeClass(communityKey)"
   >
-    <div class="flex flex-col gap-4 py-2 sm:py-3">
+    <div class="flex flex-col gap-2 sm:gap-4 sm:py-3" :class="{ 'max-sm:-mt-8': cover }">
       <p class="num text-xs font-medium uppercase tracking-[0.28em]" :class="tone.text">{{ meta.en }}</p>
       <h1 class="text-[40px] font-extrabold leading-none tracking-wide text-white sm:text-[56px]">{{ meta.label }}</h1>
       <div class="h-6 min-w-0">
@@ -46,8 +46,8 @@ const quickLinks = computed(() => links.value.slice(0, 6))
         <p><span class="num text-3xl font-bold" :class="tone.text">{{ upcoming }}</span><span class="ml-1.5 text-[13px] text-white/70">项即将开始 / 截止</span></p>
         <p><span class="num text-3xl font-bold" :class="tone.text">{{ newCount ?? '—' }}</span><span class="ml-1.5 text-[13px] text-white/70">条新内容 · 24h</span></p>
       </div>
-      <!-- 始终预留一行入口空间；过长时横滑，避免异步加载或换行改变头图高度。 -->
-      <nav class="-mx-5 mt-1 flex h-9 gap-2 overflow-x-auto px-5 [scrollbar-width:none] sm:mx-0 sm:px-0" :aria-label="`${meta.label}官方入口`">
+      <!-- 桌面预留一行入口空间；过长时横滑，避免异步加载或换行改变头图高度。 -->
+      <nav :class="{ 'max-sm:hidden': !quickLinks.length }" class="-mx-5 mt-1 flex h-9 gap-2 overflow-x-auto px-5 [scrollbar-width:none] sm:mx-0 sm:px-0" :aria-label="`${meta.label}官方入口`">
         <a
           v-for="link in quickLinks"
           :key="link.url"

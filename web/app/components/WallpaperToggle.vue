@@ -8,7 +8,7 @@ const { status, src, enable, disable } = useWallpaper()
 
 const title = computed(() => ({
   off: '开启随机壁纸背景',
-  loading: '壁纸加载中…',
+  loading: '取消加载壁纸',
   on: '关闭随机壁纸背景',
   failed: '壁纸加载失败，已回退默认背景，点击重试',
 })[status.value])
@@ -17,7 +17,7 @@ const icon = computed<{ comp: Component; class: string }>(() => ({
   off: { comp: ImageOff, class: '' },
   loading: { comp: Loader2, class: 'animate-spin' },
   on: { comp: WallpaperIcon, class: 'text-brand-ink' },
-  failed: { comp: ImageOff, class: 'text-amber-500' },
+  failed: { comp: ImageOff, class: 'text-hot' },
 })[status.value]!)
 
 const downloadHref = computed(() =>
@@ -25,7 +25,7 @@ const downloadHref = computed(() =>
 )
 
 function onToggle() {
-  if (status.value === 'on') disable()
+  if (status.value === 'on' || status.value === 'loading') disable()
   else if (status.value === 'off' || status.value === 'failed') enable()
 }
 </script>
@@ -37,8 +37,7 @@ function onToggle() {
       type="button"
       :aria-label="title"
       :title="title"
-      :disabled="status === 'loading'"
-      class="grid size-10 place-items-center rounded-[10px] text-muted transition-colors hover:bg-chip hover:text-ink disabled:cursor-wait"
+      class="grid size-10 place-items-center rounded-[10px] text-muted transition-colors hover:bg-chip hover:text-ink"
       @click="onToggle"
     >
       <component :is="icon.comp" :size="18" :class="icon.class" />

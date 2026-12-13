@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Pause, Play, Plus, Radar, RefreshCw } from '
 import type { CustomFeedRow, CustomQuota } from '~/composables/useAccountCenter'
 import { apiErrorDetail } from '~/utils/api-errors'
 import { customFeedBadge, customKindLabel } from '~/utils/custom-feeds'
+import { MONITOR_KINDS, MONITOR_SCENARIOS } from '~/utils/lexicon'
 import { loginRoute } from '~/utils/safe-redirect'
 import { relativeTime, toTimestamp } from '~/utils/schedule'
 
@@ -75,6 +76,9 @@ watch(user, async (value) => {
 }, { immediate: import.meta.client })
 const manageTo = '/account?tab=custom'
 const createTo = '/account?tab=custom&create=1'
+const scenarios = MONITOR_SCENARIOS.map(s => ({
+  ...s, label: MONITOR_KINDS.find(k => k.key === s.key)!.label, to: createTo + '&template=' + s.key,
+}))
 const mineBusyId = ref<number | null>(null)
 const mineNotice = ref<{ tone: 'ok' | 'error'; text: string } | null>(null)
 
@@ -164,10 +168,17 @@ const pill = 'panel flex flex-col gap-0.5 rounded-xl px-3 py-2.5 sm:flex-row sm:
             </footer>
           </NuxtLink>
         </div>
-        <div v-else class="rounded-2xl border border-dashed border-line px-5 py-14 text-center">
-          <p class="text-sm text-muted">暂无公开的定制监控</p>
-          <p class="mt-1 text-xs text-faint">在账号中心创建监控并勾选「公开到定制监控频道」，即可在此展示</p>
-        </div>
+        <section v-else aria-labelledby="scenarios-title">
+          <h2 id="scenarios-title" class="wall-surface mb-3 w-fit text-lg font-bold text-ink">常见监控场景</h2>
+          <div class="grid gap-3 sm:grid-cols-2">
+            <NuxtLink v-for="item in scenarios" :key="item.key" :to="user ? item.to : loginRoute(item.to)"
+              class="panel group flex flex-col items-start gap-2 p-5 hover:border-brand/50">
+              <span class="rounded-md bg-chip px-2 py-1 text-xs text-ink-2">{{ item.label }}</span>
+              <strong class="text-base text-ink">{{ item.title }}</strong>
+              <span class="mt-2 text-sm font-medium text-brand-ink group-hover:underline">以此模板新建 →</span>
+            </NuxtLink>
+          </div>
+        </section>
 
         <nav v-if="totalPages > 1" aria-label="分页" class="mt-5 flex items-center justify-between text-xs text-muted">
           <span>共 {{ data?.total }} 个公开监控</span>

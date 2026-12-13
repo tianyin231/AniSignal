@@ -13,7 +13,7 @@ from app.clock import utcnow
 from app.communities import COMMUNITIES, is_all_community
 from app.models import ContentSchedule, ContentVersion, Event, Evidence, RawContent, Source
 from app.release_tags import highlight_kind, prefer_localized, release_name, release_tag
-from app.services.calendar import schedule_entry, schedule_topic
+from app.services.calendar import duplicate_commissions, schedule_entry, schedule_topic
 from app.services.content_diff import load_revision_summaries
 from app.services.content_preview import excerpt, latest_metrics
 from app.services.hidden_communities import Blocks
@@ -299,7 +299,7 @@ def _schedule_key(row, tag):
         # 纯标题没有可靠翻译，只有完整起止时间相同且两种语言一一对应时才配对。
         title = re.sub(r"^(?:version\s*[\d.]+|[\d.]+版本)\s*", "", row.title, flags=re.I)
         title = re.sub(r"^(?:the )?event (?:wish|warp)\s*|(?:活动祈愿|活动跃迁|祈愿|限时活动)$", "", title, flags=re.I)
-        return day, row.kind, re.sub(r"[^\w]", "", title).lower() or row.kind
+        return day, row.kind, schedule_topic(title, row.kind) or row.kind
     return day, row.kind, schedule_topic(row.title, row.kind)
 
 
@@ -348,6 +348,8 @@ async def _schedules(session, community, ids, tag):
         key = _schedule_key(row, tag)
         item = schedule_entry(row, None)
         entries[key] = _merge_schedule(item, entries[key]) if key in entries else item
+    duplicates = duplicate_commissions(entries.values())
+    entries = {key: item for key, item in entries.items() if item["id"] not in duplicates}
     _pair_translations(entries)
     now = utcnow()
 
@@ -397,7 +399,7 @@ async def _timeline(session, conditions, *, order, limit, offset, revisions=None
     return [
         dict(**_media(r), metrics=metrics.get(r.id), topic=_topic(r.title or ""),
              low_signal=bool(_NOISE.search(r.title or "")), event_summary=summaries.get(events.get(r.id)),
-             id=r.id, title=r.title or "未命名内容", at=r.at, platform=r.platform, content_type=r.content_type,
+             id=r.id, title=(r.title or "").strip() or "未命名内容", at=r.at, platform=r.platform, content_type=r.content_type,
              official=r.identity == "official", source=r.name, url=safe_link(r.url), event_id=events.get(r.id),
              watch_mode=r.watch_mode, tag_name=r.tag_name,
              revisions=revisions[r.id].revision_count if r.id in revisions else 0,
@@ -431,7 +433,7 @@ async def _events(session, game, ids, revised):
     )
     events = []
     for event, changed, sources in rows:
-        if _NOISE.search(event.title) or _SPECULATION.search(event.title):
+        if not event.title.strip() or _NOISE.search(event.title) or _SPECULATION.search(event.title):
             continue
         if not changed and re.search(r"角色头像|头像分享|话题动态|壁纸分享|表情包|avatar|wallpaper", event.title, re.I):
             continue

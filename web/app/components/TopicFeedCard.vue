@@ -6,6 +6,7 @@ import {
   BadgeCheck,
   GitCompareArrows,
   GitFork,
+  Image as ImageIcon,
   MessageSquare,
   Sparkles,
   Star,
@@ -32,6 +33,7 @@ import { isRedundantExcerpt } from '~/utils/text'
  */
 const props = defineProps<{
   item: RawItem
+  priority?: boolean
   activeTopic?: string
   trending?: { entry: TrendingEntry; period: TrendingPeriod }
 }>()
@@ -180,29 +182,32 @@ function markFailed(url: string) {
           </div>
 
           <div v-if="visibleImages.length === 1" class="relative aspect-[16/10] w-28 shrink-0 overflow-hidden rounded-xl bg-chip sm:w-40">
+            <ImageIcon class="pointer-events-none absolute inset-0 m-auto size-6 text-faint" aria-hidden="true" />
             <img
+              :key="visibleImages[0]"
               :src="imageUrl(visibleImages[0], 320)"
               :srcset="imageSrcset(visibleImages[0], [160, 320])"
               sizes="(min-width: 640px) 160px, 112px"
               alt=""
               referrerpolicy="no-referrer"
-              loading="lazy"
+              :loading="priority ? 'eager' : 'lazy'"
               decoding="async"
-              class="size-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+              class="absolute inset-0 size-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
               @error="markFailed(visibleImages[0]!)"
             >
           </div>
           <div v-else-if="visibleImages.length >= 2" class="grid gap-2" :class="visibleImages.length === 2 ? 'grid-cols-2' : 'grid-cols-3'">
             <div v-for="(img, idx) in visibleImages" :key="img" class="relative aspect-[16/10] overflow-hidden rounded-xl bg-chip">
+              <ImageIcon class="pointer-events-none absolute inset-0 m-auto size-6 text-faint" aria-hidden="true" />
               <img
                 :src="imageUrl(img, 320)"
                 :srcset="imageSrcset(img, [160, 320])"
                 sizes="(min-width: 640px) 220px, 33vw"
                 alt=""
                 referrerpolicy="no-referrer"
-                loading="lazy"
+                :loading="priority ? 'eager' : 'lazy'"
                 decoding="async"
-                class="size-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                class="absolute inset-0 size-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
                 @error="markFailed(img)"
               >
               <span v-if="idx === visibleImages.length - 1 && extraImageCount > 0" class="num absolute inset-0 grid place-items-center bg-black/45 text-sm font-bold text-white backdrop-blur-[1px]">

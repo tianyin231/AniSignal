@@ -6,7 +6,7 @@ import type { RouteLocationRaw } from 'vue-router'
 // 顶栏"更多"：放不下的频道（按宽度自动收纳）+ 全站工具页入口。
 // 频道越来越多时顶栏不再横向溢出，工具页（数据统计等）也不用只靠页脚。
 export interface MoreChannel { key: string, label: string, to: RouteLocationRaw, dot: string }
-defineProps<{ channels: MoreChannel[] }>()
+const props = defineProps<{ channels: MoreChannel[] }>()
 
 const TOOLS = [
   { to: '/stats', label: '数据统计', hint: '每日入库量与采集趋势', icon: BarChart3 },
@@ -17,9 +17,19 @@ const TOOLS = [
 
 const route = useRoute()
 const open = ref(false)
+const alignLeft = ref(false)
 const root = ref<HTMLElement | null>(null)
 const button = ref<HTMLButtonElement | null>(null)
 const toolActive = computed(() => TOOLS.some(tool => tool.to === route.path))
+
+function toggle() {
+  open.value = !open.value
+  if (open.value && import.meta.client) {
+    const rect = button.value?.getBoundingClientRect()
+    const menuWidth = props.channels.length > 6 ? 384 : 256
+    alignLeft.value = Boolean(rect && rect.right - menuWidth < 12 && rect.left + menuWidth <= window.innerWidth - 12)
+  }
+}
 
 function onDocClick(event: MouseEvent) {
   if (root.value && !root.value.contains(event.target as Node)) open.value = false
@@ -50,22 +60,24 @@ watch(() => route.fullPath, () => { open.value = false })
       :class="toolActive ? 'border-brand font-semibold text-ink' : 'border-transparent text-muted hover:text-ink'"
       :aria-expanded="open"
       aria-haspopup="menu"
-      @click="open = !open"
+      @click="toggle"
     >
       更多<ChevronDown :size="14" class="transition-transform" :class="{ 'rotate-180': open }" aria-hidden="true" />
     </button>
-    <div v-if="open" class="popover absolute right-0 top-full z-50 mt-1 w-64 p-1.5" role="menu" aria-label="更多">
+    <div v-if="open" class="popover absolute top-full z-50 mt-1 max-h-[calc(100dvh-7rem)] max-w-[92vw] overflow-y-auto p-1.5" :class="[channels.length > 6 ? 'w-96' : 'w-64', alignLeft ? 'left-0' : 'right-0']" role="menu" aria-label="更多">
       <template v-if="channels.length">
         <p class="px-3 pb-1 pt-1.5 text-[11px] font-semibold tracking-wide text-faint">频道</p>
-        <NuxtLink
-          v-for="ch in channels"
-          :key="ch.key"
-          :to="ch.to"
-          role="menuitem"
-          class="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-ink-2 hover:bg-chip hover:text-ink"
-        >
-          <span class="size-2 shrink-0 rounded-full" :class="ch.dot" aria-hidden="true" />{{ ch.label }}
-        </NuxtLink>
+        <div :class="{ 'grid grid-cols-2': channels.length > 6 }">
+          <NuxtLink
+            v-for="ch in channels"
+            :key="ch.key"
+            :to="ch.to"
+            role="menuitem"
+            class="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-ink-2 hover:bg-chip hover:text-ink"
+          >
+            <span class="size-2 shrink-0 rounded-full" :class="ch.dot" aria-hidden="true" />{{ ch.label }}
+          </NuxtLink>
+        </div>
         <div class="mx-2 my-1.5 border-t border-line-soft" />
       </template>
       <p class="px-3 pb-1 pt-1.5 text-[11px] font-semibold tracking-wide text-faint">全站</p>

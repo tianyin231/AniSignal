@@ -34,7 +34,7 @@ const sourceNames = computed(() => {
   >
     <div class="flex items-start justify-between gap-4">
       <h3 class="min-w-0 flex-1 text-[15px] font-semibold leading-normal text-ink transition-colors group-hover:text-brand-ink">
-        {{ event.title }}
+        {{ event.title?.trim() || '未命名事件' }}
       </h3>
       <span class="mono hidden shrink-0 pt-0.5 text-xs text-faint sm:block" :title="`首次出现 ${event.firstSeenAt}`">{{ event.latestEvidenceAt }}</span>
     </div>

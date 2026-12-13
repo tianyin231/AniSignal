@@ -130,6 +130,11 @@ const signedIn = computed(() => loaded.value && !!user.value)
       <NuxtLink v-else to="/account" class="inline-flex h-10 items-center rounded-full px-4 text-sm text-ink-2 transition-colors hover:bg-chip hover:text-ink">账号中心 →</NuxtLink>
     </section>
 
+    <section class="panel mb-5 flex flex-wrap items-center gap-3 px-5 py-4" aria-label="官方原文修订">
+      <h2 class="mr-auto font-bold text-ink">官方原文修订</h2>
+      <NuxtLink to="/official?community=all&revised=1" class="link text-sm">查看改动对比</NuxtLink>
+      <a href="/rss.xml?community=all&amp;revised_only=true" class="btn-primary px-3 py-2 text-sm">订阅修订 RSS</a>
+    </section>
     <div class="grid gap-5 md:grid-cols-2">
       <article v-for="channel in channels" :key="channel.key" class="panel flex flex-col p-5 sm:p-6">
         <header class="flex items-center gap-3">
@@ -147,16 +152,13 @@ const signedIn = computed(() => loaded.value && !!user.value)
         </ul>
 
         <div class="mt-auto pt-5">
-          <p class="flex items-center gap-2 rounded-[10px] bg-chip px-3 py-2.5 text-[13px]" :class="signedIn ? 'text-ink-2' : 'text-muted'">
-            <template v-if="signedIn && channel.state()">
+          <p v-if="signedIn" class="flex items-center gap-2 rounded-[10px] bg-chip px-3 py-2.5 text-[13px] text-ink-2">
+            <template v-if="channel.state()">
               <span class="size-2 shrink-0 rounded-full" :class="DOT[channel.state()!.tone]" aria-hidden="true" />
               {{ channel.state()!.text }}
             </template>
-            <template v-else-if="signedIn">
-              <span class="size-2 shrink-0 rounded-full bg-line" aria-hidden="true" />正在读取当前状态…
-            </template>
             <template v-else>
-              <span class="size-2 shrink-0 rounded-full bg-line" aria-hidden="true" />登录后可用
+              <span class="size-2 shrink-0 rounded-full bg-line" aria-hidden="true" />正在读取当前状态…
             </template>
           </p>
           <div class="mt-3 flex items-center gap-4">

@@ -26,7 +26,7 @@ import {
   XIAOHEIHE_KEYWORD_MONITOR,
   XIAOHEIHE_MONITOR,
 } from '~/utils/custom-feeds'
-import { MONITOR_GROUPS, MONITOR_KINDS, webExtractorLabel, type MonitorKindMeta } from '~/utils/lexicon'
+import { MONITOR_SCENARIOS, MONITOR_GROUPS, MONITOR_KINDS, webExtractorLabel, type MonitorKindMeta } from '~/utils/lexicon'
 import { relativeTime, toTimestamp } from '~/utils/schedule'
 
 // 我的监控：按媒介分组选源 + 主路径与高级选项两层表单 + 卡片高频操作与溢出菜单。
@@ -144,6 +144,14 @@ function selectKind(kind: MonitorKind) {
   webPreviewError.value = ''
   if (kind === XIAOHEIHE_MONITOR.kind && !form.name.trim()) form.name = XIAOHEIHE_MONITOR.name
 }
+watch(() => route.query.template, (key) => {
+  const scenario = MONITOR_SCENARIOS.find(s => s.key === key)
+  if (scenario && route.query.create === '1') {
+    openCreate()
+    selectKind(scenario.key)
+  }
+}, { immediate: true })
+
 function buildFilters(kind: string, src: { includeText: string, excludeText: string, selector: string, excludeSelector: string, linkPattern: string, ignoreText: string, includePrerelease: boolean }) {
   const filters: Record<string, unknown> = { include: words(src.includeText), exclude: words(src.excludeText) }
   if (isWebKind(kind)) {

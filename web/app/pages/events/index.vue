@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { communityMeta } from '~/composables/useGameSection'
 import type { ApiEventList } from '~/composables/usePublicApi'
 import { categoryMeta, toAppEvent } from '~/utils/public-utils'
 import type { AppEvent } from '~/utils/data'
@@ -55,20 +56,22 @@ useSeoMeta({ title: '事件库', description: '把同一件事的官方与社区
 
 <template>
   <div>
-    <h1 class="sr-only">事件库</h1>
     <SectionNav />
+    <h1 class="wall-surface mb-4 flex w-fit items-center gap-3 text-xl font-bold text-ink">
+      事件库<span class="text-sm font-medium text-muted">{{ isAll ? '全部游戏' : communityMeta(scope)?.label }}</span>
+    </h1>
     <TabNav v-model="tab" :tabs="tabs" />
 
-    <section v-if="status === 'pending'" class="panel px-4 py-10 text-center text-sm text-slate-400">
+    <section v-if="status === 'pending'" class="panel px-4 py-10 text-center text-sm text-muted">
       加载中…
     </section>
-    <section v-else-if="error" role="alert" class="panel px-4 py-10 text-center text-sm text-amber-700 dark:text-amber-300">事件暂时加载失败。<button type="button" class="ml-1 underline" @click="refresh()">重新加载</button></section>
+    <section v-else-if="error" role="alert" class="panel px-4 py-10 text-center text-sm text-hot">事件暂时加载失败。<button type="button" class="ml-1 underline" @click="refresh()">重新加载</button></section>
     <section v-else class="panel overflow-hidden">
       <EventRow v-for="e in list" :key="e.id" :event="e" :show-community="isAll" />
-      <p v-if="!list.length" class="px-4 py-10 text-center text-sm text-slate-400">
+      <p v-if="!list.length" class="px-4 py-10 text-center text-sm text-muted">
         在已接入来源中暂无此类事件。
       </p>
-      <div v-if="totalPages > 1" class="flex items-center justify-between border-t border-slate-200/80 px-4 py-2.5 text-xs text-slate-400 dark:border-zinc-800 dark:text-zinc-500">
+      <div v-if="totalPages > 1" class="flex items-center justify-between border-t border-slate-200/80 px-4 py-2.5 text-xs text-muted dark:border-zinc-800 dark:text-zinc-500">
         <span>共 {{ data?.total ?? 0 }} 条</span>
         <div class="flex items-center gap-3">
           <button :disabled="page <= 1" class="disabled:opacity-40 hover:text-slate-600 dark:hover:text-zinc-300" @click="goPage(page - 1)">« 上一页</button>

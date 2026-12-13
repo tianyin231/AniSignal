@@ -9,6 +9,7 @@ import { fmtTime } from '~/utils/admin-types'
 interface SimpleSource {
   name: string
   platform?: string
+  target_type?: string
   enabled?: boolean
   last_success_at: string | null
   consecutive_failures: number
@@ -27,7 +28,7 @@ const props = withDefaults(defineProps<{
 })
 
 const { api } = usePublicApi()
-const { community } = useGameSection()
+const { scope: community } = useCommunityScope()
 const shouldFetch = computed(() => props.sources === undefined)
 const { data } = await useLazyAsyncData(
   () => `rail-sources-${community.value}`,
@@ -37,7 +38,7 @@ const { data } = await useLazyAsyncData(
 
 const shown = computed(() => {
   const list = props.sources ?? (data.value?.items ?? []).filter(s => s.enabled)
-  return list.slice(0, props.limit).map(s => ({
+  return list.filter(s => s.target_type !== 'keyword_search').slice(0, props.limit).map(s => ({
     ...s,
     ok: s.consecutive_failures === 0,
   }))
