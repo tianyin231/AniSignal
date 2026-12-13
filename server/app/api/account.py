@@ -184,9 +184,7 @@ def _read_calendar_state(user: User) -> dict:
     tz = raw.get("timezone")
     if not isinstance(tz, str) or tz not in CALENDAR_TIMEZONES:
         tz = DEFAULT_CALENDAR_TIMEZONE
-    favorites = raw.get("favorites")
     return {
-        **({"favorites": favorites} if isinstance(favorites, dict) else {}),
         "claimed_codes": claimed[-MAX_CLAIMED_CODES:],
         "completed_schedules": completed[-MAX_COMPLETED_SCHEDULES:],
         "timezone": tz,
@@ -239,15 +237,6 @@ async def update_calendar_state(
                 seen_ids.add(item)
                 cleaned_ids.append(item)
         next_state["completed_schedules"] = cleaned_ids[-MAX_COMPLETED_SCHEDULES:]
-
-    if "favorites" in body:
-        favorites = body["favorites"]
-        games = favorites.get("games") if isinstance(favorites, dict) else None
-        if not isinstance(games, list) or not isinstance(favorites.get("enabled"), bool):
-            raise HTTPException(400, "常玩游戏设置无效")
-        if any(not isinstance(k, str) or k not in COMMUNITIES or COMMUNITIES[k].domain != "game" for k in games):
-            raise HTTPException(400, "请选择游戏分区")
-        next_state["favorites"] = {"games": list(dict.fromkeys(games)), "enabled": bool(games) and favorites["enabled"]}
 
     if "timezone" in body:
         tz = body["timezone"]

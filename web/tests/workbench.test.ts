@@ -1,17 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { commandIndex, commandMatches, editionProgress, validCode } from '../app/utils/workbench.ts'
-import { normalizeCalendarState, mergeCalendarStates } from '../app/utils/calendar-state.ts'
 import { MONITOR_KINDS, MONITOR_SCENARIOS } from '../app/utils/lexicon.ts'
-
-test('常玩视角去重，账号已有选择优先，切回全部仍保留选择', () => {
-  const local = normalizeCalendarState({ favorites: { games: ['wuwa', 'wuwa', null], enabled: true } })
-  const remote = normalizeCalendarState({ favorites: { games: ['hsr'], enabled: false } })
-  assert.deepEqual(local.favorites, { games: ['wuwa'], enabled: true })
-  assert.deepEqual(mergeCalendarStates(local, remote).merged.favorites, remote.favorites)
-  assert.equal(mergeCalendarStates(local, normalizeCalendarState({})).dirty, true)
-  assert.equal(normalizeCalendarState({ favorites: { games: [], enabled: true } }).favorites?.enabled, false)
-})
 
 test('仅显示有效兑换码，周期天数向上取整', () => {
   const now = Date.now()

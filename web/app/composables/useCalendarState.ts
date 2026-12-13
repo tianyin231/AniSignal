@@ -17,7 +17,6 @@ import {
   mergeCalendarStates,
   normalizeCalendarState,
   type CalendarStatePayload,
-  type Favorites,
 } from '~/utils/calendar-state'
 
 const STORAGE_KEY = 'anisignal:calendar-state:v1'
@@ -26,7 +25,6 @@ let syncTimer: ReturnType<typeof setTimeout> | undefined
 let pendingSync: Promise<void> | null = null
 
 export function useCalendarState() {
-  const favorites = useState<Favorites | null>('calendar-favorites', () => null)
   const claimedCodes = useState<string[]>('calendar-claimed-codes', () => [])
   const completedSchedules = useState<number[]>('calendar-completed-schedules', () => [])
   const timezone = useState<CalendarTimezoneId>('calendar-timezone', () => DEFAULT_CALENDAR_TIMEZONE)
@@ -40,7 +38,6 @@ export function useCalendarState() {
 
   function currentPayload(): CalendarStatePayload {
     return {
-      ...(favorites.value ? { favorites: favorites.value } : {}),
       claimed_codes: claimedCodes.value.slice(-MAX_CLAIMED_CODES),
       completed_schedules: completedSchedules.value.slice(-MAX_COMPLETED_SCHEDULES),
       timezone: timezone.value,
@@ -48,7 +45,6 @@ export function useCalendarState() {
   }
 
   function applyPayload(payload: CalendarStatePayload) {
-    favorites.value = payload.favorites ?? null
     claimedCodes.value = payload.claimed_codes
     completedSchedules.value = payload.completed_schedules
     timezone.value = payload.timezone
@@ -157,12 +153,6 @@ export function useCalendarState() {
     scheduleRemoteSync()
   }
 
-  function setFavorites(games: string[], enabled: boolean) {
-    favorites.value = { games, enabled: enabled && games.length > 0 }
-    persistLocal()
-    scheduleRemoteSync()
-  }
-
   function setTimezone(tz: CalendarTimezoneId) {
     if (!isValidTimezoneId(tz)) return
     timezone.value = tz
@@ -171,7 +161,6 @@ export function useCalendarState() {
   }
 
   return {
-    favorites, setFavorites,
     claimedCodes,
     completedSchedules,
     timezone,

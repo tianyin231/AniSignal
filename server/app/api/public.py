@@ -825,7 +825,7 @@ async def statistics(
 # 下载代理：解析返回的地址立即签发，下载端点只转发签发过的地址（防开放代理），
 # 保证下载的就是当前展示那张。不要把图片字节引到本站出口——用户到本站只有 ~180KB/s。
 
-WALLPAPER_API = "https://api.yppp.net/api.php"
+WALLPAPER_API = "https://api.yppp.net/pc"
 # 同一解析结果最短复用时间：防手速刷新打爆源站，同时保证"每次刷新基本换图"
 WALLPAPER_MIN_INTERVAL_SECONDS = 2.0
 # 签发记录保留时长
@@ -833,6 +833,8 @@ WALLPAPER_ISSUED_TTL_SECONDS = 900.0
 
 _wallpaper_last_resolve = 0.0
 _wallpaper_last_url: str | None = None
+_wallpaper_prefetched: tuple[str, float] | None = None
+_wallpaper_prefetch_task: asyncio.Task[str | None] | None = None
 _wallpaper_issued: dict[str, float] = {}
 _wallpaper_lock = asyncio.Lock()
 
@@ -853,12 +855,51 @@ def _ensure_issued(url: str) -> None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "壁纸地址已过期，请刷新页面后重试")
 
 
+async def _fetch_wallpaper_url() -> str | None:
+    """向上游请求一次随机壁纸并跟随重定向校验图片响应头。"""
+    try:
+        headers = {"User-Agent": "AniSignal/1.0 (wallpaper)"}
+        async with httpx.AsyncClient(
+            follow_redirects=True, timeout=httpx.Timeout(15.0)
+        ) as client:
+            request = client.build_request("GET", WALLPAPER_API, headers=headers)
+            # 流式取响应头即够；原图体不读到本地，立刻释放
+            resp = await client.send(request, stream=True)
+            final_url = str(resp.url)
+            content_type = resp.headers.get("content-type", "").lower()
+            await resp.aclose()
+        if resp.status_code != 200 or not final_url.startswith(("http://", "https://")):
+            return None
+        if not content_type.startswith("image/"):
+            return None
+        return final_url
+    except Exception:  # noqa: BLE001 - 壁纸源故障只降级，不影响主功能
+        logger.warning("wallpaper resolve failed", exc_info=True)
+        return None
+
+
+async def _prefetch_next_wallpaper() -> str | None:
+    """后台预取下一张随机壁纸地址，避免访客等待上游重定向耗时。"""
+    global _wallpaper_prefetched
+    url = await _fetch_wallpaper_url()
+    if url:
+        _wallpaper_prefetched = (url, time.monotonic())
+    return url
+
+
+def _schedule_wallpaper_prefetch() -> None:
+    global _wallpaper_prefetch_task
+    if _wallpaper_prefetch_task is not None and not _wallpaper_prefetch_task.done():
+        return
+    _wallpaper_prefetch_task = asyncio.create_task(_prefetch_next_wallpaper())
+
+
 async def _resolve_wallpaper() -> str | None:
     """跟随重定向拿到最终图片地址；只接受 http(s) 的图片响应。
 
-    不做长缓存：每次页面加载都解析新图（刷新即换壁纸），仅用短间隔去重防抖。
+    每次刷新换新图，同时保留单槽后台预取，避免每次都阻塞等待慢上游。
     """
-    global _wallpaper_last_resolve, _wallpaper_last_url
+    global _wallpaper_last_resolve, _wallpaper_last_url, _wallpaper_prefetched, _wallpaper_prefetch_task
     async with _wallpaper_lock:
         now = time.monotonic()
         if (
@@ -866,28 +907,25 @@ async def _resolve_wallpaper() -> str | None:
             and now - _wallpaper_last_resolve < WALLPAPER_MIN_INTERVAL_SECONDS
         ):
             return _wallpaper_last_url
-        try:
-            headers = {"User-Agent": "AniSignal/1.0 (wallpaper)"}
-            async with httpx.AsyncClient(
-                follow_redirects=True, timeout=httpx.Timeout(10.0)
-            ) as client:
-                request = client.build_request("GET", WALLPAPER_API, headers=headers)
-                # 流式取响应头即够；原图体不读到本地，立刻释放
-                resp = await client.send(request, stream=True)
-                final_url = str(resp.url)
-                content_type = resp.headers.get("content-type", "").lower()
-                await resp.aclose()
-            if resp.status_code != 200 or not final_url.startswith(("http://", "https://")):
-                return None
-            if not content_type.startswith("image/"):
-                return None
-        except Exception:  # noqa: BLE001 - 壁纸源故障只降级，不影响主功能
-            logger.warning("wallpaper resolve failed", exc_info=True)
+        final_url: str | None = None
+        if _wallpaper_prefetched is not None:
+            cached_url, cached_at = _wallpaper_prefetched
+            _wallpaper_prefetched = None
+            if now - cached_at <= WALLPAPER_ISSUED_TTL_SECONDS:
+                final_url = cached_url
+        if final_url is None and _wallpaper_prefetch_task is not None and not _wallpaper_prefetch_task.done():
+            final_url = await _wallpaper_prefetch_task
+            _wallpaper_prefetched = None
+        if final_url is None:
+            final_url = await _fetch_wallpaper_url()
+        if final_url is None:
             return None
+        now = time.monotonic()
         _wallpaper_last_url = final_url
         _wallpaper_last_resolve = now
         _wallpaper_issued[final_url] = now
         _prune_issued(now)
+        _schedule_wallpaper_prefetch()
         return final_url
 
 

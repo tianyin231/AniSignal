@@ -106,16 +106,9 @@ def hidden_cookie_value(blocks: Blocks) -> str:
 
 def request_blocks(request: Request | None) -> Blocks:
     # 没有登录 Cookie 时不过滤：退出或会话过期后残留的镜像不能影响访客视图。
-    if request is None:
+    if request is None or not request.cookies.get(SESSION_COOKIE):
         return Blocks()
-    blocks = parse_blocks((request.cookies.get(HIDDEN_COOKIE) or "").split(".")) if request.cookies.get(SESSION_COOKIE) else Blocks()
-    games = request.query_params.get("games")
-    if not games or not is_all_community(request.query_params.get("community", "all")):
-        return blocks
-    # 只收窄聚合视角。复用屏蔽条件，在计数和分页前过滤，同时绕过共享缓存。
-    wanted = set(games.split(",")) - set(blocks.communities)
-    excluded = tuple(key for key, meta in COMMUNITIES.items() if meta.domain != "game" or key not in wanted)
-    return Blocks(excluded, blocks.platforms)
+    return parse_blocks((request.cookies.get(HIDDEN_COOKIE) or "").split("."))
 
 
 def request_hidden(request: Request | None) -> tuple[str, ...]:

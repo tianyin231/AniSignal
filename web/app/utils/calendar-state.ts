@@ -13,10 +13,7 @@ import {
 export const MAX_CLAIMED_CODES = 200
 export const MAX_COMPLETED_SCHEDULES = 300
 
-export interface Favorites { games: string[], enabled: boolean }
-
 export interface CalendarStatePayload {
-  favorites?: Favorites
   claimed_codes: string[]
   completed_schedules: number[]
   timezone: CalendarTimezoneId
@@ -49,13 +46,8 @@ export function normalizeCalendarState(raw: unknown): CalendarStatePayload {
       }
     }
   }
-  const favorites = obj.favorites as Partial<Favorites> | undefined
-  const games = Array.isArray(favorites?.games)
-    ? [...new Set(favorites.games.filter(k => typeof k === 'string' && k.length > 0 && k.length <= 16))]
-    : []
   const tz = isValidTimezoneId(obj.timezone) ? obj.timezone : DEFAULT_CALENDAR_TIMEZONE
   return {
-    ...(Array.isArray(favorites?.games) ? { favorites: { games, enabled: !!games.length && favorites.enabled === true } } : {}),
     claimed_codes: Array.from(claimedSet).slice(-MAX_CLAIMED_CODES),
     completed_schedules: Array.from(completedSet).slice(-MAX_COMPLETED_SCHEDULES),
     timezone: tz,
@@ -70,16 +62,14 @@ export function mergeCalendarStates(
   const completed = Array.from(new Set([...remote.completed_schedules, ...local.completed_schedules])).slice(-MAX_COMPLETED_SCHEDULES)
   // 若远端已显式设过非默认时区则沿用远端，否则保留本地已选时区
   const timezone = remote.timezone !== DEFAULT_CALENDAR_TIMEZONE ? remote.timezone : local.timezone
-  const favorites = remote.favorites ?? local.favorites
   const merged: CalendarStatePayload = {
-    ...(favorites ? { favorites } : {}),
     claimed_codes: claimed,
     completed_schedules: completed,
     timezone,
   }
   const dirty = claimed.length !== remote.claimed_codes.length
     || completed.length !== remote.completed_schedules.length
-    || timezone !== remote.timezone || (!!local.favorites && !remote.favorites)
+    || timezone !== remote.timezone
   return { merged, dirty }
 }
 

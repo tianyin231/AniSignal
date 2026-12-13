@@ -8,6 +8,8 @@
 export type WallpaperStatus = 'off' | 'loading' | 'on' | 'failed'
 
 const STORAGE_KEY = 'anisignal-wallpaper'
+const API_TIMEOUT_MS = 20_000
+const IMAGE_TIMEOUT_MS = 25_000
 
 // 插件恢复与顶栏按钮共享同一次客户端请求。
 let cancelLoad: (() => void) | undefined
@@ -23,7 +25,7 @@ export function useWallpaper() {
     src.value = ''
     const controller = new AbortController()
     const probe = new Image()
-    const timer = setTimeout(() => finish(false), 10_000)
+    let timer = setTimeout(() => finish(false), API_TIMEOUT_MS)
     function finish(success: boolean) {
       if (controller.signal.aborted) return
       clearTimeout(timer)
@@ -39,6 +41,8 @@ export function useWallpaper() {
       .then(({ url }) => {
         if (controller.signal.aborted) return
         if (!url) return finish(false)
+        clearTimeout(timer)
+        timer = setTimeout(() => finish(false), IMAGE_TIMEOUT_MS)
         probe.onload = () => finish(true)
         probe.onerror = () => finish(false)
         probe.referrerPolicy = 'no-referrer'

@@ -6,24 +6,18 @@ import { codeServerLabel, codeSourceBadge, formatCodeExpiry } from '~/utils/cale
 import { copyText } from '~/utils/clipboard'
 
 // 兑换码：官方 + 社区 UP 主双轨抽取，点击复制，支持「已领」个人打卡（访客本地 + 账号同步）
-const props = defineProps<{ codes: RedeemCodeDto[], showCommunity?: boolean, compact?: boolean, claimOnCopy?: boolean }>()
+const props = defineProps<{ codes: RedeemCodeDto[], showCommunity?: boolean, compact?: boolean }>()
 const { isCodeClaimed, toggleCodeClaimed, timezone } = useCalendarState()
-const emit = defineEmits<{ notice: [text: string] }>()
-const sectionId = props.claimOnCopy ? 'pending-codes' : 'codes'
 const copied = ref('')
 const hideClaimed = ref(false)
 const nowMs = useState('codes-now-ms', () => Date.now())
 onMounted(() => { nowMs.value = Date.now() })
 
-async function copy(code: string, community?: string) {
+async function copy(code: string) {
   if (await copyText(code)) {
-    if (props.claimOnCopy && !isCodeClaimed(code, community)) {
-      toggleCodeClaimed(code, community)
-      emit('notice', '已复制并标记已领')
-    }
     copied.value = code
     setTimeout(() => { if (copied.value === code) copied.value = '' }, 1500)
-  } else emit('notice', '复制失败，请手动复制')
+  }
 }
 
 const rows = computed(() => props.codes
@@ -56,13 +50,12 @@ function sourceBadgeClass(tone: 'official' | 'verified' | 'community') {
 </script>
 
 <template>
-  <section v-if="rows.length" :id="sectionId" class="panel px-5 pb-2 pt-4" :aria-labelledby="sectionId + '-title'">
+  <section v-if="rows.length" id="codes" class="panel px-5 pb-2 pt-4" aria-labelledby="codes-title">
     <div class="flex items-center justify-between gap-2">
       <div class="flex items-baseline gap-2">
-        <h2 :id="sectionId + '-title'" class="flex items-center gap-2 text-base font-bold text-ink">
+        <h2 id="codes-title" class="flex items-center gap-2 text-base font-bold text-ink">
           <Gift v-if="compact" :size="18" aria-hidden="true" class="text-accent-ink" />兑换码
         </h2>
-        <span v-if="claimOnCopy" class="text-xs text-muted">复制后标记已领</span>
         <span v-if="claimedCount > 0" class="text-[11px] tabular-nums text-muted">
           已领 {{ claimedCount }} / {{ rows.length }}
         </span>
@@ -94,8 +87,8 @@ function sourceBadgeClass(tone: 'official' | 'verified' | 'community') {
           :class="c.claimed
             ? 'bg-chip text-muted line-through hover:bg-chip/80'
             : 'bg-brand-soft text-brand-ink hover:bg-brand/20'"
-          :aria-label="claimOnCopy ? '复制并标记已领 ' + c.code : copied === c.code ? '已复制' : `复制兑换码 ${c.code}`"
-          @click="copy(c.code, c.community)"
+          :aria-label="copied === c.code ? '已复制' : `复制兑换码 ${c.code}`"
+          @click="copy(c.code)"
         >
           <span class="truncate">{{ c.code }}</span>
           <Check v-if="copied === c.code" :size="14" class="shrink-0" aria-hidden="true" />

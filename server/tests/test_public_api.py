@@ -305,6 +305,8 @@ async def test_wallpaper_resolve_rejects_non_image(monkeypatch):
 
     public_module._wallpaper_last_url = None
     public_module._wallpaper_last_resolve = 0.0
+    public_module._wallpaper_prefetched = None
+    public_module._wallpaper_prefetch_task = None
 
     class FakeResp:
         status_code = 200
@@ -335,6 +337,46 @@ async def test_wallpaper_resolve_rejects_non_image(monkeypatch):
         pass
     assert await public_module._resolve_wallpaper() is None
     assert public_module._wallpaper_last_url is None  # 不缓存非图片结果
+
+
+async def test_wallpaper_prefetch_serves_next_fresh_url(monkeypatch):
+    """后台单槽预取让下一次请求直接命中新壁纸，并继续预取再下一张。"""
+    from app.api import public as public_module
+
+    public_module._wallpaper_last_url = None
+    public_module._wallpaper_last_resolve = 0.0
+    public_module._wallpaper_prefetched = None
+    public_module._wallpaper_prefetch_task = None
+
+    urls = iter([
+        "https://cdn.yppp.net/acg/pc/1.webp",
+        "https://cdn.yppp.net/acg/pc/2.webp",
+        "https://cdn.yppp.net/acg/pc/3.webp",
+    ])
+    calls = 0
+
+    async def fake_fetch():
+        nonlocal calls
+        calls += 1
+        return next(urls, None)
+
+    monkeypatch.setattr(public_module, "_fetch_wallpaper_url", fake_fetch)
+
+    first = await public_module._resolve_wallpaper()
+    assert first == "https://cdn.yppp.net/acg/pc/1.webp"
+    assert public_module._wallpaper_prefetch_task is not None
+    await public_module._wallpaper_prefetch_task
+    assert calls == 2
+
+    # 跳过最小间隔限制，验证第二次直接消费预取结果并触发下一次后台预取
+    public_module._wallpaper_last_resolve = 0.0
+    second = await public_module._resolve_wallpaper()
+    assert second == "https://cdn.yppp.net/acg/pc/2.webp"
+    assert public_module._wallpaper_prefetch_task is not None
+    await public_module._wallpaper_prefetch_task
+    assert calls == 3
+    assert public_module._wallpaper_prefetched is not None
+    assert public_module._wallpaper_prefetched[0] == "https://cdn.yppp.net/acg/pc/3.webp"
 
 
 

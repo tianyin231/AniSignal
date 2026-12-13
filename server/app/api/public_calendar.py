@@ -122,11 +122,8 @@ async def calendar_subscription_feed(
             exclude=hidden,
         )
         all_mode = is_all_community(community)
-        favorite_games = all_mode and bool(request.query_params.get("games"))
         label = (
-            "常玩游戏"
-            if favorite_games
-            else "全部分区"
+            "全部分区"
             if all_mode
             else (COMMUNITIES.get(community).label if community in COMMUNITIES else community)
         )

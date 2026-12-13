@@ -29,16 +29,13 @@ const { scope: pageScope } = useCommunityScope({ gameOnly: true })
 const { active } = useActiveChannel()
 // 详情页使用内容所属游戏，聚合页及非游戏分区不继承上一次选择。
 const scope = computed(() => communityMeta(active.value)?.domain === 'game' ? active.value! : pageScope.value)
-const { selection } = useFavoriteGames()
-const games = computed(() => route.path === '/' && scope.value === 'all' ? selection.value : '')
-const productScope = computed(() => games.value ? 'favorites:' + games.value : scope.value)
 const overviewTo = computed(() => ({ path: '/products', query: { community: scope.value } }))
 const fetchedAt = useState<Record<string, number>>('status-products-fetched-at', () => ({}))
 const { data, error, status, refresh } = await useLazyAsyncData(
-  () => `status-product-${productScope.value}`,
+  () => `status-product-${scope.value}`,
   async (_app, { signal }) => {
-    const key = `status-product-${productScope.value}`
-    const result = await api<ApiProductList>('/api/products', { query: { community: scope.value, games: games.value || undefined }, signal })
+    const key = `status-product-${scope.value}`
+    const result = await api<ApiProductList>('/api/products', { query: { community: scope.value }, signal })
     fetchedAt.value[key] = Date.now()
     return { items: result.items.map(slimProduct) }
   },
@@ -54,7 +51,7 @@ const { data, error, status, refresh } = await useLazyAsyncData(
 const products = computed(() => sortProductsBySignal(data.value?.items ?? []))
 // 默认展示最近有信号变化的商品；详情页优先当前商品。
 const selectedSlug = ref<string | null>(null)
-watch([productScope, () => route.params.slug], () => { selectedSlug.value = null })
+watch([scope, () => route.params.slug], () => { selectedSlug.value = null })
 const product = computed(
   () => products.value.find((p) => p.slug === (selectedSlug.value || route.params.slug)) ?? products.value[0],
 )

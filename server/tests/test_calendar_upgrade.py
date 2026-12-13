@@ -167,42 +167,14 @@ async def test_account_calendar_state_sync_and_coexistence(client, session):
     assert (await client.put("/api/account/calendar-state", json={"claimed_codes": "not-list"})).status_code == 400
 
 
-async def test_favorite_games_preference_and_scope(client, session):
-    await ingest_items(session, "bilibili_search", [VIDEO_RAW])
-    raw_id = await session.scalar(select(RawContent.id))
-    now = utcnow()
-    for i in range(14):
-        session.add(ContentSchedule(raw_content_id=raw_id, community="wuwa" if i < 13 else "hsr",
-                                    title=f"活动{i}", kind="activity", start_at=now - timedelta(days=1),
-                                    end_at=now + timedelta(hours=i + 1 if i != 12 else 49)))
-    await session.commit()
-    data = (await client.get("/api/calendar?community=all&games=wuwa")).json()
-    assert len(data["ongoing"]) == 10 and len(data["due"]) == 12
-    assert all(e["community"] == "wuwa" for e in data["due"])
-    assert (await client.get("/api/contents?community=all&games=hsr&limit=1")).json()["total"] == 0
-    await _register_and_login(client, session, "favorites@example.com")
-    url = "/api/account/calendar-state"
-    favorites = {"games": ["wuwa", "hsr"], "enabled": True}
-    assert (await client.put(url, json={"favorites": favorites})).json()["favorites"] == favorites
-    await client.put(url, json={"completed_schedules": [1]})
-    assert (await client.get(url)).json()["favorites"] == favorites
-    assert (await client.put(url, json={"favorites": {"games": ["ai"], "enabled": True}})).status_code == 400
-    client.cookies.set("anisignal_hidden", "wuwa")
-    assert not (await client.get("/api/calendar?community=all&games=wuwa")).json()["due"]
-
-
-async def test_due_skips_all_day_without_end_and_ics_respects_favorite_games(client, session):
+async def test_calendar_ics_respects_account_hidden_communities(client, session):
     await ingest_items(session, "bilibili_search", [VIDEO_RAW])
     raw_id = await session.scalar(select(RawContent.id))
     now = utcnow()
     session.add_all([
         ContentSchedule(
-            raw_content_id=raw_id, community="genshin", title="联动上线", kind="activity",
-            start_at=now + timedelta(hours=16), end_at=None, all_day=True,
-        ),
-        ContentSchedule(
-            raw_content_id=raw_id, community="wuwa", title="鸣潮截止", kind="deadline",
-            start_at=now + timedelta(hours=16), end_at=None, all_day=True,
+            raw_content_id=raw_id, community="genshin", title="原神联动", kind="activity",
+            start_at=now - timedelta(days=1), end_at=now + timedelta(days=3),
         ),
         ContentSchedule(
             raw_content_id=raw_id, community="wuwa", title="鸣潮活动", kind="activity",
@@ -211,12 +183,11 @@ async def test_due_skips_all_day_without_end_and_ics_respects_favorite_games(cli
     ])
     await session.commit()
 
-    due_titles = [item["title"] for item in (await client.get("/api/calendar?community=all")).json()["due"]]
-    assert "联动上线" not in due_titles
-    assert "鸣潮截止" in due_titles
+    await _register_and_login(client, session, "ics-hidden@example.com")
+    client.cookies.set("anisignal_hidden", "genshin")
 
-    ics_resp = await client.get("/api/calendar.ics?community=all&games=wuwa")
+    ics_resp = await client.get("/api/calendar.ics?community=all")
     assert ics_resp.status_code == 200
-    assert "AniSignal 活动日历 · 常玩游戏" in ics_resp.text
+    assert "AniSignal 活动日历 · 全部分区" in ics_resp.text
     assert "鸣潮活动" in ics_resp.text
-    assert "联动上线" not in ics_resp.text
+    assert "原神联动" not in ics_resp.text

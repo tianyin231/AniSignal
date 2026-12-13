@@ -120,7 +120,6 @@ export interface CalendarEntry {
 }
 
 export interface CalendarDto {
-  due?: (CalendarEntry & { due_at: string })[]
   ongoing: CalendarEntry[]
   upcoming: CalendarEntry[]
   recent: CalendarEntry[]

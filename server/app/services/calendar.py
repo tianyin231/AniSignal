@@ -167,18 +167,7 @@ async def calendar_groups(session: AsyncSession, community: str, *, exclude: tup
     groups["upcoming"].sort(key=lambda e: e["start_at"])
     groups["recent"].sort(key=lambda e: e["start_at"], reverse=True)
     groups["ended"].sort(key=lambda e: e["end_at"] or e["start_at"], reverse=True)
-    result = {key: values[:5 if key in {"recent", "ended"} else 10] for key, values in groups.items()}
-    # 首页预览只取十条；待办在截断前取候选，全天日程仅在有明确结束日或本身为截止节点时按北京时间次日零点计。
-    due = []
-    for entry in (*groups["ongoing"], *groups["upcoming"], *groups["ended"], *groups["recent"]):
-        end = entry["start_at"] if entry["kind"] == "deadline" else entry["end_at"]
-        if end and entry["all_day"]:
-            day = (end + timedelta(hours=8)).date()
-            end = datetime.combine(day, datetime.min.time()) + timedelta(hours=16)
-        if end and now < end <= now + timedelta(hours=48):
-            due.append({**entry, "due_at": end})
-    result["due"] = sorted(due, key=lambda e: e["due_at"])
-    return result
+    return {key: values[:5 if key in {"recent", "ended"} else 10] for key, values in groups.items()}
 
 
 _ICS_KIND_LABELS = {
