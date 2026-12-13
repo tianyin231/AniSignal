@@ -27,17 +27,19 @@ _WEB = ("web_page", "rss")
 _SOURCE = or_(RawContent.platform.in_(_WEB),
               and_(RawContent.platform == "github", RawContent.content_type == "release"))
 _WATCH_MODE = ContentVersion.normalized_json["extra"]["watch_mode"].as_string()
+_EDITION = re.compile(r"[1-9]\d?\.\d{1,3}")
+_SPECULATION = re.compile(r"猜测|预测|爆料|泄露|泄密|内鬼|愚人节|代肝|价格表|全角色盘点|模型分享|rumou?r|leaks?", re.I)
+# SQLite 与 MySQL 共用同一版号、标题条件，目录计数、翻页及关联信息保持一致。
 # 游戏分区可把官方 RSS、官网列表作为版本依据。通用单页的修订只在来源专栏展示。
 _GAME_SOURCE = and_(
     RawContent.platform != "github",
+    ~func.lower(func.coalesce(ContentVersion.title, "")).regexp_match(_SPECULATION.pattern),
     or_(RawContent.platform.notin_(_WEB),
         and_(_OFFICIAL, or_(RawContent.platform == "rss", _WATCH_MODE == "list_watch"))),
 )
 
 
 _GAME = and_(_GAME_SOURCE, ContentVersion.release_tag.is_not(None))
-_EDITION = re.compile(r"[1-9]\d?\.\d{1,3}")
-_SPECULATION = re.compile(r"猜测|预测|爆料|愚人节|代肝|价格表|全角色盘点|模型分享|rumou?r|leaks?", re.I)
 _NOISE = re.compile(r"抽奖|中奖|获奖名单|开奖|giveaway|raffle|^\s*(?:\[[^\]]+\]\s*)+$|^[^\w]+$", re.I)
 _TOPICS = {
     "issue": r"修复|修正|已知问题|补偿|hotfix|known issues",
@@ -119,11 +121,8 @@ def _cluster_start(dates, days):
     return dates[max(range(len(dates)), key=lambda i: bisect_right(dates, dates[i] + span) - i)]
 
 
-def _edition(game, tag, rows, now, launches):
+def _edition(game, tag, official, now, launches):
     # 只用标题明确标注版号的发版信号定锚。缺失时回退到官方最密集的一周。
-    official = [r for r in rows if not _SPECULATION.search(r.title or "")]
-    if not official:
-        return None
     signals = [(r.at, highlight_kind(r.title, release_name(r.title, tag))) for r in official
                if release_tag(r.title) == tag and not _NOISE.search(r.title)]
     core = [at for at, kind in signals if kind in ("preview", "trailer", "update")]
@@ -153,7 +152,7 @@ def _finalize(entry, rows, following):
             entry["end_at"] = min(entry["end_at"], following["launch_at"] or following["anchor"])
         if archived:
             entry["status"] = "archived"
-    official = [r for r in rows if entry["start_at"] <= r.at < entry["end_at"] and not _SPECULATION.search(r.title or "")]
+    official = [r for r in rows if entry["start_at"] <= r.at < entry["end_at"]]
     if not official:
         return False
     entry.update(first_at=official[0].at, last_at=official[-1].at, official=len(official),
@@ -234,17 +233,21 @@ def _media(row):
 def _features(rows, current):
     picks, covers = {}, []
     for row in rows:
-        if not row.official or not row.title or _NOISE.search(row.title):
+        if not row.official or _NOISE.search(row.title or ""):
             continue
         kind = None
-        if release_tag(row.title) == current["name"]:
+        if row.title and release_tag(row.title) == current["name"]:
             kind = highlight_kind(row.title, release_name(row.title, current["name"]))
-        elif current.get("subtitle") and re.search(r"》\s*PV", row.title, re.I):
+        elif current.get("subtitle") and re.search(r"》\s*PV", row.title or "", re.I):
             kind = highlight_kind(row.title, current["subtitle"])
         media = _media(row)
         if media["cover"]:
-            rank = {"trailer": 0, "preview": 1, "update": 2}.get(kind, 3 if row.content_type == "video" else 4)
-            covers.append((rank, dict(cover=media["cover"], platform=row.platform)))
+            video = row.content_type == "video"
+            rank = 0 if kind == "trailer" else 1 if video else 2 if kind == "preview" else 3
+            infographic = bool(re.search(r"长图|回顾图|信息图|infographic", row.title or "", re.I))
+            score = (rank + 3 * infographic, not video, media["media_count"] > 1,
+                     not re.search(r"[一-鿿]", row.title or ""))
+            covers.append((score, dict(cover=media["cover"], platform=row.platform)))
         if not kind:
             continue
         post = dict(kind=kind, id=row.id, title=row.title, at=row.at, platform=row.platform,
@@ -255,8 +258,7 @@ def _features(rows, current):
         if not post["cover"] and previous:
             post.update(cover=previous["cover"], cover_platform=previous["cover_platform"])
         picks[kind] = post
-    preferred = [dict(cover=picks[k]["cover"], platform=picks[k]["cover_platform"])
-                 for k in ("trailer", "preview", "update") if k in picks and picks[k]["cover"]]
+    preferred = []
     for _, candidate in sorted(covers, key=lambda p: p[0]):
         if candidate not in preferred:
             preferred.append(candidate)
@@ -273,6 +275,66 @@ def _launch_topic(title, tag):
             and bool(re.search(r"版本.*(?:上线|开启|更新|维护)|version.*(?:launch|release|update)", title, re.I)))
 
 
+_SCHEDULE_THEMES = {
+    "annual": r"年度篇章|chapter of the year",
+    "phase1": r"上半|第一期|其一|phase\s*(?:1|i|one)\b|first half",
+    "phase2": r"下半|第二期|其二|phase\s*(?:2|ii|two)\b|second half",
+    "rerun": r"返场|复刻|rerun",
+    "double": r"双倍|double(?:d)?\s+(?:drop|reward)|drop rate doubled",
+    "login": r"签到|log[ -]?in event",
+    "combat": r"战斗活动|combat event",
+    "commission": r"限时委托|commission event",
+    "limited": r"限时活动|limited[- ]time event",
+    "wish": r"祈愿|event wish",
+    "warp": r"跃迁|event warp",
+    "banner": r"卡池|banner",
+}
+
+
+def _schedule_key(row, tag):
+    day = (row.start_at + timedelta(hours=8)).date()
+    if row.kind in ("maintenance", "activity") and _launch_topic(row.title, tag):
+        return day, "maintenance", "launch"
+    if row.kind in ("pool", "activity"):
+        # 纯标题没有可靠翻译，只有完整起止时间相同且两种语言一一对应时才配对。
+        title = re.sub(r"^(?:version\s*[\d.]+|[\d.]+版本)\s*", "", row.title, flags=re.I)
+        title = re.sub(r"^(?:the )?event (?:wish|warp)\s*|(?:活动祈愿|活动跃迁|祈愿|限时活动)$", "", title, flags=re.I)
+        return day, row.kind, re.sub(r"[^\w]", "", title).lower() or row.kind
+    return day, row.kind, schedule_topic(row.title, row.kind)
+
+
+def _merge_schedule(item, previous):
+    if not prefer_localized(previous["title"], item["title"]):
+        item, previous = previous, item
+    if not item["end_at"] and previous["end_at"]:
+        item.update(start_at=previous["start_at"], end_at=previous["end_at"], all_day=previous["all_day"])
+    if previous["kind"] == "maintenance":
+        item["kind"] = "maintenance"
+    return item
+
+
+def _pair_translations(entries):
+    # 先合并同名记录，再在同日同类型中配对译名。主题含糊时只接受唯一的完整时间段。
+    groups = defaultdict(list)
+    for key, item in entries.items():
+        if item["kind"] not in ("pool", "activity"):
+            continue
+        theme = next((k for k, pattern in _SCHEDULE_THEMES.items() if re.search(pattern, item["title"], re.I)), None)
+        if theme or item["end_at"]:
+            groups[key[:2], theme or (item["start_at"], item["end_at"])].append(key)
+    for keys in groups.values():
+        if len(keys) != 2:
+            continue
+        a, b = keys
+        first, second = entries[a], entries[b]
+        if first["end_at"] and second["end_at"] and abs(first["end_at"] - second["end_at"]) > timedelta(days=1):
+            continue
+        if re.search(r"[一-鿿]", second["title"]):
+            a, b = b, a
+        if re.search(r"[一-鿿]", entries[a]["title"]) and not re.search(r"[一-鿿]", entries[b]["title"]):
+            entries[a] = _merge_schedule(entries.pop(b), entries[a])
+
+
 async def _schedules(session, community, ids, tag):
     rows = await session.scalars(
         select(ContentSchedule)
@@ -283,20 +345,10 @@ async def _schedules(session, community, ids, tag):
     for row in rows:
         if row.kind == "raffle" or _NOISE.search(row.title) or (row.end_at and row.end_at < row.start_at):
             continue
-        topic = schedule_topic(row.title, row.kind)
-        if row.kind in ("maintenance", "activity") and _launch_topic(row.title, tag):
-            topic = "launch"
-        key = ((row.start_at + timedelta(hours=8)).date(), "maintenance" if topic == "launch" else row.kind, topic)
+        key = _schedule_key(row, tag)
         item = schedule_entry(row, None)
-        previous = entries.get(key)
-        if previous:
-            if not prefer_localized(previous["title"], item["title"]):
-                item, previous = previous, item
-            if not item["end_at"] and previous["end_at"]:
-                item.update(start_at=previous["start_at"], end_at=previous["end_at"], all_day=previous["all_day"])
-            if previous["kind"] == "maintenance":
-                item["kind"] = "maintenance"
-        entries[key] = item
+        entries[key] = _merge_schedule(item, entries[key]) if key in entries else item
+    _pair_translations(entries)
     now = utcnow()
 
     def priority(item):
@@ -336,9 +388,12 @@ async def _timeline(session, conditions, *, order, limit, offset, revisions=None
                Event.is_active.is_(True), Event.community == rows[0].community, Event.category != "ai_news")
         .group_by(Evidence.raw_content_id)
     )).all())
-    summaries = dict((await session.execute(
-        select(Event.id, func.coalesce(Event.conclusion, Event.summary)).where(Event.id.in_(set(events.values())))
-    )).all()) if events else {}
+    summaries = {}
+    if events:
+        for eid, title, conclusion, summary in await session.execute(
+            select(Event.id, Event.title, Event.conclusion, Event.summary).where(Event.id.in_(set(events.values())))
+        ):
+            summaries[eid] = _event_text(conclusion, title) or _event_text(summary, title)
     return [
         dict(**_media(r), metrics=metrics.get(r.id), topic=_topic(r.title or ""),
              low_signal=bool(_NOISE.search(r.title or "")), event_summary=summaries.get(events.get(r.id)),
@@ -352,21 +407,46 @@ async def _timeline(session, conditions, *, order, limit, offset, revisions=None
     ]
 
 
+def _event_text(value, title):
+    value = (value or "").strip()
+    normalized = value.rstrip("。")
+    if not normalized or normalized in {title.rstrip("。"), "官方版本/活动信息", "官方发布新公告", "官方公告"}:
+        return None
+    if normalized.endswith(("具体内容以原文为准", "结论以证据原文为准")):
+        return None
+    return value
+
+
 async def _events(session, game, ids, revised):
     evidence = (
-        select(Evidence.event_id, func.max(case((Evidence.raw_content_id.in_(revised), 1), else_=0)).label("changed"))
+        select(Evidence.event_id, func.count().label("sources"), func.max(case((Evidence.raw_content_id.in_(revised), 1), else_=0)).label("changed"))
         .where(Evidence.raw_content_id.in_(ids), Evidence.role != "excluded")
         .group_by(Evidence.event_id).subquery()
     )
     rows = await session.execute(
-        select(Event, evidence.c.changed).join(evidence, evidence.c.event_id == Event.id)
+        select(Event, evidence.c.changed, evidence.c.sources).join(evidence, evidence.c.event_id == Event.id)
         .where(Event.community == game, Event.is_active.is_(True), Event.category != "ai_news")
-        .order_by(Event.importance.desc(), evidence.c.changed.desc(), Event.last_updated_at.desc(), Event.id.desc())
-        .limit(4)
+        .order_by(evidence.c.changed.desc(), Event.importance.desc(), evidence.c.sources.desc(),
+                  Event.last_updated_at.desc(), Event.id.desc())
     )
-    return [dict(id=e.id, title=e.title, category=e.category, summary=e.summary, conclusion=e.conclusion,
-                 facts=e.facts or [], status_label=e.status_label, has_source_revision=bool(changed))
-            for e, changed in rows if not _NOISE.search(e.title)]
+    events = []
+    for event, changed, sources in rows:
+        if _NOISE.search(event.title) or _SPECULATION.search(event.title):
+            continue
+        if not changed and re.search(r"角色头像|头像分享|话题动态|壁纸分享|表情包|avatar|wallpaper", event.title, re.I):
+            continue
+        summary = None if event.summary_status == "fallback" else _event_text(event.summary, event.title)
+        conclusion = _event_text(event.conclusion, event.title)
+        facts = [fact for fact in event.facts or [] if isinstance(fact, dict) and fact.get("value")
+                 and fact.get("label") not in {"类目", "首见时间", "证据数", "来源平台"}]
+        if not (changed or summary or conclusion or (sources >= 2 and (facts or _topic(event.title) != "other"))):
+            continue
+        events.append(dict(id=event.id, title=event.title, category=event.category, summary=summary,
+                           conclusion=conclusion, facts=facts, status_label=_event_text(event.status_label, event.title),
+                           has_source_revision=bool(changed)))
+        if len(events) == 4:
+            break
+    return events
 
 
 async def _version_data(session, current, scope, result, channel, topic, quiet):
@@ -380,7 +460,6 @@ async def _version_data(session, current, scope, result, channel, topic, quiet):
                _PUBLISHED >= current["start_at"], _PUBLISHED < current["end_at"])
         .order_by(_PUBLISHED.desc(), RawContent.id.desc())
     )).all()
-    rows = [r for r in rows if not (r.official and _SPECULATION.search(r.title or ""))]
     multiple = {r.id: r.platform for r in rows if r.version > 1}
     revisions = await load_revision_summaries(session, list(multiple), platforms=multiple)
     revised = {k for k, v in revisions.items() if v.has_source_revision}

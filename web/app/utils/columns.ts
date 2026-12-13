@@ -72,7 +72,9 @@ export interface ColumnArchive {
   highlights: ColumnHighlight[]
 }
 
-/** 优先展示主要版本和当期版本。同一状态按官方日期排序，旧接口缺日期时按版号回退。 */
+/** 主版本按发版时间倒序，缺少日期时按版号回退。 */
+export const defaultEdition = (entries: ColumnEntry[]) => entries.find(c => c.status === 'active' && !c.sparse) ?? entries[0]!
+
 export function releaseGroups(columns: ColumnEntry[], labels: Map<string, string>, search = '') {
   const groups = new Map<string, ColumnEntry[]>()
   const terms = search.normalize('NFKC').toLowerCase().trim().split(/\s+/)
@@ -85,9 +87,7 @@ export function releaseGroups(columns: ColumnEntry[], labels: Map<string, string
   }
   for (const entries of groups.values()) {
     entries.sort((a, b) => Number(!!a.sparse) - Number(!!b.sparse)
-      || Number(b.status === 'active') - Number(a.status === 'active')
-      || Number(a.status === 'archived') - Number(b.status === 'archived')
-      || (b.first_at || '').localeCompare(a.first_at || '')
+      || (b.launch_at || b.first_at || '').localeCompare(a.launch_at || a.first_at || '')
       || b.name.localeCompare(a.name, 'en', { numeric: true }))
   }
   return groups
@@ -133,6 +133,20 @@ export function scheduleStatus(entry: CalendarEntry, now: number) {
     const day = (time: number) => Math.floor((time + 8 * 3600000) / 86400000)
     return day(end || start) >= day(now) ? '进行中' : '已结束'
   }
-  if (!entry.end_at) return '已开始'
+  if (!entry.end_at) return now - start > 86400000 ? '已结束' : '已开始'
   return end > now ? '进行中' : '已结束'
+}
+
+export function columnPeriod(entry: ColumnEntry) {
+  if (!entry.launch_at) return '官方发布 ' + editionDates(entry)
+  const date = fmtTime(entry.launch_at).slice(0, 10)
+  if (entry.status === 'upcoming') return '预计 ' + date.slice(5) + ' 上线'
+  if (!entry.end_at) return date + ' 上线'
+  const end = fmtTime(entry.end_at).slice(0, 10)
+  const span = date.slice(0, 4) === end.slice(0, 4) ? end.slice(5) : end
+  return entry.status === 'archived' ? date + ' – ' + span : date.slice(5) + ' 上线 · 预计至 ' + span
+}
+
+export function compactMetric(n: number) {
+  return n >= 10000 ? (n / 10000).toFixed(1) + '万' : n.toLocaleString('zh-CN')
 }

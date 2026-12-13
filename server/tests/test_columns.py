@@ -1,13 +1,16 @@
 """专栏从既有的公开正文建立索引，不能把修订号当成游戏版本。"""
 
 from datetime import timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import create_engine, text
 
+from app.api import main as api_main, public_feeds
 from app.clock import utcnow
 from app.models import ContentSchedule, ContentVersion, Event, Evidence, MetricSnapshot, RawContent, RedeemCode, Source
 from app.release_tags import backfill_release_tags, highlight_kind, release_name, release_tag
+from app.services.content_preview import excerpt
 from app.services.ingest import ingest_items
 
 
@@ -369,3 +372,121 @@ async def test_chapter_trailer_matches_confirmed_edition_name(client, session):
     data = (await client.get("/api/columns?community=wuwa&topic=preview")).json()
     assert data["columns"][0]["subtitle"] == "新篇"
     assert [h["title"] for h in data["highlights"] if h["kind"] == "trailer"] == ["《鸣潮：新篇》PV｜主题预告"]
+
+
+async def test_community_spam_removed_before_count_and_paging(client, session):
+    await _item(session, 9, "4.7版本更新公告")
+    guide = await _item(session, 8, "4.7版本攻略", official=False)
+    for number, title in enumerate(["代肝价格表", "剧情泄露", "泄密", "内鬼消息", "爆料", "Leaks"], 1):
+        await _item(session, number, f"4.7版本{title}", official=False)
+    data = (await client.get("/api/columns?community=wuwa&channel=community&limit=1")).json()
+    assert data["columns"][0]["count"] == 2
+    assert data["total"] == 1 and data["items"][0]["id"] == guide.id
+    assert (await client.get("/api/columns?community=wuwa&q=代肝")).json()["total"] == 0
+
+
+def test_steam_excerpt_strips_bbcode_before_truncation():
+    assert excerpt('[img src="https://example.com/a"] [h1]更新[/h1]\n[b] 内容 [/b] [url=x]说明[/url]') == "更新 内容 说明"
+    assert excerpt("[img]https://example.com/image.jpg[/img]") is None
+    assert excerpt("[News]  <b>内容</b>   标签") == "[News] 内容 标签"
+
+
+async def test_column_events_exclude_boilerplate_and_metadata(client, session):
+    raw = await _item(session, 1, "4.7版本更新公告")
+    other = await _item(session, 2, "4.7版本前瞻")
+    neutral = [{"label": key, "value": "内容"} for key in ("类目", "首见时间", "证据数", "来源平台")]
+    for title, summary, conclusion, count in [
+        ("角色头像", "本期角色头像已发布，玩家可自行下载。", "官方版本/活动信息", 1),
+        ("话题动态", None, "官方发布新公告", 1),
+        ("4.7版本维护公告", "官方版本/活动信息", "官方发布新公告", 2),
+        ("补偿公告", "维护延长两小时，发放补偿。", "官方发布新公告", 1),
+    ]:
+        event = Event(community="wuwa", title=title, category="version_update", summary=summary,
+                      conclusion=conclusion, facts=neutral)
+        session.add(event)
+        await session.flush()
+        for item in [raw, other][:count]:
+            session.add(Evidence(raw_content_id=item.id, event_id=event.id))
+    await session.commit()
+    data = (await client.get("/api/columns?community=wuwa")).json()
+    assert {e["title"] for e in data["events"]} == {"补偿公告", "4.7版本维护公告"}
+    assert all(not e["facts"] and not e["conclusion"] for e in data["events"])
+    assert not data["events"][0]["summary"]
+
+
+async def test_archive_recalls_unknown_expiry_without_exposing_disabled_codes(client, session):
+    item = await _item(session, 110, "3.5版本更新公告")
+    session.add_all([RedeemCode(raw_content_id=item.id, code="PAST"),
+                     RedeemCode(raw_content_id=item.id, code="REMOVED", status="disabled")])
+    await session.commit()
+    data = (await client.get("/api/columns?community=wuwa")).json()
+    assert [(code["code"], code["expired"]) for code in data["codes"]] == [("PAST", True)]
+
+
+async def test_schedule_matches_translations_and_keeps_phases_separate(client, session):
+    item = await _item(session, 1, "4.7版本更新公告")
+    start = utcnow() + timedelta(days=1)
+    titles = [
+        ("pool", "4.7版本活动跃迁（其二）"), ("pool", "Version 4.7 Event Warp: Phase II"),
+        ("pool", "上半卡池"), ("activity", "材料双倍掉落"), ("activity", "Double Drop Event"),
+        ("activity", "限时战斗活动"), ("activity", "Combat Event"),
+    ]
+    for kind, title in titles:
+        end = start + timedelta(days=5) if title.isascii() else None
+        session.add(ContentSchedule(raw_content_id=item.id, title=title, kind=kind, start_at=start, end_at=end))
+    await session.commit()
+    schedules = (await client.get("/api/columns?community=wuwa")).json()["schedules"]
+    assert {s["title"] for s in schedules} == {"4.7版本活动跃迁（其二）", "上半卡池", "材料双倍掉落", "限时战斗活动"}
+    assert all(s["end_at"] for s in schedules if s["title"] != "上半卡池")
+
+
+async def test_cover_ranking_prioritizes_video_and_avoids_infographics(client, session):
+    for n, title, video in [
+        (1, "4.0版本前瞻特别节目回顾长图", False),
+        (2, "4.0版本前瞻", False),
+        (3, "4.0版本角色演示", True),
+        (4, "4.0版本PV", True),
+    ]:
+        raw = await _item(session, n, title)
+        raw.content_type = "video" if video else "post"
+        session.add(ContentVersion(raw_content_id=raw.id, version=2, title=title,
+                                   normalized_json={"media": [f"https://example.com/{n}.jpg"]}))
+    await session.commit()
+    data = (await client.get("/api/columns?community=wuwa")).json()
+    assert [c["cover"] for c in data["columns"][0]["covers"]] == [
+        f"https://example.com/{n}.jpg" for n in [4, 3, 2, 1]
+    ]
+
+
+async def test_columns_public_cache_scope_and_visibility(client, session, monkeypatch):
+    item = await _item(session, 1, "4.8版本更新公告")
+    await _item(session, 2, "4.8版本前瞻", platform="youtube")
+    await session.commit()
+    stored = {}
+    redis = AsyncMock()
+    redis.get.side_effect = stored.get
+    redis.set.side_effect = lambda key, value, ex: stored.update({key: value})
+    monkeypatch.setattr(api_main.app.state, "redis", redis, raising=False)
+    archive = AsyncMock(wraps=public_feeds.column_archive)
+    monkeypatch.setattr(public_feeds, "column_archive", archive)
+    url = "/api/columns?community=wuwa"
+    first = (await client.get(url)).json()
+    assert first["total"] == 2
+    assert (await client.get(url)).json() == first
+    assert archive.await_count == 1
+    assert redis.set.call_args.kwargs["ex"] == public_feeds.PUBLIC_CACHE_SECONDS
+    for params in ("&topic=update", "&quiet=true", "&offset=30", "&column=wuwa:v4.8"):
+        assert (await client.get(url + params)).status_code == 200
+    assert len(stored) == 5
+    item.hidden = True
+    await session.commit()
+    assert (await client.get(url)).json()["total"] == 1
+    assert (await client.get(url + "&column=missing")).status_code == 404
+    reads = redis.get.await_count
+    await client.get(url + "&q=前瞻")
+    await client.get(url + "&limit=1")
+    client.cookies.set("anisignal_session", "live")
+    client.cookies.set("anisignal_hidden", "game:youtube")
+    await client.get(url)
+    assert redis.get.await_count == reads
+    assert len(stored) == 6

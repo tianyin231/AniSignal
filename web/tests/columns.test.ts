@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { editionDates, scheduleStatus, columnDays, releaseGroups, versionLabel, type ColumnEntry, type ColumnItem } from '../app/utils/columns.ts'
+import { columnPeriod, defaultEdition, compactMetric, editionDates, scheduleStatus, columnDays, releaseGroups, versionLabel, type ColumnEntry, type ColumnItem } from '../app/utils/columns.ts'
 
 test('往期版本按游戏隔离，按版号排序并支持游戏名、版号与版本名组合检索', () => {
   const labels = new Map([['wuwa', '鸣潮'], ['hsr', '崩坏星穹铁道']])
@@ -61,6 +61,23 @@ test('日程倒计时、截止、全天和未知结束时间', () => {
   assert.equal(status(-100, 100), '进行中')
   assert.equal(status(-100, -1), '已结束')
   assert.equal(status(-100), '已开始')
+  assert.equal(status(-86400001, undefined, 'broadcast'), '已结束')
+  assert.equal(status(-86400001, undefined, 'maintenance'), '已结束')
   assert.equal(status(0, undefined, 'deadline'), '已截止')
   assert.equal(status(0, undefined, 'activity', true), '进行中')
+})
+
+test('预热版本按上线时间排在进行中版本之前', () => {
+  const entries = [
+    { kind: 'version', community: 'wuwa', name: '3.8', status: 'active', launch_at: '2026-11-25T16:00:00' },
+    { kind: 'version', community: 'wuwa', name: '4.0', status: 'upcoming', launch_at: '2026-12-21T16:00:00' },
+    { kind: 'version', community: 'wuwa', name: '3.7', status: 'archived', first_at: '2026-10-01T00:00:00' },
+  ] as ColumnEntry[]
+  const sorted = releaseGroups(entries, new Map()).get('wuwa')!
+  assert.deepEqual(sorted.map(c => c.name), ['4.0', '3.8', '3.7'])
+  assert.equal(defaultEdition(sorted).name, '3.8')
+  assert.equal(defaultEdition(sorted.filter(c => c.status !== 'active')).name, '4.0')
+  assert.equal(columnPeriod(entries[1]!), '预计 12/22 上线')
+  assert.equal(compactMetric(284321), '28.4万')
+  assert.equal(compactMetric(1108), '1,108')
 })

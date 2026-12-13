@@ -2,6 +2,7 @@
 
 from collections import Counter
 from datetime import timedelta
+from hashlib import sha256
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -45,13 +46,28 @@ async def columns(
     offset: int = Query(default=0, ge=0, le=MAX_PUBLIC_OFFSET),
     session: AsyncSession = Depends(get_session),
 ):
-    archive = await column_archive(
-        session, community, request_blocks(request).scoped(community), column=column,
-        channel=channel, topic=topic, quiet=quiet, order=order, offset=offset, limit=limit, q=q.strip(),
-    )
-    if archive is None:
-        raise HTTPException(404, "专栏不存在或当前不可见")
-    return archive
+    blocks = request_blocks(request)
+    cache = getattr(request.app.state, "redis", None)
+    cache_key = None
+    if cache is not None and not blocks and not q.strip() and limit in (30, 60) and offset in range(0, limit * 5, limit):
+        # 隐藏记录有独立索引。可见范围变化时立即绕开旧缓存，包括目录及关联公告。
+        hidden = await session.scalars(select(RawContent.id).where(RawContent.hidden.is_(True)).order_by(RawContent.id))
+        visibility = sha256(",".join(map(str, hidden)).encode()).hexdigest()[:24]
+        cache_key = (
+            f"{CACHE_PREFIX}columns:{visibility}:{community}:{column or ''}:"
+            f"{channel}:{topic}:{quiet}:{order}:{limit}:{offset}"
+        )
+
+    async def _load():
+        archive = await column_archive(
+            session, community, blocks.scoped(community), column=column,
+            channel=channel, topic=topic, quiet=quiet, order=order, offset=offset, limit=limit, q=q.strip(),
+        )
+        if archive is None:
+            raise HTTPException(404, "专栏不存在或当前不可见")
+        return archive
+
+    return await cached_dict(cache, cache_key, PUBLIC_CACHE_SECONDS, _load)
 
 
 @router.get("/feeds/overview")

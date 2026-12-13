@@ -1,9 +1,15 @@
 """公开列表共用的摘要和最新互动指标。"""
 
+import re
+
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 _EXCERPT_LEN = 140
+_BBCODE = re.compile(
+    r"\[img\][^\[]*\[/img\]|\[/?(?:img|url|h[1-6]|b|i|u|s|strike|spoiler|quote|code|list|olist|"
+    r"table|tr|td|th|hr|p|color|size|previewyoutube|\*)(?=[=\s\]])(?:[=\s][^\]]*)?(?:\]|$)", re.I,
+)
 
 
 async def latest_metrics(session: AsyncSession, content_ids: list[int]) -> dict[int, dict]:
@@ -36,4 +42,7 @@ def excerpt(text: str) -> str | None:
         import bleach
 
         text = bleach.clean(text, tags=[], strip=True).strip()
+    text = " ".join(_BBCODE.sub(" ", text).split())
+    if not text:
+        return None
     return text[:_EXCERPT_LEN] + ("…" if len(text) > _EXCERPT_LEN else "")

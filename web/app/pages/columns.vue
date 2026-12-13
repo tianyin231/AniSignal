@@ -126,13 +126,10 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
     >
       <ColumnDirectory v-if="!version" :columns="data.columns" :current="current" :scope="scope" />
       <div class="min-w-0 space-y-4 lg:space-y-5">
-        <section class="panel wall-surface relative overflow-hidden" aria-labelledby="column-title">
-          <template v-if="version">
-            <ColumnVersions :columns="data.columns" :current="current" :scope="scope" />
-            <ColumnCover :key="current.key" :entry="current" :game="section?.label || current.community" :highlights="data.highlights" />
-          </template>
-          <template v-else>
-            <header class="p-5 pr-16 sm:p-6 sm:pr-36">
+        <div class="panel overflow-hidden">
+          <div class="flex gap-2" :class="version ? 'items-center px-2 sm:px-4' : 'items-start p-5 sm:p-6'">
+            <ColumnVersions v-if="version" :columns="data.columns" :current="current" :scope="scope" />
+            <header v-else class="min-w-0">
               <p class="mb-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] font-semibold text-accent-ink">
                 <span v-if="current.platform">{{ platformLabel(current.platform) }}</span>
                 <span v-if="current.platform === 'github'">{{ TARGET_TYPE_LABELS.releases }}</span>
@@ -150,20 +147,20 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
                 </span>
               </p>
             </header>
-            <div v-if="singlePage" class="flex flex-wrap items-center justify-between gap-3 border-t border-line-soft px-5 py-3.5 text-[13px] sm:px-6">
-              <span class="text-muted">{{ singlePage.last_revision_at ? '最近修订 ' + fmtTime(singlePage.last_revision_at) : '已收录首版' }}</span>
-              <NuxtLink class="link" :to="'/contents/' + singlePage.id">查看正文</NuxtLink>
-            </div>
-          </template>
-          <button
-            type="button" class="absolute top-1.5 right-2 flex h-9 items-center gap-1.5 rounded-[10px] px-2.5 text-xs font-medium transition-colors sm:right-4"
-            :class="['bg-chip text-ink-2 hover:text-brand-ink', { 'sm:top-5': !version }]"
-            :aria-label="shareLabel" :title="shareLabel" @click="share"
-          >
-            <component :is="shareLabel === '已复制' ? Check : Link2" :size="16" aria-hidden="true" />
-            <span aria-live="polite" class="sr-only sm:not-sr-only">{{ shareLabel }}</span>
-          </button>
-        </section>
+            <button
+              type="button" class="ml-auto flex h-9 shrink-0 bg-chip text-ink-2 hover:text-brand-ink items-center gap-1.5 rounded-[10px] px-2.5 text-xs font-medium transition-colors"
+              :aria-label="shareLabel" :title="shareLabel" @click="share"
+            >
+              <component :is="shareLabel === '已复制' ? Check : Link2" :size="16" aria-hidden="true" />
+              <span aria-live="polite" class="sr-only sm:not-sr-only">{{ shareLabel }}</span>
+            </button>
+          </div>
+          <div v-if="singlePage" class="flex flex-wrap items-center justify-between gap-3 border-t border-line-soft px-5 py-3.5 text-[13px] sm:px-6">
+            <span class="text-muted">{{ singlePage.last_revision_at ? '最近修订 ' + fmtTime(singlePage.last_revision_at) : '已收录首版' }}</span>
+            <NuxtLink class="link" :to="'/contents/' + singlePage.id">查看正文</NuxtLink>
+          </div>
+        </div>
+        <ColumnCover v-if="version" :key="current.key" :entry="current" :game="section?.label || current.community" :highlights="data.highlights" />
 
         <ContentVersionDiff
           v-if="singlePage?.revisions" :key="singlePage.id" :content-id="singlePage.id" :initial-open="true"
@@ -227,7 +224,9 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
                   <NuxtLink v-for="(label, key) in COLUMN_TOPICS" :key="key" :to="location(tab, order, 1, keyword, key)"
                     class="whitespace-nowrap rounded-lg px-2 py-1.5" :aria-current="topic === key ? 'page' : undefined"
                     :class="topic === key ? 'bg-chip font-semibold text-ink' : 'text-muted hover:text-brand-ink'">{{ label }}</NuxtLink>
-                  <NuxtLink v-if="!keyword" class="ml-auto whitespace-nowrap px-2 py-1.5 text-accent-ink" :to="location(tab, order, 1, keyword, topic, quiet)">
+                  <span v-if="!keyword && data.total < (tabs.find(t => t.key === tab)?.count ?? 0)"
+                    class="ml-auto whitespace-nowrap px-2 text-xs tabular-nums text-muted" role="status">匹配 {{ data.total }} 条</span>
+                  <NuxtLink v-if="!keyword" class="ml-auto whitespace-nowrap px-2 py-1.5 text-muted hover:text-ink" :to="location(tab, order, 1, keyword, topic, quiet)">
                     {{ quiet ? '显示抽奖等动态' : '隐藏抽奖等动态' }}
                   </NuxtLink>
                 </nav>
