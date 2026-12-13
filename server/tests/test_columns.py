@@ -327,3 +327,45 @@ async def test_preview_keeps_active_edition_and_assigns_untagged_codes_once(clie
     assert active["total"] == 1
     upcoming = (await client.get("/api/columns?community=wuwa&column=wuwa:v4.1")).json()
     assert [c["code"] for c in upcoming["codes"]] == ["PREVIEW"]
+
+
+async def test_early_collaboration_does_not_archive_upcoming_release(client, session):
+    teaser = "联动将于4.8版本正式上线"
+    assert highlight_kind(teaser, None) is None
+    await _item(session, 85, teaser)
+    await _item(session, 80, "4.8版本前瞻特别节目预告")
+    previous = await _item(session, 44, "4.7版本前瞻")
+    await _item(session, 43, "4.7版本PV")
+    await _item(session, 40, "4.7版本活动一览")
+    preview = await _item(session, 6, "4.8版本「新篇」前瞻特别节目")
+    await _item(session, 3, "4.8版本PV「新篇」")
+    await _item(session, 2, "4.8版本更新公告")
+    launch = utcnow() + timedelta(days=10)
+    session.add_all([
+        ContentSchedule(raw_content_id=previous.id, kind="maintenance", title="4.7版本更新维护",
+                        start_at=utcnow() - timedelta(days=30)),
+        ContentSchedule(raw_content_id=preview.id, kind="maintenance", title="4.8版本预下载开启",
+                        start_at=launch - timedelta(days=2)),
+        ContentSchedule(raw_content_id=preview.id, kind="maintenance", title="Version 4.8 Release", start_at=launch),
+        ContentSchedule(raw_content_id=preview.id, kind="activity", title="4.8版本上线", start_at=launch),
+    ])
+    await session.commit()
+    data = (await client.get("/api/columns?community=wuwa&column=wuwa:v4.8")).json()
+    current, upcoming = data["columns"]
+    assert current["status"] == "active" and current["end_at"] == launch.isoformat()
+    assert upcoming["subtitle"] == "新篇" and upcoming["status"] == "upcoming"
+    assert upcoming["launch_at"] == launch.isoformat() and data["total"] == 3
+    assert len(data["schedules"]) == 2
+    assert data["schedules"][1]["title"] == "4.8版本上线" and data["schedules"][1]["kind"] == "maintenance"
+
+
+async def test_chapter_trailer_matches_confirmed_edition_name(client, session):
+    await _item(session, 3, "《鸣潮：新篇》4.0版本前瞻通讯")
+    for number, name in [(2, "新篇"), (1, "其他角色")]:
+        title = f"《鸣潮：{name}》PV｜主题预告"
+        raw = await _item(session, number, title)
+        session.add(ContentVersion(raw_content_id=raw.id, version=2, title=title, text="4.0版本"))
+    await session.commit()
+    data = (await client.get("/api/columns?community=wuwa&topic=preview")).json()
+    assert data["columns"][0]["subtitle"] == "新篇"
+    assert [h["title"] for h in data["highlights"] if h["kind"] == "trailer"] == ["《鸣潮：新篇》PV｜主题预告"]

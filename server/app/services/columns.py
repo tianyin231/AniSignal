@@ -41,7 +41,7 @@ _SPECULATION = re.compile(r"猜测|预测|爆料|愚人节|代肝|价格表|全�
 _NOISE = re.compile(r"抽奖|中奖|获奖名单|开奖|giveaway|raffle|^\s*(?:\[[^\]]+\]\s*)+$|^[^\w]+$", re.I)
 _TOPICS = {
     "issue": r"修复|修正|已知问题|补偿|hotfix|known issues",
-    "preview": r"前瞻|特别节目|直播|预告|版本\s*PV|special program|preview|livestream|trailer",
+    "preview": r"前瞻|特别节目|直播|预告|(?:版本|》)\s*PV|special program|preview|livestream|trailer",
     "pool": r"卡池|祈愿|跃迁|唤取|招募|寻访|调频|banner",
     "activity": r"活动|签到|限时|events?\b",
     "update": r"更新|维护|停机|maintenance|patch notes|update\b",
@@ -113,7 +113,13 @@ async def _catalog(session: AsyncSession, community: str, blocks: Blocks) -> lis
     return catalog
 
 
-def _edition(game, tag, rows, now):
+def _cluster_start(dates, days):
+    # 取最密集发布期的首条，避免单条提前数月的联动消息或事后回顾改变整版窗口。
+    span = timedelta(days=days)
+    return dates[max(range(len(dates)), key=lambda i: bisect_right(dates, dates[i] + span) - i)]
+
+
+def _edition(game, tag, rows, now, launches):
     # 只用标题明确标注版号的发版信号定锚。缺失时回退到官方最密集的一周。
     official = [r for r in rows if not _SPECULATION.search(r.title or "")]
     if not official:
@@ -122,16 +128,12 @@ def _edition(game, tag, rows, now):
                if release_tag(r.title) == tag and not _NOISE.search(r.title)]
     core = [at for at, kind in signals if kind in ("preview", "trailer", "update")]
     updates = [at for at, kind in signals if kind == "update"]
-    if core:
-        anchor = min(core)
-    else:
-        dates = [r.at for r in official]
-        anchor = dates[max(range(len(dates)), key=lambda i: bisect_right(dates, dates[i] + timedelta(days=7)) - i)]
+    anchor = _cluster_start(core, 28) if core else _cluster_start([r.at for r in official], 7)
     start = anchor - timedelta(days=14 if core else 3)
     end = anchor + timedelta(days=70 if core else 21)
-    launch = min(updates, default=None)
-    if launch and launch >= end:
-        launch = None
+    launch = next((at for at in launches if start <= at < end), None)
+    if not launch:
+        launch = next((at for at in updates if start <= at < end), None)
     if not core or now >= end:
         status = "archived"
     elif launch and launch <= now:
@@ -146,8 +148,10 @@ def _edition(game, tag, rows, now):
 def _finalize(entry, rows, following):
     # 明确写明版号的预热允许与上版重叠。无版号福利与日程按相邻官方锚点互斥分配。
     if following:
-        if following["status"] != "upcoming" or entry["status"] == "upcoming":
+        archived = following["status"] != "upcoming" or entry["status"] == "upcoming"
+        if following["launch_at"] or archived:
             entry["end_at"] = min(entry["end_at"], following["launch_at"] or following["anchor"])
+        if archived:
             entry["status"] = "archived"
     official = [r for r in rows if entry["start_at"] <= r.at < entry["end_at"] and not _SPECULATION.search(r.title or "")]
     if not official:
@@ -173,8 +177,21 @@ async def _editions(session, games, allowed):
     for row in rows:
         if _EDITION.fullmatch(row.release_tag):
             groups[row.community, row.release_tag].append(row)
+    # 维护时间比公告发帖时间更接近上线节点，排除预下载和其他版本的日程。
+    launches = defaultdict(list)
+    schedules = await session.execute(
+        _visible(RawContent.community, ContentVersion.release_tag, ContentSchedule.start_at, ContentSchedule.title)
+        .join(ContentSchedule, ContentSchedule.raw_content_id == RawContent.id)
+        .where(RawContent.community.in_(games), _GAME, _OFFICIAL, *allowed,
+               ContentSchedule.community == RawContent.community, ContentSchedule.kind == "maintenance")
+        .order_by(ContentSchedule.start_at)
+    )
+    for game, tag, at, title in schedules:
+        if _launch_topic(title, tag):
+            launches[game, tag].append(at)
     now = utcnow()
-    entries = [entry for (game, tag), group in groups.items() if (entry := _edition(game, tag, group, now))]
+    entries = [entry for (game, tag), group in groups.items()
+               if (entry := _edition(game, tag, group, now, launches[game, tag]))]
     following = {}
     catalog = []
     for entry in sorted(entries, key=lambda e: e["anchor"], reverse=True):
@@ -222,6 +239,8 @@ def _features(rows, current):
         kind = None
         if release_tag(row.title) == current["name"]:
             kind = highlight_kind(row.title, release_name(row.title, current["name"]))
+        elif current.get("subtitle") and re.search(r"》\s*PV", row.title, re.I):
+            kind = highlight_kind(row.title, current["subtitle"])
         media = _media(row)
         if media["cover"]:
             rank = {"trailer": 0, "preview": 1, "update": 2}.get(kind, 3 if row.content_type == "video" else 4)
@@ -247,7 +266,14 @@ def _features(rows, current):
     return [picks[k] for k in ("update", "preview", "trailer", "events") if k in picks]
 
 
-async def _schedules(session, community, ids):
+def _launch_topic(title, tag):
+    if re.search(r"预下载|预安装|卡池|活动|祈愿|招募|签到|预售|pre[- ]?(?:install|download)", title, re.I):
+        return False
+    return (bool(re.search(rf"(?<![\d.]){re.escape(tag)}(?![\d.])", title))
+            and bool(re.search(r"版本.*(?:上线|开启|更新|维护)|version.*(?:launch|release|update)", title, re.I)))
+
+
+async def _schedules(session, community, ids, tag):
     rows = await session.scalars(
         select(ContentSchedule)
         .where(ContentSchedule.community == community, ContentSchedule.raw_content_id.in_(ids))
@@ -258,9 +284,9 @@ async def _schedules(session, community, ids):
         if row.kind == "raffle" or _NOISE.search(row.title) or (row.end_at and row.end_at < row.start_at):
             continue
         topic = schedule_topic(row.title, row.kind)
-        if row.kind == "maintenance" and not topic.startswith("version:") and re.search(r"更新维护|版本维护|update maintenance", row.title, re.I):
-            topic = "maintenance"
-        key = ((row.start_at + timedelta(hours=8)).date(), row.kind, topic)
+        if row.kind in ("maintenance", "activity") and _launch_topic(row.title, tag):
+            topic = "launch"
+        key = ((row.start_at + timedelta(hours=8)).date(), "maintenance" if topic == "launch" else row.kind, topic)
         item = schedule_entry(row, None)
         previous = entries.get(key)
         if previous:
@@ -268,6 +294,8 @@ async def _schedules(session, community, ids):
                 item, previous = previous, item
             if not item["end_at"] and previous["end_at"]:
                 item.update(start_at=previous["start_at"], end_at=previous["end_at"], all_day=previous["all_day"])
+            if previous["kind"] == "maintenance":
+                item["kind"] = "maintenance"
         entries[key] = item
     now = utcnow()
 
@@ -366,7 +394,7 @@ async def _version_data(session, current, scope, result, channel, topic, quiet):
         association = or_(association, and_(ContentVersion.release_tag.is_(None),
                           _PUBLISHED >= current["window_start"], _PUBLISHED < current["window_end"]))
     ids = _visible(RawContent.id).where(*scope, _GAME_SOURCE, association)
-    result["schedules"] = await _schedules(session, game, ids.where(_OFFICIAL))
+    result["schedules"] = await _schedules(session, game, ids.where(_OFFICIAL), current["name"])
     result["codes"] = await public_redeem_codes(session, RawContent.id.in_(ids),
                                                 include_expired=current["status"] == "archived")
     return _matching_ids(rows, channel, topic, quiet, revised), revisions

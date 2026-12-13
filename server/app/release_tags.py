@@ -85,7 +85,7 @@ def prefer_localized(previous: str | None, candidate: str) -> bool:
 
 
 _HIGHLIGHTS = {
-    "update": re.compile(r"版本(?:正式上线|现已上线)|版本更新(?:维护|公告|说明|内容|详情|介绍|一览|$)|更新维护公告|版本维护公告|patch notes|version [\d.]+\s+update (?:details|announcement)", re.I),
+    "update": re.compile(r"(?<![于在\d.])\d+\.\d+\s*版本(?:正式上线|现已上线)|版本更新(?:维护|公告|说明|内容|详情|介绍|一览|$)|更新维护公告|版本维护公告|patch notes|version [\d.]+\s+update (?:details|announcement)", re.I),
     "preview": re.compile(r"版本(?:内容)?前瞻|前瞻特别节目|版本特别节目|special program|version preview|version [\d.]+ update preview", re.I),
     "trailer": re.compile(r"(?:年度篇章|版本)\s*(?:PV|预告片)(?!\s*(?:音乐|主题曲|原声|曲|OST|BGM))|version [\d.]+.*?trailer", re.I),
     "events": re.compile(r"版本活动(?:一览|总览|汇总|速递|日历)|活动日历", re.I),
@@ -97,6 +97,8 @@ def highlight_kind(title: str, name: str | None) -> str | None:
     title = unicodedata.normalize("NFKC", title)
     if name:
         escaped = re.escape(unicodedata.normalize("NFKC", name))
+        # 年度篇章 PV 常仅在正文标注版号，标题须与本版已确认的篇章名完整匹配。
+        title = re.sub(rf"《[^》:\n]+:\s*{escaped}》\s*(?=PV)", "版本", title, flags=re.I)
         title = re.sub(rf'[「『“"《]\s*{escaped}\s*[」』”"》]', '', title)
     title = re.sub(r"《[^》\n]+[:：][^》\n]+》", "", title)
     title = re.sub(r"版本\s*(?:年度篇章|新篇章)?\s*", "版本", title)
