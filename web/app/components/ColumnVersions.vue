@@ -2,13 +2,14 @@
 import { ChevronLeft, ChevronRight, Library, PanelsTopLeft, Search, X } from 'lucide-vue-next'
 import { channelThemeClass } from '~/composables/useGameSection'
 import { fmtTime } from '~/utils/admin-types'
-import { releaseGroups, type ColumnEntry } from '~/utils/columns'
+import { EDITION_STATUS } from '~/utils/lexicon'
+import { editionDates, releaseGroups, type ColumnEntry } from '~/utils/columns'
 
 const props = defineProps<{ columns: ColumnEntry[], current: ColumnEntry, scope: string }>()
 const { allCommunities } = useGameSection()
 const labels = computed(() => new Map(allCommunities.value.map(c => [c.key, c.label])))
 const editions = computed(() => releaseGroups(props.columns, labels.value))
-const sameGame = computed(() => editions.value.get(props.current.community) || [])
+const sameGame = computed(() => (editions.value.get(props.current.community) || []).filter(c => !c.sparse || c.key === props.current.key))
 const source = computed(() => props.columns.find(c => c.kind === 'source'))
 const to = (c: ColumnEntry) => ({ path: '/columns', query: { community: props.scope, column: c.key } })
 const dialog = ref<HTMLDialogElement>()
@@ -51,7 +52,14 @@ watch(() => props.current.key, revealCurrent, { flush: 'post' })
 </script>
 
 <template>
-  <div class="flex items-center gap-1 px-2 sm:gap-4 sm:px-5">
+  <nav v-if="scope === 'all' && editions.size > 1" aria-label="切换游戏" class="flex gap-1 overflow-x-auto border-b border-line-soft mr-14 px-3 py-2 sm:mr-32">
+    <NuxtLink v-for="[game, entries] in editions" :key="game" :to="to(entries[0]!)"
+      class="shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-semibold"
+      :class="game === current.community ? 'bg-accent-soft text-accent-ink' : 'text-muted hover:bg-chip'">
+      {{ labels.get(game) || game }}
+    </NuxtLink>
+  </nav>
+  <div class="flex items-center gap-1 px-2 sm:gap-4 sm:px-5" :class="{ 'pr-16 sm:pr-36': scope !== 'all' || editions.size < 2 }">
     <button
       type="button" class="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg px-2 text-[13px] font-semibold text-ink-2 hover:bg-chip sm:px-3 sm:text-sm"
       aria-haspopup="dialog" aria-controls="edition-dialog" @click="dialog?.showModal()"
@@ -70,7 +78,11 @@ watch(() => props.current.key, revealCurrent, { flush: 'post' })
           :class="c.key === current.key ? 'font-bold text-accent-ink after:absolute after:inset-x-[20%] after:bottom-0 after:h-[3px] after:rounded-t-full after:bg-accent' : 'text-muted hover:bg-chip/60 hover:text-ink'"
           :aria-current="c.key === current.key ? 'page' : undefined"
           :aria-label="c.name + ' 版本 ' + (c.subtitle || '')" :title="c.subtitle || fmtTime(c.last_at).slice(0, 10)"
-        >{{ c.name }}</NuxtLink>
+        >
+          {{ c.name }}
+          <span v-if="c.status && c.status !== 'archived'" class="ml-1.5 whitespace-nowrap text-xs">{{ EDITION_STATUS[c.status] }}</span>
+          <span v-else-if="c.subtitle" class="ml-1.5 max-w-24 truncate text-xs">{{ c.subtitle }}</span>
+        </NuxtLink>
       </nav>
       <button v-if="canScroll" type="button" aria-label="向右翻阅版本" :disabled="atEnd" class="grid size-7 shrink-0 place-items-center rounded-lg text-muted hover:bg-chip sm:size-8" @click="scroll(1)">
         <ChevronRight :size="17" aria-hidden="true" />
@@ -101,19 +113,23 @@ watch(() => props.current.key, revealCurrent, { flush: 'post' })
             <h3 class="mb-2 flex items-center gap-2 text-sm font-bold">
               <span class="size-2 rounded-full bg-accent" aria-hidden="true" />{{ labels.get(game) || game }}
             </h3>
-            <div class="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-              <NuxtLink
-                v-for="c in entries" :key="c.key" :to="to(c)" class="min-w-0 rounded-[10px] px-3 py-2 text-left"
-                :aria-current="current.key === c.key ? 'page' : undefined"
-                :class="current.key === c.key ? 'bg-accent-soft text-accent-ink' : 'bg-chip/50 text-ink hover:bg-chip'"
-                @click="dialog?.close()"
-              >
-                <span class="flex flex-wrap items-baseline justify-between gap-1">
-                  <strong class="num text-base">{{ c.name }}</strong><span class="text-xs text-muted">{{ c.count }} 条</span>
-                </span>
-                <span class="mt-1 block truncate text-xs" :title="c.subtitle">{{ c.subtitle || fmtTime(c.last_at).slice(0, 10) }}</span>
-              </NuxtLink>
-            </div>
+            <template v-for="sparse in [false, true]" :key="String(sparse)">
+              <h4 v-if="sparse && entries.some(c => c.sparse)" class="my-2 text-xs font-semibold text-muted">早期归档 · 零散记录</h4>
+              <div class="grid gap-1.5 sm:grid-cols-2">
+                <NuxtLink
+                  v-for="c in entries.filter(c => !!c.sparse === sparse)" :key="c.key" :to="to(c)" class="min-w-0 rounded-[10px] px-3 py-2 text-left"
+                  :aria-current="current.key === c.key ? 'page' : undefined"
+                  :class="current.key === c.key ? 'bg-accent-soft text-accent-ink' : 'bg-chip/50 text-ink hover:bg-chip'"
+                  @click="dialog?.close()"
+                >
+                  <span class="flex flex-wrap items-baseline justify-between gap-1">
+                    <strong class="num text-base">{{ c.name }}</strong><span class="text-xs text-muted">{{ c.sparse ? "零散记录" : "主要版本" }} · {{ c.count }} 条</span>
+                  </span>
+                  <span v-if="c.subtitle" class="mt-1 block truncate text-xs" :title="c.subtitle">{{ c.subtitle }}</span>
+                  <span class="mt-1 block text-xs tabular-nums text-muted">{{ editionDates(c) }}</span>
+                </NuxtLink>
+              </div>
+            </template>
           </section>
           <p v-if="!results.size" class="py-8 text-center text-sm text-muted" role="status">没有匹配的版本</p>
         </div>

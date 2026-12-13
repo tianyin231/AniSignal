@@ -344,3 +344,9 @@ export const WEBHOOK_MODE_LABELS: Record<string, string> = {
   revisions: '仅官方原文修订',
   reports: '仅接收周期报告',
 }
+
+export const EDITION_STATUS = { active: '进行中', upcoming: '前瞻预热', archived: '已归档' }
+export const EDITION_HIGHLIGHTS = { update: '更新公告', preview: '版本前瞻', trailer: '版本 PV', events: '活动一览' }
+export const COLUMN_TOPICS = {
+  all: '全部类型', update: '更新维护', preview: '前瞻预告', pool: '卡池', activity: '活动', issue: '问题处理', revision: '原文修订',
+}

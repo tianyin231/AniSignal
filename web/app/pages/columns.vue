@@ -4,7 +4,7 @@ import { channelThemeClass, communityHomeTo } from '~/composables/useGameSection
 import { fmtTime } from '~/utils/admin-types'
 import { copyText } from '~/utils/clipboard'
 import type { ColumnArchive } from '~/utils/columns'
-import { platformLabel, TARGET_TYPE_LABELS } from '~/utils/lexicon'
+import { COLUMN_TOPICS, platformLabel, TARGET_TYPE_LABELS } from '~/utils/lexicon'
 
 const route = useRoute()
 const router = useRouter()
@@ -33,9 +33,12 @@ async function toggleSearch() {
     findTitles('')
   }
 }
+const topic = computed(() => Object.hasOwn(COLUMN_TOPICS, String(route.query.topic)) ? String(route.query.topic) : 'all')
+const quiet = computed(() => route.query.noise !== 'show' && !keyword.value)
 const query = computed(() => ({
   community: scope.value,
   column: String(route.query.column || '') || undefined,
+  topic: topic.value, quiet: quiet.value,
   q: keyword.value || undefined,
   channel: ['official', 'community'].includes(String(route.query.tab)) ? String(route.query.tab) : 'all',
   order: order.value, limit: pageSize, offset: (page.value - 1) * pageSize,
@@ -76,9 +79,10 @@ useSeoMeta({
   description: '按版本回看官方公告、前瞻、活动日程和社区动态，按来源查阅网页修订、文章和项目发版。',
 })
 
-const location = (key: string, sort = order.value, number = 1, term = keyword.value) => ({
+const location = (key: string, sort = order.value, number = 1, term = keyword.value, category = topic.value, showNoise = route.query.noise === 'show') => ({
   path: '/columns',
   query: { community: scope.value, column: current.value?.key, tab: key === 'all' ? undefined : key,
+    topic: category === 'all' ? undefined : category, noise: showNoise ? 'show' : undefined,
     q: ['schedule', 'codes'].includes(key) ? undefined : term || undefined,
     order: sort === 'asc' ? sort : undefined, page: number > 1 ? String(number) : undefined },
 })
@@ -95,7 +99,7 @@ async function goPage(number: number) {
 const shareLabel = ref('复制链接')
 let shareTimer: ReturnType<typeof setTimeout> | undefined
 async function share() {
-  const url = new URL(router.resolve(location('all', 'desc', 1, '')).href, window.location.href)
+  const url = new URL(router.resolve(location('all', 'desc', 1, '', 'all', false)).href, window.location.href)
   shareLabel.value = await copyText(url.href) ? '已复制' : '复制失败'
   clearTimeout(shareTimer)
   shareTimer = setTimeout(() => { shareLabel.value = '复制链接' }, 2000)
@@ -122,10 +126,10 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
     >
       <ColumnDirectory v-if="!version" :columns="data.columns" :current="current" :scope="scope" />
       <div class="min-w-0 space-y-4 lg:space-y-5">
-        <section class="panel relative overflow-hidden" aria-labelledby="column-title">
+        <section class="panel wall-surface relative overflow-hidden" aria-labelledby="column-title">
           <template v-if="version">
-            <ColumnCover :entry="current" :game="section?.label || current.community" :highlights="data.highlights" />
             <ColumnVersions :columns="data.columns" :current="current" :scope="scope" />
+            <ColumnCover :key="current.key" :entry="current" :game="section?.label || current.community" :highlights="data.highlights" />
           </template>
           <template v-else>
             <header class="p-5 pr-16 sm:p-6 sm:pr-36">
@@ -152,12 +156,12 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
             </div>
           </template>
           <button
-            type="button" class="absolute top-3 right-3 flex h-9 items-center gap-1.5 rounded-[10px] px-2.5 text-xs font-medium transition-colors sm:top-5 sm:right-5"
-            :class="version ? 'dark border border-ink/15 bg-canvas/60 text-ink backdrop-blur-md hover:bg-card' : 'bg-chip text-ink-2 hover:text-brand-ink'"
+            type="button" class="absolute top-1.5 right-2 flex h-9 items-center gap-1.5 rounded-[10px] px-2.5 text-xs font-medium transition-colors sm:right-4"
+            :class="['bg-chip text-ink-2 hover:text-brand-ink', { 'sm:top-5': !version }]"
             :aria-label="shareLabel" :title="shareLabel" @click="share"
           >
             <component :is="shareLabel === '已复制' ? Check : Link2" :size="16" aria-hidden="true" />
-            <span aria-live="polite" :class="{ 'sr-only sm:not-sr-only': shareLabel === '复制链接' }">{{ shareLabel }}</span>
+            <span aria-live="polite" class="sr-only sm:not-sr-only">{{ shareLabel }}</span>
           </button>
         </section>
 
@@ -168,6 +172,22 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
         />
         <div v-if="!singlePage" ref="archive" class="grid grid-cols-1 items-start gap-5 scroll-mt-28" :class="{ 'lg:grid-cols-[minmax(0,1fr)_320px] xl:grid-cols-[minmax(0,1fr)_344px]': sideVisible }">
           <div class="min-w-0 space-y-4">
+            <section v-if="timeline && data.events.length" class="panel divide-y divide-line-soft px-5">
+              <h2 class="py-3 text-base font-bold text-ink">本版要点</h2>
+              <NuxtLink v-for="event in data.events" :key="event.id" :to="'/events/' + event.id" class="group block py-3 text-sm [overflow-wrap:anywhere]">
+                <div class="flex flex-wrap items-center gap-2 font-semibold text-ink group-hover:text-brand-ink">
+                  <span v-if="event.status_label" class="rounded bg-accent-soft px-1.5 py-0.5 text-xs text-accent-ink">{{ event.status_label }}</span>
+                  {{ event.title }}
+                  <span v-if="event.has_source_revision" class="whitespace-nowrap rounded bg-brand-soft px-1.5 text-xs text-brand-ink">官方原文修订</span>
+                </div>
+                <p v-if="event.conclusion || event.summary" class="mt-1 line-clamp-2 leading-relaxed text-ink-2">{{ event.conclusion || event.summary }}</p>
+                <dl v-if="event.facts.length" class="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[13px]">
+                  <div v-for="fact in event.facts.slice(0, 3)" :key="fact.label" class="flex min-w-0 gap-2">
+                    <dt class="text-muted">{{ fact.label }}</dt><dd class="font-medium text-ink">{{ fact.value }}</dd>
+                  </div>
+                </dl>
+              </NuxtLink>
+            </section>
             <section class="panel overflow-hidden" aria-labelledby="archive-title">
               <div class="flex min-h-14 items-center justify-between gap-1 px-2 py-2 sm:gap-3 sm:px-5" :class="{ 'border-b border-line-soft': timeline }">
                 <h2 id="archive-title" class="shrink-0 pl-1 text-base font-bold text-ink" :class="{ 'max-sm:sr-only': tabs.length > 1 }">
@@ -203,6 +223,14 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
                 </div>
               </div>
               <template v-if="timeline">
+                <nav v-if="version" aria-label="内容类型" class="flex flex-wrap items-center gap-1 border-b border-line-soft px-3 py-2 text-[13px] sm:px-5">
+                  <NuxtLink v-for="(label, key) in COLUMN_TOPICS" :key="key" :to="location(tab, order, 1, keyword, key)"
+                    class="whitespace-nowrap rounded-lg px-2 py-1.5" :aria-current="topic === key ? 'page' : undefined"
+                    :class="topic === key ? 'bg-chip font-semibold text-ink' : 'text-muted hover:text-brand-ink'">{{ label }}</NuxtLink>
+                  <NuxtLink v-if="!keyword" class="ml-auto whitespace-nowrap px-2 py-1.5 text-accent-ink" :to="location(tab, order, 1, keyword, topic, quiet)">
+                    {{ quiet ? '显示抽奖等动态' : '隐藏抽奖等动态' }}
+                  </NuxtLink>
+                </nav>
                 <form v-if="searchOpen" role="search" class="flex items-center gap-2 border-b border-line-soft px-4 py-3 sm:px-6" @submit.prevent="findTitles(search)" @keydown.esc="toggleSearch">
                   <div class="relative min-w-0 flex-1">
                     <input ref="searchInput" v-model="search" type="text" maxlength="100" placeholder="搜索本栏标题" aria-label="搜索本栏标题" class="input h-9 w-full pr-9 text-[13px]">
@@ -215,6 +243,7 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
                 </form>
                 <ColumnTimeline v-if="data.items.length" :items="data.items" :version="version" />
                 <p v-else-if="keyword && !data.total" class="p-8 text-center text-sm text-muted">本栏没有匹配的标题</p>
+                <p v-else-if="!data.total" class="p-8 text-center text-sm text-muted">暂无符合条件的动态</p>
                 <p v-else class="p-8 text-center text-sm text-muted">
                   此页暂无记录<NuxtLink class="link ml-2" :to="location('all')">返回第一页</NuxtLink>
                 </p>
@@ -226,11 +255,11 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
               </template>
             </section>
             <ColumnSchedule v-if="tab === 'schedule'" :key="current.key" :entries="data.schedules" />
-            <CodesCard v-else-if="tab === 'codes'" :key="current.key" :codes="data.codes" compact />
+            <ColumnCodes v-else-if="tab === 'codes'" :key="current.key" :codes="data.codes" />
           </div>
           <aside v-if="sideVisible" class="hidden min-w-0 space-y-5 lg:block" aria-label="日程与兑换码">
+            <ColumnCodes v-if="data.codes.length" :key="current.key" :codes="data.codes" />
             <ColumnSchedule v-if="data.schedules.length" :key="current.key" :entries="data.schedules" />
-            <CodesCard v-if="data.codes.length" :key="current.key" :codes="data.codes" compact />
           </aside>
         </div>
       </div>

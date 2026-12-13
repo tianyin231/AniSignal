@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { columnDays, releaseGroups, versionLabel, type ColumnEntry, type ColumnItem } from '../app/utils/columns.ts'
+import { editionDates, scheduleStatus, columnDays, releaseGroups, versionLabel, type ColumnEntry, type ColumnItem } from '../app/utils/columns.ts'
 
 test('往期版本按游戏隔离，按版号排序并支持游戏名、版号与版本名组合检索', () => {
   const labels = new Map([['wuwa', '鸣潮'], ['hsr', '崩坏星穹铁道']])
@@ -39,4 +39,28 @@ test('版本内容标签区分官方公告和社区解读', () => {
   assert.equal(official('4.8版本限时唤取活动'), '卡池')
   assert.equal(official('4.8版本更新公告'), '更新维护')
   assert.equal(versionLabel({ title: '4.8版本更新公告解读', official: false }), '社区')
+})
+
+test('主版本优先，隔离零散记录和官方日期区间', () => {
+  const items = [
+    { kind: 'version', community: 'wuwa', name: '5.5', sparse: true },
+    { kind: 'version', community: 'wuwa', name: '4.8', status: 'active', first_at: '2026-01-01T16:00:00', last_at: '2026-01-03T16:00:00' },
+    { kind: 'version', community: 'wuwa', name: '4.9', status: 'archived' },
+  ] as ColumnEntry[]
+  assert.deepEqual(releaseGroups(items, new Map()).get('wuwa')?.map(c => c.name), ['4.8', '4.9', '5.5'])
+  assert.equal(editionDates(items[1]!), '2026/01/02 – 01/04')
+})
+
+test('日程倒计时、截止、全天和未知结束时间', () => {
+  const now = Date.now()
+  const status = (start: number, end?: number, kind = 'activity', all_day = false) => scheduleStatus({
+    start_at: new Date(now + start).toISOString(), end_at: end == null ? null : new Date(now + end).toISOString(),
+    kind, all_day, id: 1, content_id: 1, delayed: false, url: null, title: '活动',
+  }, now)
+  assert.equal(status(3600000), '1时后')
+  assert.equal(status(-100, 100), '进行中')
+  assert.equal(status(-100, -1), '已结束')
+  assert.equal(status(-100), '已开始')
+  assert.equal(status(0, undefined, 'deadline'), '已截止')
+  assert.equal(status(0, undefined, 'activity', true), '进行中')
 })

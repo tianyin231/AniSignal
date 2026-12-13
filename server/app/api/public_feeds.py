@@ -38,6 +38,8 @@ async def columns(
     column: str | None = Query(default=None, min_length=1, max_length=48),
     q: str = Query(default="", max_length=100),
     channel: Literal["all", "official", "community"] = "all",
+    topic: Literal["all", "update", "preview", "pool", "activity", "issue", "revision"] = "all",
+    quiet: bool = False,
     order: Literal["asc", "desc"] = "desc",
     limit: int = Query(default=30, ge=1, le=60),
     offset: int = Query(default=0, ge=0, le=MAX_PUBLIC_OFFSET),
@@ -45,7 +47,7 @@ async def columns(
 ):
     archive = await column_archive(
         session, community, request_blocks(request).scoped(community), column=column,
-        channel=channel, order=order, offset=offset, limit=limit, q=q.strip(),
+        channel=channel, topic=topic, quiet=quiet, order=order, offset=offset, limit=limit, q=q.strip(),
     )
     if archive is None:
         raise HTTPException(404, "专栏不存在或当前不可见")

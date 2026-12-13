@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import create_engine, text
 
 from app.clock import utcnow
-from app.models import ContentSchedule, ContentVersion, Event, Evidence, RawContent, RedeemCode, Source
+from app.models import ContentSchedule, ContentVersion, Event, Evidence, MetricSnapshot, RawContent, RedeemCode, Source
 from app.release_tags import backfill_release_tags, highlight_kind, release_name, release_tag
 from app.services.ingest import ingest_items
 
@@ -226,3 +226,104 @@ async def test_game_site_requires_official_list_or_feed_for_version(client, sess
     columns = (await client.get("/api/columns?community=wuwa")).json()["columns"]
     assert {c["name"] for c in columns if c["kind"] == "version"} == {"3.1", "3.2"}
     assert len([c for c in columns if c["kind"] == "source"]) == 3
+
+
+@pytest.mark.parametrize("title, name, kind", [
+    ("Version 3.5: Blade of Past Resounds", "Blade of Past Resounds", None),
+    ("3.5版本PV《鸣潮：破晓》", "破晓", "trailer"),
+    ("《鸣潮：破晓》3.5版本更新公告", "破晓", "update"),
+    ("3.5版本年度篇章「破晓」PV", "破晓", "trailer"),
+])
+def test_edition_names(title, name, kind):
+    assert release_name(title, "3.5") == name
+    assert highlight_kind(title, name) == kind
+
+
+async def test_windows_noise_and_sparse_records(client, session):
+    await _item(session, 1, "爱弥斯 v0.1 模型")
+    await _item(session, 2, "3.3.1版本兼容公告")
+    await _item(session, 3, "5.5版本预测")
+    await _item(session, 4, "5.0版本配置要求")
+    await _item(session, 5, "3.5版本更新公告")
+    await _item(session, 6, "3.5版本PV")
+    await _item(session, 7, "3.5版本前瞻")
+    await _item(session, 8, "3.5版本互动抽奖")
+    old = await _item(session, 130, "3.4版本更新公告")
+    await _item(session, 9, "3.4版本攻略", official=False)
+    await _item(session, 10, "3.4版本复刻回顾")
+    post = await _item(session, 11, "盘点", official=False)
+    session.add(ContentVersion(raw_content_id=post.id, version=2, title="盘点", text="上次 3.4版本的内容"))
+    session.add(RedeemCode(raw_content_id=old.id, code="HISTORY", expires_at=utcnow() - timedelta(days=120)))
+    await session.commit()
+    data = (await client.get("/api/columns?community=wuwa&quiet=true")).json()
+    assert data["current"] == "wuwa:v3.5" and data["total"] == 3
+    assert {c["name"] for c in data["columns"] if not c["sparse"]} == {"3.5"}
+    assert not {"0.1", "3.3.1", "5.5"} & {c["name"] for c in data["columns"]}
+    data = (await client.get("/api/columns?community=wuwa&column=wuwa:v3.4")).json()
+    entry = next(c for c in data["columns"] if c["key"] == data["current"])
+    assert entry["status"] == "archived" and entry["count"] == data["total"] == 1
+    assert entry["last_at"] == old.published_at.isoformat()
+    assert [(c["code"], c["expired"]) for c in data["codes"]] == [("HISTORY", True)]
+
+
+async def test_window_benefits_and_rich_features(client, session):
+    en = await _item(session, 2, 'Version 4.0 Trailer: "Dawn"', platform="youtube")
+    poster = "https://example.com/cover.jpg"
+    session.add(ContentVersion(raw_content_id=en.id, version=2, title='Version 4.0 Trailer: "Dawn"',
+                               normalized_json={"media": [poster]}))
+    cn = await _item(session, 1, "4.0版本PV《鸣潮：黎明》")
+    session.add(ContentVersion(raw_content_id=cn.id, version=2, title="4.0版本PV《鸣潮：黎明》", text="全新区域现已开放"))
+    await _item(session, 5, "4.0版本更新公告")
+    benefit = await _item(session, 3, "直播福利")
+    foreign = await _item(session, 4, "直播福利", community="hsr")
+    event = Event(community="wuwa", title="新区域", category="version_update", conclusion="已开放",
+                  facts=[{"label": "区域", "value": "海岸"}])
+    session.add(event)
+    await session.flush()
+    now = utcnow().replace(hour=3)
+    session.add_all([
+        MetricSnapshot(raw_content_id=cn.id, metrics={"view": 120, "like": 9}),
+        Evidence(event_id=event.id, raw_content_id=cn.id),
+        RedeemCode(raw_content_id=benefit.id, code="BONUS"),
+        RedeemCode(raw_content_id=foreign.id, community="hsr", code="OTHER"),
+        ContentSchedule(raw_content_id=en.id, kind="maintenance", title="Version 4.0 Update",
+                        start_at=now, end_at=now + timedelta(hours=5)),
+        ContentSchedule(raw_content_id=benefit.id, kind="maintenance", title="4.0版本更新", start_at=now + timedelta(hours=1)),
+        ContentSchedule(raw_content_id=cn.id, kind="raffle", title="抽奖", start_at=now),
+    ])
+    await session.commit()
+    data = (await client.get("/api/columns?community=all&topic=preview&limit=1")).json()
+    assert data["columns"][0]["subtitle"] == "黎明"
+    assert data["total"] == 2 and data["items"][0]["metrics"]["like"] == 9
+    assert data["items"][0]["excerpt"] == "全新区域现已开放"
+    assert data["events"][0]["facts"] == event.facts and data["items"][0]["event_summary"] == "已开放"
+    trailer = next(h for h in data["highlights"] if h["kind"] == "trailer")
+    assert trailer["id"] == cn.id and trailer["cover"] == poster and trailer["cover_platform"] == "youtube"
+    assert [c["code"] for c in data["codes"]] == ["BONUS"]
+    assert [s["title"] for s in data["schedules"]] == ["4.0版本更新"] and data["schedules"][0]["end_at"]
+    en.hidden = True
+    other = await _item(session, 6, "4.0版本美术展示")
+    session.add(ContentVersion(raw_content_id=other.id, version=2, title="4.0版本美术展示",
+                               normalized_json={"media": ["javascript:void(0)", poster]}))
+    await session.commit()
+    data = (await client.get("/api/columns?community=wuwa")).json()
+    assert data["columns"][0]["covers"] == [{"platform": "bilibili", "cover": poster}]
+
+
+async def test_preview_keeps_active_edition_and_assigns_untagged_codes_once(client, session):
+    await _item(session, 35, "《鸣潮》4.0版本更新公告")
+    await _item(session, 34, "4.0版本活动一览")
+    await _item(session, 2, "4.0版本问题修复")
+    await _item(session, 6, "4.1版本前瞻")
+    await _item(session, 5, "4.1版本PV")
+    await _item(session, 4, "4.1版本特别节目")
+    benefit = await _item(session, 3, "直播福利")
+    session.add(RedeemCode(raw_content_id=benefit.id, code="PREVIEW"))
+    await session.commit()
+    active = (await client.get("/api/columns?community=wuwa&topic=issue")).json()
+    assert active["current"] == "wuwa:v4.0" and not active["codes"]
+    assert [c["status"] for c in active["columns"]] == ["active", "upcoming"]
+    assert "subtitle" not in active["columns"][0]
+    assert active["total"] == 1
+    upcoming = (await client.get("/api/columns?community=wuwa&column=wuwa:v4.1")).json()
+    assert [c["code"] for c in upcoming["codes"]] == ["PREVIEW"]

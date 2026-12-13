@@ -41,6 +41,7 @@ from app.schemas.api import (
 )
 from app.services.hidden_communities import request_blocks
 from app.services.columns import content_column
+from app.services.content_preview import excerpt as _excerpt, latest_metrics as _latest_metrics
 from app.services.html import sanitize_html as _sanitize_html
 from app.services.public_cache import (
     CACHE_PREFIX,
@@ -54,7 +55,6 @@ from app.services.public_cache import (
 
 router = APIRouter(prefix="/api")
 
-_EXCERPT_LEN = 140
 
 # 公开列表的分页上界：深分页在 MySQL 里是「先扫再丢」，一个无鉴权请求就能触发
 # 数十万行扫描。10000 足够覆盖正常浏览（前端最多到 334 页 × 30），再深请用筛选。
@@ -460,39 +460,6 @@ async def list_contents(
         )
         return await cached_model(cache, cache_key, PUBLIC_CACHE_SECONDS, PublicContentList, _build_list_response)
     return await _build_list_response()
-
-
-async def _latest_metrics(session: AsyncSession, content_ids: list[int]) -> dict[int, dict]:
-    from app.models import MetricSnapshot
-
-    if not content_ids:
-        return {}
-    latest_sq = (
-        select(
-            MetricSnapshot.raw_content_id.label("raw_content_id"),
-            func.max(MetricSnapshot.id).label("snapshot_id"),
-        )
-        .where(MetricSnapshot.raw_content_id.in_(content_ids))
-        .group_by(MetricSnapshot.raw_content_id)
-        .subquery()
-    )
-    rows = await session.execute(
-        select(MetricSnapshot).join(
-            latest_sq, MetricSnapshot.id == latest_sq.c.snapshot_id
-        )
-    )
-    return {snapshot.raw_content_id: snapshot.metrics for snapshot in rows.scalars()}
-
-
-def _excerpt(text: str) -> str | None:
-    text = (text or "").strip()
-    if not text:
-        return None
-    if "<" in text and ">" in text:
-        import bleach
-
-        text = bleach.clean(text, tags=[], strip=True).strip()
-    return text[:_EXCERPT_LEN] + ("…" if len(text) > _EXCERPT_LEN else "")
 
 
 def public_site_base(request: Request | None = None) -> str:

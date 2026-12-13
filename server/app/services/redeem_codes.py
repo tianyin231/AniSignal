@@ -224,13 +224,16 @@ def active_redeem_code_conditions(now: datetime | None = None) -> list:
     ]
 
 
-async def public_redeem_codes(session: AsyncSession, *conditions) -> list[dict]:
+async def public_redeem_codes(session: AsyncSession, *conditions, include_expired: bool = False) -> list[dict]:
     """日历和版本专栏共用有效期、来源排序及公开字段。"""
+    now = utcnow()
+    valid = and_(*active_redeem_code_conditions(now))
+    expired = and_(RedeemCode.status == "active", RawContent.hidden.is_(False), RedeemCode.expires_at <= now)
     rows = await session.execute(
         select(RedeemCode, RawContent.url, RawContent.published_at)
         .join(RawContent, RawContent.id == RedeemCode.raw_content_id)
-        .where(*active_redeem_code_conditions(), RedeemCode.community == RawContent.community, *conditions)
-        .order_by((RedeemCode.source_kind == "official").desc(), RedeemCode.source_count.desc(),
+        .where(or_(valid, expired) if include_expired else valid, RedeemCode.community == RawContent.community, *conditions)
+        .order_by(valid.desc(), (RedeemCode.source_kind == "official").desc(), RedeemCode.source_count.desc(),
                   RedeemCode.created_at.desc())
         .limit(40)
     )
@@ -241,6 +244,7 @@ async def public_redeem_codes(session: AsyncSession, *conditions) -> list[dict]:
             "source_kind": code.source_kind or "official", "source_count": code.source_count or 1,
             "server": code.server, "reward": code.reward, "expiry_estimated": bool(code.expiry_estimated),
             "url": safe_link(url),
+            **({"expired": bool(code.expires_at and code.expires_at <= now)} if include_expired else {}),
         }
         for code, url, published_at in rows
     ]

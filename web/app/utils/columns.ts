@@ -1,4 +1,6 @@
 import type { CalendarEntry, RedeemCodeDto } from '../composables/usePublicApi'
+import { fmtRemaining, toTimestamp } from './schedule.ts'
+import { COLUMN_TOPICS, type EDITION_STATUS } from './lexicon.ts'
 import { fmtTime } from './admin-types.ts'
 
 export interface ColumnEntry {
@@ -7,6 +9,13 @@ export interface ColumnEntry {
   kind: 'version' | 'source'
   name: string
   subtitle?: string
+  status?: keyof typeof EDITION_STATUS
+  sparse?: boolean
+  launch_at?: string | null
+  end_at?: string
+  covers?: { cover: string, platform: string }[]
+  revision_count?: number
+  activity_count?: number
   platform?: string
   count: number
   official?: number
@@ -14,18 +23,28 @@ export interface ColumnEntry {
   last_at: string
 }
 
-export interface ColumnHighlight {
+interface ColumnMedia {
+  at: string
+  cover: string | null
+  media_count: number
+  excerpt: string | null
+}
+
+export interface ColumnHighlight extends ColumnMedia {
   kind: 'update' | 'preview' | 'trailer' | 'events'
   id: number
   title: string
   platform: string
-  cover: string | null
+  cover_platform: string
 }
 
-export interface ColumnItem {
+export interface ColumnItem extends ColumnMedia {
+  topic: keyof typeof COLUMN_TOPICS | 'other'
+  low_signal: boolean
+  event_summary: string | null
+  metrics: { view?: number, like?: number, reply?: number } | null
   id: number
   title: string
-  at: string
   platform: string
   content_type: string
   source: string | null
@@ -45,11 +64,15 @@ export interface ColumnArchive {
   items: ColumnItem[]
   total: number
   schedules: CalendarEntry[]
-  codes: RedeemCodeDto[]
+  codes: (RedeemCodeDto & { expired?: boolean })[]
+  events: {
+    id: number, title: string, category: string, summary: string | null, conclusion: string | null,
+    status_label: string | null, facts: { label: string, value: string }[], has_source_revision: boolean
+  }[]
   highlights: ColumnHighlight[]
 }
 
-/** 往期按同一游戏的版号逐段比较，补发旧版公告不会打乱版序。 */
+/** 优先展示主要版本和当期版本。同一状态按官方日期排序，旧接口缺日期时按版号回退。 */
 export function releaseGroups(columns: ColumnEntry[], labels: Map<string, string>, search = '') {
   const groups = new Map<string, ColumnEntry[]>()
   const terms = search.normalize('NFKC').toLowerCase().trim().split(/\s+/)
@@ -61,7 +84,11 @@ export function releaseGroups(columns: ColumnEntry[], labels: Map<string, string
     groups.get(entry.community)!.push(entry)
   }
   for (const entries of groups.values()) {
-    entries.sort((a, b) => b.name.localeCompare(a.name, 'en', { numeric: true }))
+    entries.sort((a, b) => Number(!!a.sparse) - Number(!!b.sparse)
+      || Number(b.status === 'active') - Number(a.status === 'active')
+      || Number(a.status === 'archived') - Number(b.status === 'archived')
+      || (b.first_at || '').localeCompare(a.first_at || '')
+      || b.name.localeCompare(a.name, 'en', { numeric: true }))
   }
   return groups
 }
@@ -79,8 +106,9 @@ export function columnDays(items: ColumnItem[]) {
 }
 
 /** 栏内阅读标签只辅助浏览，不改变事件分类。 */
-export function versionLabel(item: Pick<ColumnItem, 'official' | 'title'>) {
+export function versionLabel(item: Pick<ColumnItem, 'official' | 'title'> & Partial<Pick<ColumnItem, 'topic'>>) {
   if (!item.official) return '社区'
+  if (item.topic) return item.topic === 'other' ? '官方' : COLUMN_TOPICS[item.topic]
   if (/修复|修正|已知问题|补偿|hotfix|known issues/i.test(item.title)) return '问题处理'
   if (/前瞻|特别节目|直播|special program|preview|livestream/i.test(item.title)) return '前瞻'
   if (/卡池|祈愿|跃迁|唤取|招募|寻访/.test(item.title)) return '卡池'
@@ -88,4 +116,23 @@ export function versionLabel(item: Pick<ColumnItem, 'official' | 'title'>) {
   if (/更新|维护|停机|maintenance|patch notes|update\b/i.test(item.title)) return '更新维护'
   if (/\bPV\b|版本PV|trailer/i.test(item.title)) return '预告'
   return '官方'
+}
+
+export function editionDates(entry: ColumnEntry) {
+  const start = fmtTime(entry.first_at).slice(0, 10)
+  const end = fmtTime(entry.last_at).slice(0, 10)
+  return start === end ? start : start + ' – ' + end.slice(start.slice(0, 4) === end.slice(0, 4) ? 5 : 0)
+}
+
+export function scheduleStatus(entry: CalendarEntry, now: number) {
+  const start = toTimestamp(entry.start_at)
+  if (start > now) return fmtRemaining(start - now) + '后'
+  if (entry.kind === 'deadline') return '已截止'
+  const end = toTimestamp(entry.end_at)
+  if (entry.all_day) {
+    const day = (time: number) => Math.floor((time + 8 * 3600000) / 86400000)
+    return day(end || start) >= day(now) ? '进行中' : '已结束'
+  }
+  if (!entry.end_at) return '已开始'
+  return end > now ? '进行中' : '已结束'
 }

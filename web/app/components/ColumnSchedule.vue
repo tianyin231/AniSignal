@@ -2,9 +2,17 @@
 import { CalendarDays, ChevronDown } from 'lucide-vue-next'
 import type { CalendarEntry } from '~/composables/usePublicApi'
 import { fmtTime } from '~/utils/admin-types'
+import { scheduleStatus } from '~/utils/columns'
 import { KIND_LABELS } from '~/utils/schedule'
 
 const props = defineProps<{ entries: CalendarEntry[] }>()
+const now = useState('column-now', () => Date.now())
+let timer: ReturnType<typeof setInterval>
+onMounted(() => {
+  now.value = Date.now()
+  timer = setInterval(() => { now.value = Date.now() }, 30000)
+})
+onBeforeUnmount(() => clearInterval(timer))
 const expanded = ref(false)
 const limit = 5
 const visible = computed(() => expanded.value ? props.entries : props.entries.slice(0, limit))
@@ -32,8 +40,12 @@ function interval(entry: CalendarEntry) {
             <span class="text-xs text-muted">{{ fmtTime(entry.start_at).slice(0, 4) }}</span>
           </time>
           <div class="min-w-0 border-l border-line pl-4">
-            <p class="line-clamp-2 text-sm leading-snug font-semibold text-ink group-hover:text-brand-ink" :title="entry.title">
-              <span class="sr-only">{{ KIND_LABELS[entry.kind] }} </span>{{ entry.title }}
+            <div class="mb-1 flex flex-wrap items-center gap-2 text-xs">
+              <span class="whitespace-nowrap rounded bg-accent-soft px-1.5 py-0.5 font-medium text-accent-ink">{{ KIND_LABELS[entry.kind] || '日程' }}</span>
+              <span class="whitespace-nowrap" :class="scheduleStatus(entry, now) === '进行中' ? 'font-semibold text-ok' : 'text-muted'">{{ scheduleStatus(entry, now) }}</span>
+            </div>
+            <p class="line-clamp-2 [overflow-wrap:anywhere] text-sm leading-snug font-semibold text-ink group-hover:text-brand-ink" :title="entry.title">
+              {{ entry.title }}
             </p>
             <p class="mt-1 text-xs tabular-nums text-muted">{{ interval(entry) }}</p>
           </div>
