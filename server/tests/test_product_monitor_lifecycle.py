@@ -23,7 +23,7 @@ from app.services.product_monitoring import (
     apply_monitor_interval,
     configure_product_monitor,
     delivery_confirmed_at,
-    monitor_interval_minutes,
+    monitor_plan,
 )
 from app.collectors.base import CollectorDeferred
 from app.services.settings import get_setting, set_setting
@@ -43,7 +43,7 @@ def signal(kind, days_ago, *, actor="unknown", status="verified", source="a", ac
 def test_a_long_presale_with_no_news_is_not_finished():
     rows = [signal("presale_open", 180, actor="official")]
     assert delivery_confirmed_at(rows, None, NOW) is None
-    assert monitor_interval_minutes(rows, None, None, NOW) == WAITING_INTERVAL_MINUTES
+    assert monitor_plan(rows, None, None, NOW)[0] == WAITING_INTERVAL_MINUTES
 
 
 def test_official_shipping_confirms_delivery():
@@ -97,16 +97,16 @@ def test_seeded_and_unverified_reports_do_not_count():
 
 
 def test_interval_speeds_up_around_the_ship_date_and_after_first_signs():
-    assert monitor_interval_minutes([], NOW + timedelta(days=90), None, NOW) == WAITING_INTERVAL_MINUTES
-    assert monitor_interval_minutes([], NOW + timedelta(days=20), None, NOW) == WATCH_INTERVAL_MINUTES
-    assert monitor_interval_minutes([], NOW - timedelta(days=20), None, NOW) == WATCH_INTERVAL_MINUTES
-    assert monitor_interval_minutes([], NOW - timedelta(days=90), None, NOW) == WAITING_INTERVAL_MINUTES
+    assert monitor_plan([], NOW + timedelta(days=90), None, NOW)[0] == WAITING_INTERVAL_MINUTES
+    assert monitor_plan([], NOW + timedelta(days=20), None, NOW)[0] == 240
+    assert monitor_plan([], NOW - timedelta(days=20), None, NOW)[0] == 60
+    assert monitor_plan([], NOW - timedelta(days=90), None, NOW)[0] == WAITING_INTERVAL_MINUTES
     fresh = [signal("consumer_received", 1, status="candidate")]
-    assert monitor_interval_minutes(fresh, None, None, NOW) == WATCH_INTERVAL_MINUTES
+    assert monitor_plan(fresh, None, None, NOW)[0] == WATCH_INTERVAL_MINUTES
     stale = [signal("consumer_received", 40)]
-    assert monitor_interval_minutes(stale, None, None, NOW) == WAITING_INTERVAL_MINUTES
+    assert monitor_plan(stale, None, None, NOW)[0] == WAITING_INTERVAL_MINUTES
     rejected = [signal("consumer_received", 1, status="rejected")]
-    assert monitor_interval_minutes(rejected, None, None, NOW) == WAITING_INTERVAL_MINUTES
+    assert monitor_plan(rejected, None, None, NOW)[0] == WAITING_INTERVAL_MINUTES
 
 
 async def monitored_product(session, **fields):
@@ -134,9 +134,10 @@ async def add_signal(session, product, kind, occurred_at, *, actor="official"):
 
 async def test_sweep_slows_a_waiting_product_without_ending_it(session):
     product, target = await monitored_product(session)
+    target.interval_minutes = 360
     result = await discovery.settle_product_monitors(session, now=NOW)
     assert result["retimed"] == 1 and result["archived"] == 0
-    assert target.interval_minutes == WAITING_INTERVAL_MINUTES
+    assert target.interval_minutes == 1440
     assert product.monitor_status == "watching" and target.enabled
 
 
@@ -144,7 +145,7 @@ async def test_delivery_ends_monitoring_two_weeks_after_confirmation(session):
     product, target = await monitored_product(session)
     await add_signal(session, product, "shipping_started", NOW - timedelta(days=13))
     assert (await discovery.settle_product_monitors(session, now=NOW))["archived"] == 0
-    assert target.interval_minutes == WATCH_INTERVAL_MINUTES
+    assert target.interval_minutes == 120
 
     assert (await discovery.settle_product_monitors(session, now=NOW + timedelta(days=2)))["archived"] == 1
     assert product.monitor_status == "archived" and target.enabled is False
@@ -160,7 +161,7 @@ async def test_a_resumed_product_gets_its_own_observation_window(session):
 
 async def test_manually_set_interval_is_left_alone(session):
     product, target = await monitored_product(session)
-    target.interval_minutes = 120
+    await configure_product_monitor(session, product, interval_minutes=120)
     await session.commit()
     assert not await apply_monitor_interval(session, product, WAITING_INTERVAL_MINUTES, NOW)
     assert target.interval_minutes == 120
@@ -301,3 +302,71 @@ async def test_duplicate_item_in_a_batch_does_not_lose_the_rest(session, monkeyp
     assert stats.items_new == 2 and stats.errors == []
     assert await session.scalar(select(RawContent).where(RawContent.external_id == "BVfirst")) is not None
     assert await session.scalar(select(RawContent).where(RawContent.external_id == "BVsecond")) is not None
+
+
+@pytest.mark.parametrize("days,minutes", [(1, 240), (8, 480), (32, 720), (91, 1440)])
+def test_undated_age(days, minutes):
+    assert monitor_plan([], None, None, NOW, NOW - timedelta(days=days))[0] == minutes
+
+
+@pytest.mark.parametrize("days,minutes", [(100, 1440), (31, 720), (30, 240), (7, 60), (0, 60)])
+def test_shipping_windows(days, minutes):
+    assert monitor_plan([], NOW + timedelta(days=days), None, NOW, NOW - timedelta(days=100))[0] == minutes
+
+
+async def test_official_signal_prompts_search_but_manual_frequency_is_locked(session):
+    product, target = await monitored_product(session)
+    target.last_run_at = NOW - timedelta(hours=2)
+    target.next_run_at = NOW + timedelta(hours=5)
+    await add_signal(session, product, "shipping_started", NOW - timedelta(hours=1))
+    await discovery.settle_product_monitors(session, now=NOW)
+    assert target.next_run_at == NOW and target.interval_minutes == 30
+    for minutes in (360, 30):
+        await configure_product_monitor(session, product, auto=False, interval_minutes=minutes)
+        next_run = target.next_run_at
+        await discovery.settle_product_monitors(session, now=NOW + timedelta(days=2))
+        assert target.interval_minutes == minutes and target.next_run_at == next_run
+
+
+async def test_ship_note_requires_visible_current_official_evidence(session):
+    from app.clock import beijing_date
+    from app.models import ContentVersion, Source
+
+    day = beijing_date(NOW + timedelta(days=2))
+    note = f"预计{day.year}年{day.month}月{day.day}日发货"
+    product, target = await monitored_product(session, ship_note=note)
+    source = Source(platform="bilibili", identity="official", external_id="official")
+    session.add(source)
+    await session.flush()
+    raw = RawContent(platform="bilibili", content_type="dynamic", external_id="ship", source_id=source.id)
+    session.add(raw)
+    await session.flush()
+    version = ContentVersion(raw_content_id=raw.id, text=f"{product.name}，{note}。")
+    session.add(version)
+    product.discovery = {"raw_content_id": raw.id, "content_version": 1}
+    await session.commit()
+    await discovery.settle_product_monitors(session, now=NOW)
+    assert target.interval_minutes == 60 and product.expected_ship_at is None
+    raw.hidden = True
+    await session.commit()
+    await discovery.settle_product_monitors(session, now=NOW)
+    assert target.interval_minutes == 1440 and not target.config["monitor_verified_day"]
+
+
+async def test_manual_date_is_only_for_scheduling(client, session, admin_headers):
+    from app.clock import beijing_date
+
+    product, target = await monitored_product(session)
+    path = f"/api/admin/products/{product.id}"
+    day = beijing_date(NOW + timedelta(days=3)).isoformat()
+    result = await client.put(path, headers=admin_headers, json={"monitor_auto": True, "monitor_ship_date": day})
+    monitor = result.json()["monitor"]
+    assert monitor["auto"] and monitor["ship_date"] == day and monitor["interval_minutes"] == 60
+    assert product.expected_ship_at is None
+    result = await client.put(path, headers=admin_headers, json={"monitor_auto": False, "monitor_interval_minutes": 30})
+    assert not result.json()["monitor"]["auto"]
+    assert result.json()["monitor"]["interval_minutes"] == 30
+    await discovery.settle_product_monitors(session, now=NOW)
+    assert target.interval_minutes == 30
+    result = await client.put(path, headers=admin_headers, json={"monitor_auto": True, "monitor_ship_date": None})
+    assert result.json()["monitor"]["interval_minutes"] == 1440

@@ -754,6 +754,11 @@ class ProductBriefOut(BaseModel):
 
 
 class ProductMonitorOut(BaseModel):
+    auto: bool = False
+    reason: str | None = None
+    ship_date: date | None = None
+    expected_date: date | None = None
+    next_run_at: datetime | None = None
     target_id: int
     keyword: str
     enabled: bool
@@ -835,9 +840,11 @@ class ProductCreate(BaseModel):
     ship_note: str | None = None
     watch_terms: list[str] = Field(default_factory=list)
     create_bilibili_target: bool = True
+    monitor_auto: bool | None = None
+    monitor_ship_date: date | None = None
     monitor_keyword: str | None = Field(default=None, max_length=255)
     monitor_enabled: bool | None = None
-    monitor_interval_minutes: int = Field(default=30, ge=5, le=1440)
+    monitor_interval_minutes: int | None = Field(default=None, ge=5, le=1440)
     monitor_min_views: int = Field(default=0, ge=0)
 
 
@@ -853,6 +860,8 @@ class ProductUpdate(BaseModel):
     ship_note: str | None = None
     watch_terms: list[str] | None = None
     monitor_enabled: bool | None = None
+    monitor_auto: bool | None = None
+    monitor_ship_date: date | None = None
     monitor_keyword: str | None = Field(default=None, max_length=255)
     monitor_interval_minutes: int | None = Field(default=None, ge=5, le=1440)
     monitor_min_views: int | None = Field(default=None, ge=0)

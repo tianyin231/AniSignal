@@ -387,6 +387,11 @@ export interface ApiProduct {
   source_url?: string | null
   brief?: ProductBrief
   monitor?: {
+    auto: boolean
+    reason?: string | null
+    ship_date?: string | null
+    expected_date?: string | null
+    next_run_at?: string | null
     target_id: number
     keyword: string
     enabled: boolean

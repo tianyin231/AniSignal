@@ -13,6 +13,7 @@ from app.clock import utcnow
 from app.communities import COMMUNITIES, get_community
 from app.services.product_matching import foreign_product
 from app.models import (
+    CollectTarget,
     ContentVersion,
     MerchScan,
     Product,
@@ -426,7 +427,6 @@ async def rebuild_product_watch_terms(session: AsyncSession, product: Product) -
     （长离手办开箱）匹配不上、专属监控空转；重建把搜索词派生的
     口语组合补进来。旧词保留，避免正在跟踪的写法被清掉。
     """
-    from app.models import CollectTarget
 
     aliases: list[str] = []
     product_type = (product.discovery or {}).get("product_type")
@@ -455,8 +455,6 @@ async def rebuild_product_watch_terms(session: AsyncSession, product: Product) -
 
 
 async def archive_product(session: AsyncSession, product: Product, *, now: datetime | None = None) -> None:
-    from app.models import CollectTarget
-
     now = now or utcnow()
     product.monitor_status = "archived"
     product.archived_at = now
@@ -464,7 +462,7 @@ async def archive_product(session: AsyncSession, product: Product, *, now: datet
     product.stage_hint_source = None
     if product.monitor_target_id:
         target = await session.get(CollectTarget, product.monitor_target_id)
-        if target is not None:
+        if target is not None and not target.is_official:
             target.enabled = False
 
 
@@ -472,7 +470,7 @@ async def settle_product_monitors(session: AsyncSession, *, now: datetime | None
     """确认到货后两周内结束专属搜索，其余商品按交付阶段调整搜索频率。"""
     from app.services.fulfillment import _active_signal_rows
     from app.services.product_monitoring import (
-        DELIVERY_GRACE, apply_monitor_interval, delivery_confirmed_at, monitor_interval_minutes,
+        DELIVERY_GRACE, delivery_confirmed_at, retime_product, verified_ship_days,
     )
 
     now = now or utcnow()
@@ -480,8 +478,14 @@ async def settle_product_monitors(session: AsyncSession, *, now: datetime | None
     products = list(await session.scalars(
         select(Product).where(Product.monitor_status == "watching").order_by(Product.id)
     ))
+    dates = await verified_ship_days(session, products)
     archived = retimed = 0
     for product in products:
+        # 管理员可能在另一个会话锁定了频率，不能沿用任务启动时的旧配置。
+        target = (await session.get(CollectTarget, product.monitor_target_id, populate_existing=True)
+                  if product.monitor_target_id else None)
+        if target and not target.is_official and (target.config or {}).get("monitor_verified_day") != dates.get(product.id):
+            target.config = {**(target.config or {}), "monitor_verified_day": dates.get(product.id)}
         rows = [(signal, evidence) for signal, evidence, _, _ in await _active_signal_rows(session, product.id)]
         confirmed_at = delivery_confirmed_at(rows, product.expected_ship_at, now)
         # 恢复跟踪的商品要给一段观察期，否则旧到货记录会让它下一轮又被归档。
@@ -495,8 +499,7 @@ async def settle_product_monitors(session: AsyncSession, *, now: datetime | None
                 archived += 1
                 await session.commit()
             continue
-        minutes = monitor_interval_minutes(rows, product.expected_ship_at, confirmed_at, now)
-        if await apply_monitor_interval(session, product, minutes, now):
+        if await retime_product(session, product, rows, now, confirmed_at):
             retimed += 1
             await session.commit()
     await session.commit()

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ApiProduct, ApiProductList, ApiProductSignal, ApiProductSignalList } from '~/composables/usePublicApi'
 import { useAdminCommunities } from '~/utils/admin-communities'
+import { fmtTime } from '~/utils/admin-types'
 import { productSignalReviewLabel } from '~/utils/product-utils'
 
 definePageMeta({ layout: 'admin', middleware: 'admin-auth' })
@@ -52,6 +53,8 @@ const form = reactive({
   community: 'wuwa',
   monitor_enabled: true,
   monitor_keyword: '',
+  monitor_auto: true,
+  monitor_ship_date: '',
   monitor_interval_minutes: 30,
   monitor_min_views: 0,
 })
@@ -111,7 +114,7 @@ function resetForm() {
     slug: '', name: '', publisher: '', skus: '', price_note: '', presale_at: '',
     balance_window: '', original_ship_at: '', ship_note: '', watch_terms: '',
     community: communityFilter.value || 'wuwa', monitor_enabled: true, monitor_keyword: '',
-    monitor_interval_minutes: 30, monitor_min_views: 0,
+    monitor_auto: true, monitor_ship_date: '', monitor_interval_minutes: 30, monitor_min_views: 0,
   })
 }
 
@@ -132,6 +135,8 @@ function startEdit(product: ApiProduct) {
     community: product.community || 'wuwa',
     monitor_enabled: product.monitor?.enabled ?? false,
     monitor_keyword: product.monitor?.keyword ?? '',
+    monitor_auto: product.monitor?.auto ?? true,
+    monitor_ship_date: product.monitor?.ship_date ?? '',
     monitor_interval_minutes: product.monitor?.interval_minutes ?? 30,
     monitor_min_views: product.monitor?.min_views ?? 0,
   })
@@ -159,7 +164,9 @@ async function submit() {
     community: form.community,
     monitor_enabled: form.monitor_enabled,
     monitor_keyword: form.monitor_keyword.trim() || null,
-    monitor_interval_minutes: form.monitor_interval_minutes,
+    monitor_auto: form.monitor_auto,
+    monitor_ship_date: form.monitor_ship_date || null,
+    monitor_interval_minutes: form.monitor_auto ? undefined : form.monitor_interval_minutes,
     monitor_min_views: form.monitor_min_views,
   }
   try {
@@ -364,7 +371,17 @@ async function saveSignal() {
             <label class="text-xs text-muted">B 站搜索词
               <input v-model="form.monitor_keyword" maxlength="255" placeholder="留空用完整商品名" class="input mt-1 w-full px-3 py-2 text-sm">
             </label>
-            <label class="text-xs text-muted">采集间隔（分钟）
+            <label class="text-xs text-muted">采集频率
+              <select v-model="form.monitor_auto" class="select mt-1 w-full px-3 py-2 text-sm">
+                <option :value="true">跟随商品进度</option>
+                <option :value="false">固定间隔</option>
+              </select>
+            </label>
+            <label v-if="form.monitor_auto" class="text-xs text-muted">预计发货日（仅用于调频）
+              <input v-model="form.monitor_ship_date" type="date" class="input mt-1 w-full min-w-0 px-3 py-2 text-sm">
+              <span v-if="editing?.monitor?.expected_date" class="mt-1 block">留空采用公告日期 {{ editing.monitor.expected_date }}</span>
+            </label>
+            <label v-else class="text-xs text-muted">采集间隔（分钟）
               <input v-model.number="form.monitor_interval_minutes" type="number" min="5" max="1440" step="1" required class="input mt-1 w-full px-3 py-2 text-sm">
             </label>
             <label class="text-xs text-muted">最低播放量
@@ -483,6 +500,11 @@ async function saveSignal() {
               <span class="mono ml-2 text-xs text-faint">{{ p.slug }}</span>
               <span class="chip ml-1 whitespace-nowrap" :class="badgeOf(p.community)">{{ labelOf(p.community) }}</span>
               <span v-if="p.monitor_status === 'archived'" class="chip ml-1">窗口已结束</span>
+              <div v-else-if="p.monitor?.enabled" class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                <span class="font-medium text-brand-ink">{{ p.monitor.auto ? '自动' : '固定' }} · 每 {{ p.monitor.interval_minutes % 60 ? p.monitor.interval_minutes + ' 分钟' : p.monitor.interval_minutes / 60 + ' 小时' }}</span>
+                <span v-if="p.monitor.auto && p.monitor.reason" class="text-ink-2">{{ p.monitor.reason }}</span>
+                <span v-if="p.monitor.next_run_at" class="whitespace-nowrap text-muted">下次 {{ fmtTime(p.monitor.next_run_at) }}</span>
+              </div>
             </td>
             <td class="max-w-48 truncate px-3 py-3 text-xs text-muted">{{ p.watch_terms.join(' / ') || '—' }}</td>
             <td class="max-w-48 px-3 py-3 text-xs text-muted">{{ p.fulfillment.official.state_label }}</td>

@@ -306,9 +306,18 @@ async def product_to_out(
         monitor_target = (
             await session.get(CollectTarget, product.monitor_target_id) if product.monitor_target_id else None
         )
+    from app.clock import beijing_date
+    from app.services.product_monitoring import automatic
+
     target = monitor_target if product.monitor_target_id else None
     monitor = {
         "target_id": target.id, "keyword": target.target_value, "enabled": target.enabled,
+        "auto": automatic(target),
+        "reason": (target.config or {}).get("monitor_reason") if include_pending and automatic(target) else None,
+        "next_run_at": target.next_run_at if include_pending and target.enabled else None,
+        "ship_date": (target.config or {}).get("monitor_ship_date") if include_pending else None,
+        "expected_date": (beijing_date(product.expected_ship_at) if product.expected_ship_at
+                          else (target.config or {}).get("monitor_verified_day")) if include_pending else None,
         "interval_minutes": target.interval_minutes, "min_views": target.min_views, "tier": target.tier,
     } if target else None
     return ProductOut(

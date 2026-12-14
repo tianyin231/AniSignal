@@ -270,6 +270,8 @@ async def sync_product_signals(
     if changed or created:
         product.fulfillment_updated_at = utcnow()
     await session.flush()
+    if (changed or created) and product.monitor_status == "watching" and product.monitor_target_id:
+        await refresh_product_schedule(session, product)
     from app.services.fulfillment_revisions import record_product_fulfillment_change
 
     after = await build_fulfillment_snapshot(session, product_id)
@@ -278,6 +280,14 @@ async def sync_product_signals(
         after["updated_at"] = product.fulfillment_updated_at
     await record_product_fulfillment_change(session, product_id, before, after, "履约证据同步")
     return created
+
+
+async def refresh_product_schedule(session: AsyncSession, product: Product) -> None:
+    from app.services.product_monitoring import delivery_confirmed_at, retime_product
+
+    rows = [(s, e) for s, e, _, _ in await _active_signal_rows(session, product.id)]
+    now = utcnow()
+    await retime_product(session, product, rows, now, delivery_confirmed_at(rows, product.expected_ship_at, now))
 
 
 async def _active_signal_rows(session: AsyncSession, product_id: int) -> list[tuple]:
@@ -691,6 +701,8 @@ async def review_product_signal(
     await session.flush()
     from app.services.fulfillment_revisions import record_product_fulfillment_change
 
+    if product.monitor_status == "watching" and product.monitor_target_id:
+        await refresh_product_schedule(session, product)
     await record_product_fulfillment_change(session, product_id, before, await build_fulfillment_snapshot(session, product_id), "履约信号核验")
 
 

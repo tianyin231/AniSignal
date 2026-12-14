@@ -379,7 +379,11 @@ async def update_target(
     old_value, old_official = target.target_value, target.is_official
     if body.display_name is not None:
         target.display_name = body.display_name
-    if body.interval_minutes is not None:
+    if body.interval_minutes is not None and target.interval_minutes != body.interval_minutes:
+        if bound_product:
+            target.config = {**(target.config or {}), "monitor_auto": False}
+            if target.enabled and not target.consecutive_failures:
+                target.next_run_at = utcnow() + timedelta(minutes=body.interval_minutes)
         target.interval_minutes = body.interval_minutes
     next_community = body.community if body.community is not None else target.community
     next_tier = body.tier if body.tier is not None else target.tier

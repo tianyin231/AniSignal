@@ -57,7 +57,8 @@ async def create_product(body: ProductCreate, session: AsyncSession = Depends(ge
     if not watch_terms:
         watch_terms = [body.name.strip()]
     data = body.model_dump(
-        exclude={"slug", "create_bilibili_target", "monitor_keyword", "monitor_enabled", "monitor_interval_minutes", "monitor_min_views"}
+        exclude={"slug", "create_bilibili_target", "monitor_keyword", "monitor_enabled", "monitor_interval_minutes", "monitor_min_views",
+                 "monitor_auto", "monitor_ship_date"}
     )
     data["watch_terms"] = watch_terms
     product = Product(slug=slug, **data)
@@ -71,7 +72,7 @@ async def create_product(body: ProductCreate, session: AsyncSession = Depends(ge
             session, product,
             enabled=body.monitor_enabled if body.monitor_enabled is not None else body.create_bilibili_target,
             keyword=body.monitor_keyword, interval_minutes=body.monitor_interval_minutes,
-            min_views=body.monitor_min_views,
+            min_views=body.monitor_min_views, auto=body.monitor_auto, ship_date=body.monitor_ship_date,
         )
     except ValueError as exc:
         await session.rollback()
@@ -107,11 +108,17 @@ async def update_product(
 
     before = await build_fulfillment_snapshot(session, product_id)
     monitor_changes = {key.removeprefix("monitor_"): changes.pop(key) for key in list(changes) if key.startswith("monitor_")}
+    if "ship_date" in monitor_changes and monitor_changes["ship_date"] is None:
+        monitor_changes["clear_ship_date"] = True
     for field, value in changes.items():
         setattr(product, field, value)
     try:
         if monitor_changes or product.monitor_target_id:
             await configure_product_monitor(session, product, **monitor_changes)
+            if product.monitor_target_id:
+                from app.services.fulfillment import refresh_product_schedule
+
+                await refresh_product_schedule(session, product)
     except ValueError as exc:
         await session.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
