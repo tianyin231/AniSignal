@@ -32,6 +32,7 @@ from app.services.bot_channels import subscribed_communities
 from app.services import bot_channels, bot_custom
 from app.services.bot_preferences import resolve_target
 from app.services.bot_access import chat_push_error, matches_keywords, target_error
+from app.services.bot_media import notification_image
 from app.services.bot_search import matches_terms, search_condition, search_excerpt, search_terms, split_communities
 
 logger = logging.getLogger(__name__)
@@ -512,6 +513,7 @@ async def _query_digest_or_news(
     now: datetime,
     collected_after,
     shared_copy: bool,
+    limit: int | None = None,
 ) -> tuple[list[str], list[dict], dict | None, str]:
     config = target.config
     terms = search_terms(query) if query else []
@@ -562,11 +564,11 @@ async def _query_digest_or_news(
         items += [i for i in supplements if not item_was_notified(i, known)][:1]
 
     mode = "daily" if tool == "digest" else "updates"
-    # 手动查询交给用户的 AstrBot 模型呈现，站点不为每次查询重复调用 AI。
+    # 手动查询优先复用已缓存的共享中文文案，不为每次查询重复调用 AI。
     brief = (
         await build_shared_brief(session, items, now, mode=mode)
         if shared_copy
-        else await build_brief(session, items, now, mode=mode, use_ai=False)
+        else await build_brief(session, items, now, mode=mode, use_ai=False, limit=limit)
     )
     items = brief["items"]
     if query and not items:
@@ -575,11 +577,11 @@ async def _query_digest_or_news(
             selected=selected, text_terms=text_terms, named=named, now=now,
         )
         return lines, items, None, grounding
-    return [format_brief(brief)], items, brief, GROUNDING
+    return [format_brief(brief, limit=limit)], items, brief, GROUNDING
 
 
 async def query_target(session: AsyncSession, target: BotTarget, tool: str = "digest", query: str = "", now=None, collected_after=None,
-                       *, shared_copy=False, notification=None, all_public: bool = False) -> dict:
+                       *, shared_copy=False, notification=None, all_public: bool = False, limit: int | None = None) -> dict:
     await ensure_communities_synced(session)
     now = now or utcnow()
     target = await resolve_target(session, target, notification, all_public=all_public)
@@ -600,7 +602,7 @@ async def query_target(session: AsyncSession, target: BotTarget, tool: str = "di
     else:
         lines, items, brief, grounding = await _query_digest_or_news(
             session, target, tool=tool, scope=scope, selected=selected, keywords=keywords,
-            query=query, now=now, collected_after=collected_after, shared_copy=shared_copy,
+            query=query, now=now, collected_after=collected_after, shared_copy=shared_copy, limit=limit,
         )
     return {"text": "\n".join(lines), "items": items, "brief": brief, "grounding": grounding}
 
@@ -629,7 +631,7 @@ async def search_target(session: AsyncSession, target: BotTarget, query: str, st
                 "id": item["id"], "title": item["title"], "summary": search_excerpt(item, text_terms),
                 "community": item.get("community"), "community_label": _community_label(item.get("community")),
                 "source": item.get("source") or item.get("platform") or "来源未署名",
-                "url": safe_link(item.get("url")), "identity": item.get("identity"),
+                "url": safe_link(item.get("url")), "image": notification_image(item), "identity": item.get("identity"),
                 "matched_condition": condition,
                 "published_at": published.isoformat() if published else None, "published_label": publication_label(item),
                 "content_ids": item.get("content_ids") or ([item["id"]] if isinstance(item["id"], int) else []),

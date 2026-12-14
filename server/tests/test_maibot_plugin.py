@@ -1307,12 +1307,12 @@ def test_image_send_has_bounded_extra_time(maibot_pkg, monkeypatch):
 
 
 def test_tool_query_and_expand_deliver_native_anisignal_format_without_links_by_default(maibot_pkg):
-    """查询与展开命中后默认按 AniSignal 原生格式直发（支持多条、不含链接、无需点评），空命中不发以回退联网。"""
+    """news 等推送型查询默认按 AniSignal 原生图文格式直发（不含链接、无点评）；search 查具体问题默认不直发以免发错。"""
     p = maibot_pkg.plugin
     umo = "maibot_qq:GroupMessage:900001"
     stream_id = "stream-direct"
     p.configuration_ready = True
-    p.catalog = {"features": {"search": True, "all_scope_query": True}}
+    p.catalog = {"features": {"search": True, "all_scope_query": True, "query_limit": True}}
     p._umo_to_stream[umo] = stream_id
     p._stream_to_info[stream_id] = {
         "umo": umo, "platform": "qq", "group_id": "900001", "user_id": "", "name": "测试群A",
@@ -1323,32 +1323,38 @@ def test_tool_query_and_expand_deliver_native_anisignal_format_without_links_by_
             "tools": ["digest", "news", "codes", "calendar"], "reminders_enabled": True,
         }
     }
+    p.settings["targets"] = [
+        maibot_pkg.cfg.default_target(
+            {"name": "测试群A", "umo": umo, "enabled": True, "notifications": {"max_images": 2}}
+        )
+    ]
     host = {"platform": "qq", "group_id": "900001", "user_id": "20001", "stream_id": stream_id}
 
-    # 1. AI 最新消息多条采集结果：默认直发最多 5 条原生格式且不带原始链接，并写入已发记录以便引用追问。
-    ai_items = [
+    # 1. query_type="news" 查 AI 最新消息：自动传 limit=5，按原生推送格式直发且默认去掉链接，记录 query_id。
+    ai_body = "\n\n".join(
+        [
+            "AI 快讯 · 5 条",
+            *[
+                f"{'①②③④⑤'[i - 1]} {'[传闻] ' if i == 2 else ''}AI 动态标题 {i}\n摘要内容 {i}。\n媒体{i} · 12/14 10:0{i}\nhttps://news.example/ai/{i}"
+                for i in range(1, 6)
+            ],
+        ]
+    )
+    p.client.query.return_value = (
         {
-            "id": i,
-            "title": f"AI 动态标题 {i}",
-            "summary": f"#AI# 标题：AI 动态标题 {i} 核心进展摘要 {i} https://raw.example/inline/{i}",
-            "community": "ai",
-            "community_label": "AI 快讯",
-            "source": f"媒体{i}",
-            "url": f"https://news.example/ai/{i}",
-            "identity": "official",
-            "published_label": f"发布：12/14 10:0{i}",
-            "news": {"kind": "rumor" if i == 2 else "news"},
-        }
-        for i in range(1, 7)
-    ]
-    p.client.api.return_value = {
-        "items": ai_items, "total": 6, "query": "AI", "range": "近7天",
-        "as_of": "2026-12-14T15:00:00", "next_offset": None, "source_counts": {"official": 6},
-    }
+            "text": ai_body,
+            "items": [{"id": i, "title": f"AI 动态标题 {i}"} for i in range(1, 6)],
+            "brief": {"mode": "updates", "items": [{"id": i, "title": f"AI 动态标题 {i}"} for i in range(1, 6)]},
+            "query_id": "a" * 32,
+            "images": [],
+        },
+        True,
+    )
     p.ctx.send.text.reset_mock()
     p.ctx.send.text.return_value = {"success": True, "sent": True, "message_id": "msg-ai-1"}
 
-    res_ai = json.loads(asyncio.run(p.tool_query(query_type="search", search="AI", **host))["content"])
+    res_ai = json.loads(asyncio.run(p.tool_query(query_type="news", search="AI", **host))["content"])
+    assert p.client.query.await_args.kwargs == {"scope": "all", "limit": 5}
     assert res_ai["delivered"] is True
     assert res_ai["delivered_count"] == 5
     assert res_ai["include_links"] is False
@@ -1356,59 +1362,80 @@ def test_tool_query_and_expand_deliver_native_anisignal_format_without_links_by_
     p.ctx.send.text.assert_awaited_once()
     sent_ai = p.ctx.send.text.await_args.args[0]
     assert sent_ai.startswith("AI 快讯 · 5 条\n")
-    assert "① AI 动态标题 1" in sent_ai
-    assert "② [传闻] AI 动态标题 2" in sent_ai
     assert "⑤ AI 动态标题 5" in sent_ai
-    assert "AI 动态标题 6" not in sent_ai
-    assert "待核实 · 媒体2 · 12/14 10:02" in sent_ai
-    assert "共收录 6 条，以上为最新 5 条" in sent_ai
     assert "http" not in sent_ai
-    assert "#AI#" not in sent_ai
     assert p.ctx.send.text.await_args.kwargs["sync_to_maisaka_history"] is True
-    assert "msg-ai-1" in p._sent_deliveries[stream_id]
+    assert p._sent_deliveries[stream_id]["msg-ai-1"]["query_id"] == "a" * 32
 
-    # 2. 单条游戏公告：默认不含链接；传 include_links=True 附带真实链接；send_direct=False 不直发。
-    game_items = [
+    # 2. query_type="news" 带官方配图时走 send_brief_message / ctx.send.hybrid 图文合发（原生推送格式）。
+    p.client.query.return_value = (
         {
-            "id": 99,
-            "title": "4.8版本更新公告",
-            "summary": "#崩坏星穹铁道# 预计12月16日06:00维护，补偿300星琼 https://t.bilibili.com/1280556963345727510",
-            "community": "hsr",
-            "community_label": "崩坏：星穹铁道",
-            "source": "B站 崩坏星穹铁道",
-            "url": "https://t.bilibili.com/1280556963345727510",
-            "identity": "official",
-            "published_label": "发布：12/11 20:15",
-        }
-    ]
+            "text": "崩坏星穹铁道｜4.8版本「来自胶卷的旅客」前瞻回顾长图\nB站官号 · 12/11 20:20\nhttps://t.bilibili.com/1280556963345727510",
+            "items": [{"id": 99, "title": "4.8版本前瞻回顾长图", "image": "https://img.example/hsr-48.jpg"}],
+            "images": ["https://img.example/hsr-48.jpg"],
+            "brief": {"mode": "updates", "items": [{"id": 99, "title": "4.8版本前瞻回顾长图"}]},
+            "query_id": "b" * 32,
+        },
+        True,
+    )
+    p.ctx.send.hybrid.reset_mock()
+    p.ctx.send.hybrid.return_value = {"success": True, "sent": True, "message_id": "msg-hsr-img"}
+    res_game = json.loads(asyncio.run(p.tool_query(query_type="news", search="崩铁 4.8", **host))["content"])
+    assert res_game["delivered"] is True and res_game["delivered_images"] == 1
+    p.ctx.send.hybrid.assert_awaited_once()
+    hybrid_segs = p.ctx.send.hybrid.await_args.args[0]
+    assert hybrid_segs[0]["type"] == "text" and "4.8版本" in hybrid_segs[0]["content"]
+    assert "http" not in hybrid_segs[0]["content"]
+    assert hybrid_segs[1]["type"] == "image"
+
+    # include_links=True 时保留真实链接；send_direct=False 不直发。
+    p.ctx.send.hybrid.reset_mock()
+    res_links = json.loads(
+        asyncio.run(p.tool_query(query_type="news", search="崩铁 4.8", include_links=True, **host))["content"]
+    )
+    assert res_links["delivered"] is True and res_links["include_links"] is True
+    assert "https://t.bilibili.com/1280556963345727510" in p.ctx.send.hybrid.await_args.args[0][0]["content"]
+
+    p.ctx.send.hybrid.reset_mock()
+    p.ctx.send.text.reset_mock()
+    res_nodirect = json.loads(
+        asyncio.run(p.tool_query(query_type="news", search="崩铁 4.8", send_direct=False, **host))["content"]
+    )
+    assert res_nodirect["delivered"] is False
+    p.ctx.send.hybrid.assert_not_awaited()
+    p.ctx.send.text.assert_not_awaited()
+
+    # 3. query_type="search" 默认 send_direct=False（用于查档案回答「崩铁什么时候更新」等具体问题，不盲目直发无关条目）。
     p.client.api.return_value = {
-        "items": game_items, "total": 1, "query": "星铁", "range": "近7天",
+        "items": [
+            {
+                "id": 99,
+                "title": "《崩坏：星穹铁道》4.8版本更新公告",
+                "summary": "将于2026年12月23日上线，补偿300星琼 https://t.bilibili.com/1280556963345727510",
+                "community": "hsr",
+                "community_label": "崩坏星穹铁道",
+                "source": "B站 崩坏星穹铁道",
+                "url": "https://t.bilibili.com/1280556963345727510",
+                "identity": "official",
+                "published_label": "发布：12/11 20:15",
+            }
+        ],
+        "total": 1, "query": "崩铁 更新", "range": "近7天",
         "as_of": "2026-12-14T15:00:00", "next_offset": None, "source_counts": {"official": 1},
     }
     p.ctx.send.text.reset_mock()
-    res_game = json.loads(asyncio.run(p.tool_query(query_type="search", search="星铁", **host))["content"])
-    assert res_game["delivered"] is True
-    sent_game = p.ctx.send.text.await_args.args[0]
-    assert sent_game.startswith("崩坏：星穹铁道｜4.8版本更新公告\n")
-    assert "①" not in sent_game
-    assert "B站 崩坏星穹铁道 · 12/11 20:15" in sent_game
-    assert "http" not in sent_game
-
-    p.ctx.send.text.reset_mock()
-    res_links = json.loads(
-        asyncio.run(p.tool_query(query_type="search", search="星铁", include_links=True, **host))["content"]
-    )
-    assert res_links["delivered"] is True and res_links["include_links"] is True
-    assert "https://t.bilibili.com/1280556963345727510" in p.ctx.send.text.await_args.args[0]
-
-    p.ctx.send.text.reset_mock()
-    res_nodirect = json.loads(
-        asyncio.run(p.tool_query(query_type="search", search="星铁", send_direct=False, **host))["content"]
-    )
-    assert res_nodirect["delivered"] is False
+    res_search = json.loads(asyncio.run(p.tool_query(query_type="search", search="崩铁 更新", **host))["content"])
+    assert res_search["delivered"] is False and res_search["total"] == 1
     p.ctx.send.text.assert_not_awaited()
 
-    # 3. 空结果（检索 0 条 / 空兑换码 / 空日历）绝不直发，便于 Planner 无缝回退 web_search。
+    # 显式传 send_direct=True 时 search 也可按无链接格式直发。
+    res_search_direct = json.loads(
+        asyncio.run(p.tool_query(query_type="search", search="崩铁 更新", send_direct=True, **host))["content"]
+    )
+    assert res_search_direct["delivered"] is True
+    assert "http" not in p.ctx.send.text.await_args.args[0]
+
+    # 4. 空结果（检索 0 条 / 空兑换码）绝不直发，便于 Planner 无缝回退 web_search。
     p.ctx.send.text.reset_mock()
     p.client.api.return_value = {
         "items": [], "total": 0, "query": "不存在", "range": "近7天",
@@ -1423,22 +1450,24 @@ def test_tool_query_and_expand_deliver_native_anisignal_format_without_links_by_
     assert res_empty_codes["delivered"] is False and "web_search" in res_empty_codes["notice"]
     p.ctx.send.text.assert_not_awaited()
 
-    # 4. 展开工具默认同样按原格式直发且不附链接；显式 include_links=True 才附原文链接。
+    # 5. 展开工具支持 1–8 条、带图时图文直发且默认不附链接；显式 include_links=True 才附原文链接。
     p.client.api.return_value = {
-        "text": "4.8版本更新公告\n详细公告正文\n来源：B站官号 · 发布：12/11 20:15\nhttps://t.bilibili.com/1280556963345727510"
+        "text": "4.8版本更新公告\n详细公告正文\n来源：B站官号 · 发布：12/11 20:15\nhttps://t.bilibili.com/1280556963345727510",
+        "item": {"title": "4.8版本更新公告", "image": "https://img.example/hsr-48.jpg"},
     }
-    p.ctx.send.text.reset_mock()
-    res_exp = json.loads(asyncio.run(p.tool_expand(number=1, delivery_id=3992, **host))["content"])
-    assert res_exp["delivered"] is True and res_exp["include_links"] is False
-    assert "http" not in p.ctx.send.text.await_args.args[0]
-    assert "详细公告正文" in p.ctx.send.text.await_args.args[0]
+    p.ctx.send.hybrid.reset_mock()
+    res_exp = json.loads(asyncio.run(p.tool_expand(number=4, delivery_id=3992, **host))["content"])
+    assert res_exp["delivered"] is True and res_exp["include_links"] is False and res_exp["delivered_images"] == 1
+    assert "http" not in p.ctx.send.hybrid.await_args.args[0][0]["content"]
+    assert "详细公告正文" in p.ctx.send.hybrid.await_args.args[0][0]["content"]
+    assert p.ctx.send.hybrid.await_args.args[0][1]["type"] == "image"
 
-    p.ctx.send.text.reset_mock()
+    p.ctx.send.hybrid.reset_mock()
     res_exp_link = json.loads(
-        asyncio.run(p.tool_expand(number=1, delivery_id=3992, include_links=True, **host))["content"]
+        asyncio.run(p.tool_expand(number=4, delivery_id=3992, include_links=True, **host))["content"]
     )
     assert res_exp_link["delivered"] is True and res_exp_link["include_links"] is True
-    assert "https://t.bilibili.com/1280556963345727510" in p.ctx.send.text.await_args.args[0]
+    assert "https://t.bilibili.com/1280556963345727510" in p.ctx.send.hybrid.await_args.args[0][0]["content"]
 
 
 def test_anisignal_format_phrase_triggers_and_mid_turn_direct_send_keeps_round2_tools(maibot_pkg):

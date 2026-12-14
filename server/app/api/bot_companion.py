@@ -307,7 +307,7 @@ async def snapshot_accessible(session, target, item):
 
 
 class DetailBody(Actor):
-    number: int = Field(default=1, ge=1, le=3)
+    number: int = Field(default=1, ge=1, le=8)
     delivery_id: int | None = None
     query_id: str | None = Field(default=None, min_length=32, max_length=32)
 

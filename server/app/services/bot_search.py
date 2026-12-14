@@ -13,20 +13,41 @@ from app.communities import COMMUNITIES
 from app.models import ContentTranslation, ContentVersion
 
 _SPLIT = re.compile(r"[\s,，、;；/|｜+＋&＆×「」『』《》“”\"'()（）\[\]【】<>〈〉]+")
-_NAMES = {key: {name.casefold() for name in (meta.label, meta.bare_name, *meta.extra_names, *meta.source_aliases) if name}
-          for key, meta in COMMUNITIES.items()}
-# 连写的查询里只拆出分区注册表里的中文游戏名；英文缩写太短，放进长串里容易误拆。
-_JOINED_NAMES = sorted({name for meta in COMMUNITIES.values() for name in (meta.label, meta.bare_name, *meta.extra_names)
-                        if len(name) >= 2 and re.search(r"[一-鿿]", name)}, key=len, reverse=True)
+# 仅用于机器人检索词→分区映射的常见口语简称，不参与公告标题去噪或防串扰。
+_QUERY_ALIASES: dict[str, tuple[str, ...]] = {
+    "hsr": ("星铁", "崩铁", "铁道", "星鐵", "崩鐵"),
+    "blhx": ("碧蓝", "舰b", "舰B"),
+    "arknights": ("方舟",),
+    "ai": ("人工智能", "ai快讯", "ai新闻", "ai资讯", "ai动态"),
+}
+_NAMES = {
+    key: {
+        name.casefold()
+        for name in (meta.label, meta.bare_name, *meta.extra_names, *meta.source_aliases, *_QUERY_ALIASES.get(key, ()))
+        if name
+    }
+    for key, meta in COMMUNITIES.items()
+}
+# 连写的查询里只拆出分区注册表与口语简称里的中文游戏名；单次最长优先匹配，避免「方舟」误拆「明日方舟」。
+_JOINED_NAMES = sorted(
+    {
+        name
+        for key, meta in COMMUNITIES.items()
+        for name in (meta.label, meta.bare_name, *meta.extra_names, *_QUERY_ALIASES.get(key, ()))
+        if len(name) >= 2 and re.search(r"[一-鿿]", name)
+    },
+    key=len,
+    reverse=True,
+)
+_JOINED_RE = re.compile("|".join(map(re.escape, _JOINED_NAMES))) if _JOINED_NAMES else None
 
 
 def search_terms(query: str) -> list[str]:
     terms: list[str] = []
     seen: set[str] = set()
     for raw in _SPLIT.split(query or ""):
-        for name in _JOINED_NAMES:
-            if name in raw and name != raw:
-                raw = raw.replace(name, f" {name} ")
+        if _JOINED_RE is not None and raw:
+            raw = _JOINED_RE.sub(r" \g<0> ", raw)
         for term in raw.split():
             if term.casefold() not in seen:
                 seen.add(term.casefold())

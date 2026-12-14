@@ -111,6 +111,7 @@ class AniSignalClient:
         query_text: str = "",
         *,
         scope: str = "subscribed",
+        limit: int | None = None,
     ) -> tuple[dict[str, Any], bool]:
         session = self._require_session()
         try:
@@ -123,6 +124,8 @@ class AniSignalClient:
             }
             if scope != "subscribed":
                 body["scope"] = scope
+            if limit is not None:
+                body["limit"] = max(1, min(8, int(limit)))
             async with session.post(
                 url,
                 headers={"X-Bot-Key": str(tools_key or "")},

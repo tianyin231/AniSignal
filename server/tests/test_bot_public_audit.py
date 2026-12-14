@@ -309,3 +309,95 @@ async def test_all_scope_query_reads_all_public_communities_while_preserving_pri
         "/api/bot/search", headers=key, json={**actor, "query": "原神 更新", "days": 7, "scope": "all"},
     )).json()
     assert after_hide["total"] == 0
+
+
+async def test_bot_query_colloquial_aliases_chinese_translation_limit_and_images(client, session):
+    """口语简称（星铁/崩铁）直接定位分区；英文动态优先取中文译文标题；news 查询支持 limit 与官方配图回传。"""
+    from app.models import ContentTranslation
+
+    now = utcnow()
+    src_x = Source(platform="x", external_id="hsr-x-official", identity="official", name="@honkaistarrail")
+    src_bili = Source(platform="bilibili", external_id="hsr-bili-official", identity="official", name="崩坏星穹铁道")
+    session.add_all([src_x, src_bili])
+    await session.flush()
+
+    raw_en = RawContent(
+        platform="x", external_id="hsr-x-1", community="hsr", content_type="post",
+        source_id=src_x.id, published_at=now - timedelta(hours=1), collected_at=now - timedelta(hours=1),
+        url="https://x.com/honkaistarrail/status/1001",
+    )
+    raw_cn1 = RawContent(
+        platform="bilibili", external_id="hsr-b-1", community="hsr", content_type="dynamic",
+        source_id=src_bili.id, published_at=now - timedelta(hours=2), collected_at=now - timedelta(hours=2),
+        url="https://t.bilibili.com/1002",
+    )
+    raw_cn2 = RawContent(
+        platform="bilibili", external_id="hsr-b-2", community="hsr", content_type="dynamic",
+        source_id=src_bili.id, published_at=now - timedelta(hours=3), collected_at=now - timedelta(hours=3),
+        url="https://t.bilibili.com/1003",
+    )
+    raw_cn3 = RawContent(
+        platform="bilibili", external_id="hsr-b-3", community="hsr", content_type="dynamic",
+        source_id=src_bili.id, published_at=now - timedelta(hours=4), collected_at=now - timedelta(hours=4),
+        url="https://t.bilibili.com/1004",
+    )
+    session.add_all([raw_en, raw_cn1, raw_cn2, raw_cn3])
+    await session.flush()
+
+    session.add_all([
+        ContentVersion(
+            raw_content_id=raw_en.id, version=1,
+            title="Developer Radio | Free Selectable Character Exchanges and Gameplay Update Preview",
+            text="A brand-new volume of the Developer Radio is here~",
+            category="official_notice", normalized_json={"media": ["https://img.example/hsr-x.jpg"]},
+        ),
+        ContentTranslation(
+            raw_content_id=raw_en.id, lang="zh-CN",
+            text="标题：开发者电波 | 免费可选角色兑换与玩法更新预览 正文：全新的开发者电波节目现已上线！ 了解更多：hoyo.link/abc #崩坏：星穹铁道 #星穹铁道",
+        ),
+        ContentVersion(
+            raw_content_id=raw_cn1.id, version=1,
+            title="《崩坏：星穹铁道》4.8版本更新预告",
+            text="4.8版本将于12月23日上线，停服维护补偿300星琼。",
+            category="version_update", normalized_json={"media": ["https://img.example/hsr-48.jpg"]},
+        ),
+        ContentVersion(
+            raw_content_id=raw_cn2.id, version=1,
+            title="《崩坏：星穹铁道》角色前瞻说明",
+            text="新五星角色卡池同步开启。",
+            category="official_notice",
+        ),
+        ContentVersion(
+            raw_content_id=raw_cn3.id, version=1,
+            title="《崩坏：星穹铁道》版本活动日历",
+            text="登录签到领取10张星轨专票。",
+            category="event_announcement",
+        ),
+    ])
+    _, key, group = await connect(client, session, scope_mode="channels", channels=["wuwa:official:bilibili"])
+    config = (await client.get("/api/bot/configuration", headers=key)).json()
+    assert config["catalog"]["features"]["query_limit"] is True
+
+    actor = {"umo": group.umo, "actor_id": "member"}
+    # 「崩铁 更新」与「星铁」无需写全称即可命中 hsr 分区，且 search 带出图片 URL。
+    found = (await client.post(
+        "/api/bot/search", headers=key, json={**actor, "query": "崩铁 更新", "days": 7, "scope": "all"},
+    )).json()
+    assert found["total"] >= 1
+    assert any("4.8版本" in it["title"] for it in found["items"])
+    assert any(it.get("image") == "https://img.example/hsr-48.jpg" for it in found["items"])
+
+    # /api/bot/query news 支持 limit=4、提取英文动态的中文译文标题、附带官方配图并允许展开第 4 条。
+    news = (await client.post(
+        "/api/bot/query", headers=key, json={**actor, "tool": "news", "query": "星铁", "scope": "all", "limit": 4},
+    )).json()
+    assert len(news["items"]) == 4
+    assert "开发者电波" in news["text"]
+    assert "Developer Radio" not in news["text"]
+    assert "hoyo.link" not in news["text"]
+    assert "④" in news["text"]
+    assert "https://img.example/hsr-x.jpg" in news.get("images", [])
+    assert "https://img.example/hsr-48.jpg" in news.get("images", [])
+
+    detail4 = await client.post("/api/bot/detail", headers=key, json={**actor, "query_id": news["query_id"], "number": 4})
+    assert detail4.status_code == 200 and "星轨专票" in detail4.json()["text"]

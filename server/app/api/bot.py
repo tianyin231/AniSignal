@@ -151,6 +151,7 @@ class ToolQuery(QueryBody):
     umo: str = Field(max_length=255)
     actor_id: str = Field(default="", max_length=255)
     scope: Literal["subscribed", "all"] = "subscribed"
+    limit: int | None = Field(default=None, ge=1, le=8)
 
 
 class MessageBody(BaseModel):
@@ -443,7 +444,10 @@ async def tool_query(body: ToolQuery, session: AsyncSession = Depends(get_sessio
     if body.actor_id and (reason := actor_error(body.umo, body.actor_id)):
         raise HTTPException(403, reason)
     all_public = body.scope == "all"
-    payload = await bot.query_target(session, target, body.tool, body.query, all_public=all_public)
+    payload = await bot.query_target(session, target, body.tool, body.query, all_public=all_public, limit=body.limit)
+    if payload.get("items"):
+        max_img = min(9, max(bot.image_limit(target.config), body.limit or 1))
+        payload["images"] = bot.collect_images(payload["items"], max_img)
     if payload.get("brief"):
         from app.services.custom_policy import insert_ignoring_duplicate
 

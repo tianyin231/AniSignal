@@ -86,8 +86,13 @@ _GREETING = re.compile(r"^(?:(?:各位|亲爱的|尊敬的)[^，,：:！!。？?
 def _clean_copy(value: str, published_at=None) -> str:
     """只清展示文案，来源快照保留原文供展开核对。"""
     value = re.sub(r"#[^#\n]{1,80}#", "", value or "")
+    value = re.sub(r"(?:^|\s)#[^\s#]{2,40}", " ", value)
     value = re.sub(r"(?:^|\s)(?:标题|正文|摘要|内容)\s*[：:]\s*", " ", value)
-    value = re.split(r"(?:更多资讯(?:请|，|,)|关注(?:我们|官方账号)|(?:官方网站|游戏官网|立即下载|下载游戏)\s*[：:])", value, maxsplit=1)[0]
+    value = re.split(
+        r"(?:更多资讯(?:请|，|,)|关注(?:我们|官方账号)|(?:官方网站|游戏官网|立即下载|下载游戏|了解更多)\s*[：:])",
+        value,
+        maxsplit=1,
+    )[0]
     value = re.sub(r"https?://\S+", "", value)
     value = _DECOR.sub(" ", _DECOR_LABEL.sub(r" \2：", value))
     value = re.sub(r"\s*([，。！？：；,])", r"\1", value)
@@ -245,18 +250,35 @@ def _fallback_points(item: dict) -> list[str]:
             or re.search(r"新增|追加|调整|变更|延期|延后|提前|取消|改为|改至", point)]
 
 
+def _translated_chinese_title(raw_text: str, published_at=None) -> str:
+    """外文动态已附带中文译文（如「标题：... 正文：...」）时优先提取中文标题。"""
+    if not raw_text or not re.search(r"[\u4e00-\u9fff]", raw_text):
+        return ""
+    if match := re.search(r"标题\s*[：:]\s*(.+?)(?=\s*正文\s*[：:]|\n|$)", raw_text):
+        candidate = _clean_copy(match.group(1), published_at)
+        if re.search(r"[\u4e00-\u9fff]", candidate):
+            return candidate
+    return ""
+
+
 def _short_title(item: dict) -> str:
+    raw_text = item.get("text") or ""
     title = _clean_copy(item.get("source_title") or item.get("title", ""), item.get("published_at"))
+    if not re.search(r"[\u4e00-\u9fff]", title):
+        if translated := _translated_chinese_title(raw_text, item.get("published_at")):
+            title = translated
     meta = COMMUNITIES.get(item.get("community"))
     if meta:
         for name in sorted(meta.game_names, key=len, reverse=True):
             title = title.removeprefix(name).lstrip("《》 |｜·：:—-")
-    if len(title) > 50:
-        # 动态可能拿整段角色台词作标题；从后续正文取完整句，不截成“欢迎回来”。
-        body = _clean_copy(item.get("text") or "", item.get("published_at"))
+    if len(title) > 50 or not re.search(r"[\u4e00-\u9fff]", title):
+        # 动态可能拿整段角色台词作标题，或原题为外文而正文已有中文译文；优先取中文完整句。
+        body = _clean_copy(raw_text, item.get("published_at"))
         body = body.removeprefix(_clean_copy(item.get("source_title") or item.get("title", ""), item.get("published_at"))).strip()
-        # 正文也没有完整句时才截标题；不再用只有“新动态”三个字的占位。
-        title = _complete_text(body, 50) or _clip(title, 40)
+        if not re.search(r"[\u4e00-\u9fff]", title) and re.search(r"[\u4e00-\u9fff]", body):
+            title = _complete_text(body, 60) or _clip(body, 50)
+        elif len(title) > 50:
+            title = _complete_text(body, 50) or _clip(title, 40)
     return title
 
 
@@ -669,11 +691,12 @@ def products_brief(items: list[dict], now: datetime) -> dict:
             "date": (now + timedelta(hours=8)).strftime("%m/%d"), "items": selected}
 
 
-def format_brief(brief: dict, now: datetime | None = None) -> str:
+def format_brief(brief: dict, now: datetime | None = None, *, limit: int | None = None) -> str:
     if brief.get("mode") == "products":
         return format_products(brief.get("items") or [])
-    limit = UPDATE_ITEMS if brief.get("mode") == "updates" else MAX_ITEMS
-    items = brief["items"][:limit]
+    default_limit = UPDATE_ITEMS if brief.get("mode") == "updates" else MAX_ITEMS
+    effective_limit = max(1, min(len(_NUMBERS), int(limit or brief.get("limit") or default_limit)))
+    items = brief["items"][:effective_limit]
     if brief.get("mode") == "updates":
         # 多条快讯共用一个标题，逐条只标出传闻。
         all_news = len(items) > 1 and all(item.get("news") for item in items)
@@ -701,15 +724,69 @@ def format_brief(brief: dict, now: datetime | None = None) -> str:
     return "\n".join(lines)
 
 
-async def build_brief(session, items: list[dict], now=None, *, mode="updates", use_ai=True) -> dict:
+def _shared_copy_cache_key(item: dict, source: dict) -> str:
+    facts = {
+        key: source.get(key)
+        for key in ("title", "text", "key_points", "community", "identity", "published_at", "is_supplement", "news")
+    }
+    facts["importance"] = bool(item.get("importance"))
+    digest = hashlib.sha256(json.dumps(facts, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:32]
+    return _COPY_PREFIX + digest
+
+
+async def _lookup_cached_shared_copy(session, item: dict, source: dict) -> list[dict] | None:
+    """只读缓存中已生成的共享中文推送文案，不额外触发实时 AI 改写。"""
+    if session is None or source.get("custom_feed") or source.get("fulfillment_revision") or source.get("is_followup") or source.get("news"):
+        return None
+    cached = await get_setting(session, _shared_copy_cache_key(item, source))
+    if not isinstance(cached, dict) or not cached.get("items"):
+        return None
+    return [{**source, **copy, "sources": [source]} for copy in cached["items"]]
+
+
+async def _select_cached_or_fallback_items(session, items: list[dict], now: datetime, *, limit: int) -> list[dict]:
+    selected: list[dict] = []
+    for item in items:
+        if item.get("news"):
+            source = _source(item)
+            news = item["news"]
+            selected.append({
+                **source, "title": news["headline"], "summary": news["summary"],
+                "share_text": news_share(news), "sources": [source],
+            })
+        else:
+            if (
+                is_empty_dynamic_item(item)
+                or ((item.get("title") or "").strip() in ("动态", "未命名动态") and not item.get("image"))
+                or _is_low_signal_notification(item)
+            ):
+                continue
+            source = _source(item)
+            cached = await _lookup_cached_shared_copy(session, item, source)
+            rows = cached if cached else fallback_items([item], limit=1, require_chinese=False)
+            selected.extend(rows)
+        if len(selected) >= limit:
+            break
+    return selected[:limit]
+
+
+async def build_brief(session, items: list[dict], now=None, *, mode="updates", use_ai=True, limit: int | None = None) -> dict:
     now = now or utcnow()
-    selected = await select_brief_items(session, items, now, limit=MAX_ITEMS if mode == "daily" else UPDATE_ITEMS, use_ai=use_ai)
+    default_limit = MAX_ITEMS if mode == "daily" else UPDATE_ITEMS
+    effective_limit = max(1, min(len(_NUMBERS), int(limit))) if limit is not None else default_limit
+    if not use_ai and session is not None and items:
+        selected = await _select_cached_or_fallback_items(session, items, now, limit=effective_limit)
+    else:
+        selected = await select_brief_items(session, items, now, limit=effective_limit, use_ai=use_ai)
     for item in selected:
         item["published_label"] = publication_label(item)
         if item.get("is_supplement"):
             item["title"] = "补充 · " + item["title"]
-    return {"mode": mode, "title": "今日速报" if mode == "daily" else "刚刚的重点",
-            "date": (now + timedelta(hours=8)).strftime("%m/%d"), "items": selected}
+    brief = {"mode": mode, "title": "今日速报" if mode == "daily" else "刚刚的重点",
+             "date": (now + timedelta(hours=8)).strftime("%m/%d"), "items": selected}
+    if limit is not None:
+        brief["limit"] = effective_limit
+    return brief
 
 
 async def prune_shared_copies(session, now: datetime) -> None:
@@ -719,13 +796,7 @@ async def prune_shared_copies(session, now: datetime) -> None:
 
 
 async def _resolve_cached_shared_copy(session, item: dict, source: dict, now: datetime) -> list[dict]:
-    facts = {
-        key: source.get(key)
-        for key in ("title", "text", "key_points", "community", "identity", "published_at", "is_supplement", "news")
-    }
-    facts["importance"] = bool(item.get("importance"))
-    digest = hashlib.sha256(json.dumps(facts, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:32]
-    key = _COPY_PREFIX + digest
+    key = _shared_copy_cache_key(item, source)
     cached = await get_setting(session, key)
     uncached = cached is None
     model_fallback = False
