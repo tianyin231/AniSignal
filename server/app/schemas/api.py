@@ -767,6 +767,36 @@ class ProductMonitorOut(BaseModel):
     tier: str
 
 
+class ProductCardBrief(BaseModel):
+    unboxing_accounts: int
+    unboxing_note: str
+    quality_accounts: int
+
+
+class ProductCardFulfillment(BaseModel):
+    updated_at: datetime | None
+    official_label: str
+
+
+class ProductCardOut(BaseModel):
+    id: int
+    slug: str
+    name: str
+    product_type: str | None
+    images: SafeMediaList
+    publisher: str | None
+    community: str
+    skus: list[str]
+    price_note: str | None
+    monitor_status: str
+    brief: ProductCardBrief
+    fulfillment: ProductCardFulfillment
+
+
+class ProductCardListOut(BaseModel):
+    items: list[ProductCardOut]
+
+
 class ProductOut(BaseModel):
     id: int
     slug: str

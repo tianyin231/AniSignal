@@ -159,3 +159,28 @@ def test_contradictory_group_decision_is_not_applied():
     with pytest.raises(ValueError, match="结论与理由矛盾"):
         parse_relation({"relation": "UNRELATED", "candidate_id": None, "confidence": .98,
                         "reason": "两篇报道属于同一次诉讼，因此应归为SAME_OCCURRENANCE。"}, [])
+
+
+async def test_daily_catalog_only_resolves_selected_issue(session, monkeypatch):
+    from app.models import NewsArchive, NewsEdition
+    from app.services import native_news, news_reports
+
+    today = utcnow().date()
+    previous = today - timedelta(days=1)
+    for i in range(20):
+        item = {"id": i + 1, "headline": "快讯", "summary": "摘要", "source_name": "来源"}
+        session.add(NewsEdition(day=today - timedelta(days=i), community="ai",
+                                content={"items": [item]}, rule_version="test"))
+    session.add(NewsArchive(kind="report", key=f"daily/{previous}", payload={"content": {"lead": "存档"}}))
+    await session.commit()
+    aliases = AsyncMock(return_value={})
+    monkeypatch.setattr(native_news, "article_aliases", aliases)
+    index = await news_reports.request(session, "daily")
+    assert len(index["items"]) == 20
+    assert [item["count"] for item in index["items"][:2]] == [1, 0]
+    archived = await news_reports.request(session, f"daily/{previous}")
+    assert archived["lead"] == "存档" and archived["next"] == str(today)
+    aliases.assert_not_awaited()
+    latest = (await news_reports.request(session, "daily/latest-page"))["report"]
+    assert latest["issueNumber"] == 20 and latest["prev"] == str(previous)
+    aliases.assert_awaited_once_with(session, [1])

@@ -21,6 +21,7 @@ from app.schemas.api import (
     EventCorrectionOut,
     EventOut,
     EventSourceOut,
+    ProductCardOut,
     ProductOut,
     ProductEvidenceOut,
     ProductStageOut,
@@ -403,3 +404,26 @@ async def products_to_out(
         )
         for p in products
     ]
+
+
+async def product_cards(session: AsyncSession, products: list[Product]) -> list[ProductCardOut]:
+    """沿用详情页的核验规则，跳过证据目录、监控配置和候选提示。"""
+    from app.schemas.validators import safe_link_list
+    from app.services.fulfillment import build_fulfillment_snapshot, list_product_signals, load_products_signal_data
+    from app.services.product_discovery import public_brief
+
+    grouped = await load_products_signal_data(session, [p.id for p in products], verified_only=True)
+    cards = []
+    for p in products:
+        data = grouped[p.id]
+        snapshot = await build_fulfillment_snapshot(session, p.id, signal_data=data)
+        signals = await list_product_signals(session, p.id, signal_data=data, include_notes=False)
+        discovery = p.discovery or {}
+        cards.append(ProductCardOut(
+            id=p.id, slug=p.slug, name=p.name, community=p.community or DEFAULT_COMMUNITY,
+            product_type=discovery.get("product_type"), images=safe_link_list(discovery.get("images"))[:1],
+            publisher=p.publisher, skus=p.skus or [], price_note=p.price_note,
+            monitor_status=p.monitor_status or "watching", brief=public_brief(p, snapshot, signals),
+            fulfillment={"official_label": snapshot["official"]["state_label"], "updated_at": snapshot["updated_at"]},
+        ))
+    return cards

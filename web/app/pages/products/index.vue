@@ -1,8 +1,13 @@
 <script setup lang="ts">
-import type { ApiProductList } from '~/composables/usePublicApi'
+import type { ApiProduct } from '~/composables/usePublicApi'
 import { communityClasses, communityMeta } from '~/composables/useGameSection'
 import { sortProductsBySignal } from '~/utils/product-utils'
 import { fmtTime } from '~/utils/admin-types'
+
+type ProductCard = Pick<ApiProduct, 'id' | 'slug' | 'name' | 'product_type' | 'images' | 'publisher' | 'community' | 'skus' | 'price_note' | 'monitor_status'> & {
+  brief: Pick<NonNullable<ApiProduct['brief']>, 'unboxing_accounts' | 'unboxing_note' | 'quality_accounts'>
+  fulfillment: { official_label: string, updated_at: string | null }
+}
 
 function communityChip(community?: string) {
   const meta = communityMeta(community)
@@ -10,14 +15,14 @@ function communityChip(community?: string) {
 }
 
 /** 列表卡只留一行履约摘要；三块明细进详情页看。 */
-function briefLine(product: ApiProductList['items'][number]) {
+function briefLine(product: ProductCard) {
   const brief = product.brief
   if (!brief) return ''
   const parts: string[] = []
   if (brief.unboxing_accounts) parts.push(`${brief.unboxing_accounts} 个账号开箱`)
   else if (brief.unboxing_note) parts.push(brief.unboxing_note)
   if (brief.quality_accounts) parts.push(`${brief.quality_accounts} 条质量反馈`)
-  if (!parts.length && product.monitor_status !== 'archived') parts.push(product.fulfillment.official.state_label || '持续追踪官方动态')
+  if (!parts.length && product.monitor_status !== 'archived') parts.push(product.fulfillment.official_label || '持续追踪官方动态')
   return parts.join(' · ')
 }
 
@@ -28,7 +33,7 @@ const { api } = usePublicApi()
 const { scope, isAll } = useCommunityScope({ gameOnly: true })
 const { data, status, error, refresh } = await useLazyAsyncData(
   () => `products-${scope.value}`,
-  (_app, { signal }) => api<ApiProductList>('/api/products', { query: { community: scope.value }, signal }),
+  (_app, { signal }) => api<{ items: ProductCard[] }>('/api/product-cards', { query: { community: scope.value }, signal }),
   { watch: [scope] },
 )
 const products = computed(() => sortProductsBySignal(data.value?.items ?? []))

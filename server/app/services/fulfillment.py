@@ -333,7 +333,9 @@ async def load_product_signal_data(session: AsyncSession, product_id: int) -> tu
     return rows, hints
 
 
-async def load_products_signal_data(session: AsyncSession, product_ids: list[int]) -> dict[int, tuple[list, dict]]:
+async def load_products_signal_data(
+    session: AsyncSession, product_ids: list[int], *, verified_only: bool = False,
+) -> dict[int, tuple[list, dict]]:
     """列表页批量版：商品列表一次取回全部信号行与 AI 提示，行结构与单商品版一致。"""
     if not product_ids:
         return {}
@@ -347,6 +349,7 @@ async def load_products_signal_data(session: AsyncSession, product_ids: list[int
             .join(Source, Source.id == RawContent.source_id, isouter=True)
             .where(
                 ProductSignal.product_id.in_(product_ids),
+                *([ProductSignal.review_status == "verified"] if verified_only else []),
                 ProductSignal.active.is_(True),
                 ProductSignal.community == Product.community,
                 RawContent.community == Product.community,
@@ -360,6 +363,8 @@ async def load_products_signal_data(session: AsyncSession, product_ids: list[int
     grouped: dict[int, list[tuple]] = {pid: [] for pid in product_ids}
     for signal, evidence, raw, source, pid in rows:
         grouped[pid].append((signal, evidence, raw, source))
+    if verified_only:
+        return {pid: (items, {}) for pid, items in grouped.items()}
     raw_ids = {evidence.raw_content_id for items in grouped.values() for _, evidence, _, _ in items}
     hints = await _load_fulfillment_hints(session, raw_ids)
     return {pid: (items, hints) for pid, items in grouped.items()}

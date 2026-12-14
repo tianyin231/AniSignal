@@ -1,6 +1,7 @@
 """资讯日报读取及历史刊物兼容；只读取已生成结果，不在网页请求中调用模型。"""
 
 from copy import deepcopy
+from datetime import date
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 from fastapi import HTTPException
@@ -12,23 +13,49 @@ from app.services import native_news
 from app.services.news_publication import resolve_article
 
 
-async def issues(session, kind):
+async def _catalog(session, kind, *, counts=False):
     if kind not in {"daily", "weekly", "monthly"}:
         raise HTTPException(404)
-    result = {row.key.split("/", 1)[1]: row.payload for row in await session.scalars(
-        select(NewsArchive).where(NewsArchive.kind == "report", NewsArchive.key.startswith(kind + "/")))}
+    # 详情只需期号和相邻日期。目录计数沿用历史刊物优先的规则，无需解析文章别名。
+    columns = [NewsArchive.key]
+    if counts:
+        columns.append(NewsArchive.payload)
+    rows = await session.execute(select(*columns).where(
+        NewsArchive.kind == "report", NewsArchive.key.startswith(kind + "/")))
+    result = {}
+    for row in rows:
+        content = row.payload["content"] if counts else {}
+        result[row.key.split("/", 1)[1]] = (
+            sum(len(v.get("items", [])) for v in content.get("sections", []))
+            + len(content.get("highlights", [])) + len(content.get("flashes", []))
+        )
     if kind == "daily":
-        for row in await session.scalars(select(NewsEdition).where(NewsEdition.community == "ai")):
-            key = str(row.day)
-            if key in result:
-                continue
-            aliases = await native_news.article_aliases(session, [item["id"] for item in row.content.get("items", [])])
-            citations = [{"itemId": aliases[item['id']].key if item["id"] in aliases else f"content-{item['id']}", "title": item["headline"], "summary": item["summary"],
-                "sourceName": item["source_name"], "sourceUrl": item.get("url"), "sourceVersions": item.get("source_versions")}
-                for item in row.content.get("items", [])]
-            result[key] = {"kind": kind, "key": key, "generated_at": row.created_at.isoformat(),
-                "content": {"lead": None, "highlights": [], "sections": [{"label": "本期精选", "items": citations}], "flashes": []}}
+        columns = [NewsEdition.day]
+        if counts:
+            columns.append(NewsEdition.content)
+        for row in await session.execute(select(*columns).where(NewsEdition.community == "ai")):
+            result.setdefault(str(row.day), len(row.content.get("items", [])) if counts else 0)
     return result
+
+
+async def _issue(session, kind, key):
+    archived = await session.scalar(select(NewsArchive.payload).where(
+        NewsArchive.kind == "report", NewsArchive.key == f"{kind}/{key}"))
+    if archived is not None:
+        return archived
+    if kind != "daily":
+        raise HTTPException(404, "本期尚未发布")
+    row = await session.scalar(select(NewsEdition).where(
+        NewsEdition.community == "ai", NewsEdition.day == date.fromisoformat(key)))
+    if row is None:
+        raise HTTPException(404, "本期尚未发布")
+    items = row.content.get("items", [])
+    aliases = await native_news.article_aliases(session, [item["id"] for item in items])
+    citations = [{"itemId": aliases[item["id"]].key if item["id"] in aliases else f"content-{item['id']}",
+                  "title": item["headline"], "summary": item["summary"], "sourceName": item["source_name"],
+                  "sourceUrl": item.get("url"), "sourceVersions": item.get("source_versions")} for item in items]
+    return {"generated_at": row.created_at.isoformat(),
+            "content": {"lead": None, "highlights": [], "sections": [{"label": "本期精选", "items": citations}], "flashes": []}}
 
 
 async def citation(session, value):
@@ -73,11 +100,14 @@ def _distinct_citations(items):
 
 
 async def report(session, kind, key):
-    available = await issues(session, kind)
-    keys = sorted(available)
-    if key not in available:
+    keys = sorted(await _catalog(session, kind))
+    if key == "latest-page":
+        if not keys:
+            return None
+        key = keys[-1]
+    if key not in keys:
         raise HTTPException(404, "本期尚未发布")
-    row = available[key]
+    row = await _issue(session, kind, key)
     content = deepcopy(row["content"])
     sections = [{**section, "items": _distinct_citations([await citation(session, item) for item in section.get("items", [])])}
         for section in content.get("sections", [])]
@@ -98,16 +128,15 @@ async def report(session, kind, key):
 
 async def request(session, path):
     kind, _, key = path.partition("/")
-    available = await issues(session, kind)
-    keys = sorted(available)
     if key == "latest-page":
-        return {"report": await report(session, kind, keys[-1]) if keys else None}
+        return {"report": await report(session, kind, key)}
     if key:
         return await report(session, kind, key)
-    return {"items": [{"key": key, "title": f"AI { {'daily': '日报', 'weekly': '周报', 'monthly': '月报'}[kind]} · {key}",
-        "issueNumber": index + 1, "count": sum(len(v.get("items", [])) for v in available[key]["content"].get("sections", []))
-            + len(available[key]["content"].get("highlights", [])) + len(available[key]["content"].get("flashes", []))}
-        for index, key in reversed(list(enumerate(keys)))]}
+    counts = await _catalog(session, kind, counts=True)
+    label = {"daily": "日报", "weekly": "周报", "monthly": "月报"}[kind]
+    return {"items": [{"key": key, "title": f"AI {label} · {key}",
+                       "issueNumber": index + 1, "count": counts[key]}
+                      for index, key in reversed(list(enumerate(sorted(counts))))]}
 
 
 async def rss():

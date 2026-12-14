@@ -135,7 +135,7 @@ const codesRequest = useLazyAsyncData(
 // 页头数字：近 24 小时新内容数只取 total
 const pulseRequest = useLazyAsyncData(
   () => `home-pulse-${homeCommunity.value}`,
-  (_app, { signal }) => api<PublicContentList>('/api/contents', { query: { community: homeCommunity.value, published_within_hours: 24, limit: 1 }, signal }),
+  (_app, { signal }) => api<PublicContentList>('/api/contents', { query: { community: homeCommunity.value, published_within_hours: 24, limit: 1, count_only: true }, signal }),
   { watch: [homeCommunity] },
 )
 const sourcesRequest = useLazyAsyncData(

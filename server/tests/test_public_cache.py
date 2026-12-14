@@ -223,3 +223,54 @@ async def test_redis_error_falls_back_gracefully():
         _BrokenRedis(), "pubcache:v1:broken", 60, lambda: asyncio.sleep(0, result={"alive": True})
     )
     assert res == {"alive": True}
+
+async def test_home_cache_visibility_and_filters(client, session, fake_redis):
+    from app.models import ContentVersion
+
+    raw = RawContent(platform="kuro_cn", content_type="notice", external_id="pulse", community="wuwa",
+                     published_at=utcnow() - timedelta(minutes=5))
+    session.add(raw)
+    await session.flush()
+    version = ContentVersion(raw_content_id=raw.id, title="公告", text="内容")
+    session.add(version)
+    await session.flush()
+    raw.latest_version_id = version.id
+    await session.commit()
+    path = "/api/contents?community=all&published_within_hours=24&limit=1"
+    assert len((await client.get(path)).json()["items"]) == 1
+    path += "&count_only=true"
+    for url in [path, "/api/home-changes?community=all", "/api/product-cards?community=all"]:
+        first = await client.get(url)
+        assert first.status_code == 200
+        assert (await client.get(url)).json() == first.json()
+    assert fake_redis.sets == 3
+    assert (await client.get(path)).json()["total"] == 1
+    assert (await client.get(path)).json()["items"] == []
+    headers = {"Cookie": f"{SESSION_COOKIE}=test; {HIDDEN_COOKIE}=wuwa"}
+    assert (await client.get(path, headers=headers)).json()["total"] == 0
+    assert (await client.get(path + "&topic=other")).json()["total"] == 0
+    assert fake_redis.sets == 3
+    for hidden in (True, False):
+        raw.hidden = hidden
+        await session.commit()
+        assert (await client.get(path)).json()["total"] == int(not hidden)
+
+
+async def test_product_card_matches_verified_detail(client, session, admin_headers, fake_redis):
+    from sqlalchemy import select
+
+    from tests.test_fulfillment_lifecycle import _verify_receipt
+
+    await _verify_receipt(client, session, admin_headers)
+    raw = await session.scalar(select(RawContent).where(RawContent.external_id == "BVe2"))
+    for hidden in (False, True):
+        raw.hidden = hidden
+        await session.commit()
+        detail = (await client.get("/api/products/kb")).json()
+        response = await client.get("/api/product-cards?community=all")
+        card = next(item for item in response.json()["items"] if item["slug"] == "kb")
+        assert card["brief"]["unboxing_accounts"] == int(not hidden)
+        assert card["brief"] == {k: detail["brief"][k] for k in card["brief"]}
+        assert card["fulfillment"]["updated_at"] == detail["fulfillment"]["updated_at"]
+        assert card["fulfillment"]["official_label"] == detail["fulfillment"]["official"]["state_label"]
+        assert "evidences" not in card and "monitor" not in card

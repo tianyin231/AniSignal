@@ -8,6 +8,7 @@ import logging
 import re
 import time
 from datetime import date, timedelta
+from hashlib import sha256
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -265,6 +266,21 @@ def _build_public_content_item(
     )
 
 
+async def visibility_key(session: AsyncSession) -> str:
+    """隐藏或恢复内容后立即切换缓存，覆盖列表总数及关联证据。"""
+    if session.get_bind().dialect.name == "mysql":
+        from sqlalchemy import text
+
+        # MySQL 的 IS TRUE 会全表扫描。用等值走覆盖索引，每 64 个连续 ID 用一个位图精确表示。
+        rows = await session.execute(text(
+            "SELECT id DIV 64 AS bucket, BIT_OR(1 << MOD(id, 64)) AS mask "
+            "FROM raw_contents WHERE hidden = TRUE GROUP BY bucket ORDER BY bucket"
+        ))
+        return sha256(",".join(f"{bucket}:{mask}" for bucket, mask in rows).encode()).hexdigest()[:24]
+    hidden = await session.scalars(select(RawContent.id).where(RawContent.hidden.is_(True)).order_by(RawContent.id))
+    return sha256(",".join(map(str, hidden)).encode()).hexdigest()[:24]
+
+
 @router.get("/contents", response_model=PublicContentList)
 async def list_contents(
     request: Request,
@@ -277,6 +293,7 @@ async def list_contents(
         default=None, ge=1, le=8760, description="仅返回最近若干小时发布的内容"
     ),
     include_chat: bool = Query(default=False, description="包含闲聊/杂谈类（默认隐藏降噪）"),
+    count_only: bool = Query(default=False, description="仅统计匹配总数，不返回动态明细"),
     revised_only: bool = Query(default=False, description="仅返回有实质修订记录的内容"),
     sort: str = Query(default="time", pattern="^(time|hot)$", description="hot=按最新播放量排序"),
     q: str | None = Query(default=None, max_length=100, description="标题关键词"),
@@ -397,6 +414,10 @@ async def list_contents(
             recent_total = await session.scalar(matching(func.count(), active_conditions=active_conditions)) or 0
             if recent_total == 0:
                 active_conditions = [cond for cond in active_conditions if cond is not window_condition]
+        if count_only is True and not filter_revised and not clean_topic:
+            total = await session.scalar(matching(func.count(), active_conditions=active_conditions)) or 0
+            return PublicContentList(items=[], total=total)
+
         page_query = matching(RawContent.id, active_conditions=active_conditions)
         if latest_score is not None:
             page_query = page_query.order_by(func.coalesce(latest_score, 0).desc())
@@ -411,6 +432,9 @@ async def list_contents(
         else:
             page_ids = list(await session.scalars(ordered_query.limit(limit).offset(offset)))
             total = await session.scalar(matching(func.count(), active_conditions=active_conditions)) or 0
+
+        if count_only is True:
+            return PublicContentList(items=[], total=total)
 
         rows = await session.execute(
             select(RawContent, Source.name, Source.identity, ContentVersion)
@@ -444,8 +468,20 @@ async def list_contents(
             return PublicContentList(items=items, total=total, feed_status=await xiaoheihe_feed_status(session))
         return PublicContentList(items=items, total=total)
 
+    # 只缓存首页固定组合，搜索、翻页、自定义屏蔽和其他筛选始终实时读取。
+    cache = getattr(request.app.state, "redis", None) if request is not None else None
+    if (cache is not None and not blocks and not hidden_platforms and not is_xiaoheihe
+            and not (platform or content_type or q or clean_topic or include_chat or filter_revised)
+            and offset == 0 and sort == "time"
+            and (published_within_hours, identity, exclude_identity, limit, count_only) in (
+                (168, "official", None, 15, False), (168, None, "official", 30, False), (24, None, None, 1, True),
+            )):
+        key = f"{CACHE_PREFIX}home-feed:{community}:{limit}:{await visibility_key(session)}"
+        return await cached_model(cache, key, 20, PublicContentList, _build_list_response)
+
     if (
         filter_revised
+        and count_only is not True
         and request is not None
         and not blocks
         and not q

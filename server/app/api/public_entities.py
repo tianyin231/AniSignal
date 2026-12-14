@@ -15,6 +15,7 @@ from app.api.public import (
     EVENTS_CACHE_SECONDS,
     MAX_PUBLIC_OFFSET,
     PUBLIC_CACHE_SECONDS,
+    visibility_key,
 )
 from app.clock import utcnow
 from app.communities import COMMUNITIES, CommunityOrAllSlug, CommunitySlug, community_conditions, is_all_community
@@ -23,6 +24,7 @@ from app.models import ContentReview, ContentVersion, Evidence, RawContent, Sour
 from app.schemas.api import (
     EventListOut,
     EventOut,
+    ProductCardListOut,
     ProductListOut,
     ProductOut,
     ProductSignalListOut,
@@ -31,6 +33,7 @@ from app.services.hidden_communities import request_blocks, request_hidden
 from app.services.product_matching import foreign_product
 from app.services.public_cache import (
     CACHE_PREFIX,
+    cached_dict,
     cached_model,
     official_links_cache as _official_links_cache,
 )
@@ -49,11 +52,19 @@ async def home_changes(
     session: AsyncSession = Depends(get_session),
 ):
     """首页只返回实质修订和有公开证据的近期履约变化，不传正文或待审核结论。"""
+    blocks = request_blocks(request).scoped(community)
+    cache = getattr(request.app.state, "redis", None)
+    key = None
+    if cache is not None and not blocks:
+        key = f"{CACHE_PREFIX}home-changes:{community}:{await visibility_key(session)}"
+    return await cached_dict(cache, key, 20, lambda: _home_changes(session, community, blocks))
+
+
+async def _home_changes(session, community, blocks):
     from app.models import Product, ProductSignal, ProductSignalEvidence
     from app.services.fulfillment import SIGNAL_LABELS
     from app.services.revision_notifications import load_official_revision_events
 
-    blocks = request_blocks(request).scoped(community)
     scope = [key for key, meta in COMMUNITIES.items() if meta.domain == "game" and (
         (meta.active and key not in blocks.communities) if is_all_community(community) else key == community
     )]
@@ -208,13 +219,42 @@ async def get_event(event_id: int, session: AsyncSession = Depends(get_session))
     return (await events_to_out(session, [event], include_detail=True))[0]
 
 
+async def _public_products(session, community, hidden):
+    from app.models import Product
+
+    products = await session.scalars(select(Product).where(
+        *community_conditions(Product.community, community, hidden)
+    ).order_by(Product.id))
+    return [p for p in products if not foreign_product(p.name, p.community)]
+
+
+@router.get("/product-cards", response_model=ProductCardListOut)
+async def list_product_cards(
+    request: Request,
+    community: CommunityOrAllSlug = COMMUNITY_AGGREGATE_QUERY,
+    session: AsyncSession = Depends(get_session),
+):
+    from app.services.views import product_cards
+
+    hidden = request_hidden(request)
+    cache = getattr(request.app.state, "redis", None)
+    key = None
+    if cache is not None and not hidden:
+        key = f"{CACHE_PREFIX}product-cards:{community}:{await visibility_key(session)}"
+
+    async def _load():
+        products = await _public_products(session, community, hidden)
+        return ProductCardListOut(items=await product_cards(session, products))
+
+    return await cached_model(cache, key, PUBLIC_CACHE_SECONDS, ProductCardListOut, _load)
+
+
 @router.get("/products", response_model=ProductListOut)
 async def list_products(
     request: Request,
     community: CommunityOrAllSlug = COMMUNITY_AGGREGATE_QUERY,
     session: AsyncSession = Depends(get_session),
 ):
-    from app.models import Product as ProductModel
     from app.services.views import products_to_out
 
     hidden = request_hidden(request)
@@ -222,17 +262,8 @@ async def list_products(
     cache_key = f"{CACHE_PREFIX}products:{community}" if not hidden else None
 
     async def _load() -> ProductListOut:
-        query = select(ProductModel).where(
-            *community_conditions(ProductModel.community, community, hidden)
-        )
-        products = list(
-            (
-                await session.execute(
-                    query.order_by(ProductModel.id)
-                )
-            ).scalars()
-        )
-        items = await products_to_out(session, [p for p in products if not foreign_product(p.name, p.community)])
+        products = await _public_products(session, community, hidden)
+        items = await products_to_out(session, products)
         return ProductListOut(items=items)
 
     return await cached_model(cache, cache_key, PUBLIC_CACHE_SECONDS, ProductListOut, _load)
