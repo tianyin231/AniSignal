@@ -1092,3 +1092,47 @@ async def test_unreachable_repository_does_not_break_the_settings_view(plugin, m
     plugin.client = SimpleNamespace(get=offline)
     await plugin.check_latest_version()
     assert plugin.view_state()['update']['available'] is False and plugin.latest_checked_at is not None
+
+
+async def test_all_scope_query_passes_scope_all_for_interactive_queries_only(plugin, monkeypatch):
+    monkeypatch.setattr(sys.modules['aiohttp'], 'ClientTimeout', lambda **kwargs: None, raising=False)
+    calls = []
+
+    class QueryResp:
+        status = 200
+
+        def raise_for_status(self):
+            return None
+
+        async def json(self):
+            return {'text': '原神公告', 'items': [{'title': '原神更新'}]}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        calls.append(json)
+        return QueryResp()
+
+    plugin.config['base_url'] = 'https://anisignal.xyz'
+    plugin.client = SimpleNamespace(post=fake_post)
+    plugin.catalog = {'features': {'all_scope_query': True}}
+    ev = event('qq:GroupMessage:888')
+
+    await plugin.query_tool(ev, query_type='news', search='原神')
+    await plugin.query_tool(ev, query_type='codes', search='原神')
+    await plugin.query_tool(ev, query_type='digest', search='')
+    await plugin.query_tool(ev, query_type='digest', search='原神')
+    assert calls[0]['scope'] == 'all'
+    assert calls[1]['scope'] == 'all'
+    assert 'scope' not in calls[2]
+    assert calls[3]['scope'] == 'all'
+
+    plugin.targets[ev.unified_msg_origin] = {'enabled': True, 'tools': ['digest', 'news']}
+    plugin.actor_api = AsyncMock(return_value={'recent_notifications': []})
+    req = SimpleNamespace(system_prompt='base', extra_user_content_parts=[], func_tool=None)
+    await plugin.add_instructions(ev, req)
+    assert '全站公开情报' in req.system_prompt and '联网核实' in req.system_prompt

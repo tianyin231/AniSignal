@@ -948,3 +948,540 @@ def test_activity_hook_is_nonblocking_with_generous_timeout(maibot_pkg):
     assert planner_args == ("maisaka.planner.before_request",)
     assert planner_kwargs["mode"] == "blocking"
     assert planner_kwargs["timeout_ms"] >= 10000
+
+
+def test_sent_delivery_syncs_to_maisaka_history_and_unlocks_tools_on_quote_followup(maibot_pkg):
+    """推送与卡片必须同步进 Maisaka 历史并记录消息 ID；群友直接引用推送追问时自动解锁展开工具。"""
+    p = maibot_pkg.plugin
+    umo = "maibot_qq:GroupMessage:900001"
+    stream_id = "stream-hsr-group"
+    p.configuration_ready = True
+    p._umo_to_stream[umo] = stream_id
+    p._stream_to_info[stream_id] = {
+        "umo": umo, "platform": "qq", "group_id": "900001", "user_id": "", "name": "测试群A",
+    }
+    p.targets = {
+        umo: {
+            "umo": umo, "name": "测试群A", "enabled": True,
+            "tools": ["digest", "news", "revisions"], "reminders_enabled": True,
+        }
+    }
+    p.settings["targets"] = [
+        maibot_pkg.cfg.default_target(
+            {
+                "name": "测试群A", "umo": umo, "enabled": True,
+                "presentation": {"notification_style": "persona", "notification_format": "text"},
+            }
+        )
+    ]
+    p.ctx.send.hybrid.return_value = {"success": True, "sent": True, "message_id": "msg-delivery-1"}
+    delivery = {
+        "id": 3992,
+        "receipt": "rcpt-3992",
+        "umo": umo,
+        "kind": "updates",
+        "body": "1. 开发者电台新期发布\n包含5星角色兑换和玩法更新预告",
+        "images": ["https://img.example/hsr-long.jpg"],
+        "max_images": 1,
+        "brief": {"mode": "updates", "items": [{"title": "开发者电台新期发布"}]},
+    }
+    asyncio.run(p.send_delivery(delivery))
+
+    hybrid_kwargs = p.ctx.send.hybrid.await_args.kwargs
+    assert hybrid_kwargs["sync_to_maisaka_history"] is True
+    assert hybrid_kwargs["maisaka_source_kind"] == "guided_reply"
+    assert hybrid_kwargs["return_details"] is True
+    assert "开发者电台新期发布" in hybrid_kwargs["processed_plain_text"]
+
+    # 已发通知映射应持久化落盘，模拟重启后重新加载仍能匹配。
+    assert (p.ctx.paths.data_dir / "sent_deliveries.json").is_file()
+    p._sent_deliveries = p._load_sent_deliveries_sync()
+    assert p._sent_deliveries[stream_id]["msg-delivery-1"]["delivery_id"] == 3992
+
+    # 群友直接引用该推送问「解读一下 太长不看」（未写 AniSignal），自动解锁展开与检索工具并带出 delivery_id。
+    now = datetime.now()
+    asyncio.run(
+        p.hook_track_activity(
+            {
+                "session_id": stream_id, "platform": "qq", "timestamp": str(now.timestamp()),
+                "message_id": "msg-quote-1",
+                "message_info": {"group_info": {"group_id": "900001"}, "user_info": {"user_id": "20002"}},
+                "raw_message": [
+                    {"type": "reply", "data": {"target_message_id": "msg-delivery-1"}},
+                    {"type": "text", "data": "解读一下 太长不看"},
+                ],
+            }
+        )
+    )
+    tool_defs = [
+        {"type": "function", "function": {"name": name}}
+        for name in ("web_search", *maibot_pkg.mod._ANISIGNAL_TOOLS)
+    ]
+    base_items = [
+        {"item_type": "SystemMessageItem", "meta": {"item_id": "sys"}, "parts": [{"type": "text", "text": "base"}]},
+        {
+            "item_type": "UserMessageItem",
+            "meta": {"timestamp": (now - timedelta(seconds=60)).isoformat()},
+            "parts": [{"type": "text", "text": '<message msg_id="msg-delivery-1" user="助手" is_self_message="true">\n1. 开发者电台新期发布'}],
+        },
+        {
+            "item_type": "UserMessageItem",
+            "meta": {"timestamp": now.isoformat()},
+            "parts": [{"type": "text", "text": '<message msg_id="msg-quote-1" quote="msg-delivery-1" user="群友">\n解读一下 太长不看'}],
+        },
+    ]
+    res = asyncio.run(
+        p.hook_planner_before_request(session_id=stream_id, items=list(base_items), tool_definitions=list(tool_defs))
+    )
+    names = [d["function"]["name"] for d in res["modified_kwargs"]["tool_definitions"]]
+    assert "anisignal_expand" in names
+    assert "anisignal_query" in names
+    assert "anisignal_push" not in names
+    assert "anisignal_subscription" not in names
+    sys_text = "\n".join(part["text"] for part in res["modified_kwargs"]["items"][0]["parts"])
+    assert "delivery_id=3992" in sys_text
+    assert "不要用外部网页搜索去搜「AniSignal」" in sys_text
+
+    # 同一轮多步工具调用（Round 2 出现 anisignal_expand 返回）期间必须继续保留工具。
+    round2_items = [
+        *base_items,
+        {"item_type": "FunctionCallItem", "tool_name": "anisignal_expand"},
+        {"item_type": "FunctionCallOutputItem", "tool_name": "anisignal_expand", "output": "{}"},
+    ]
+    res_r2 = asyncio.run(
+        p.hook_planner_before_request(session_id=stream_id, items=round2_items, tool_definitions=list(tool_defs))
+    )
+    names_r2 = [d["function"]["name"] for d in res_r2["modified_kwargs"]["tool_definitions"]]
+    assert "anisignal_query" in names_r2 and "anisignal_expand" in names_r2
+
+    # 本轮 reply 完成后进入下一轮普通聊天，不再误解锁。
+    next_turn_items = [
+        *round2_items,
+        {"item_type": "FunctionCallOutputItem", "tool_name": "reply", "output": "ok"},
+        {
+            "item_type": "UserMessageItem",
+            "meta": {"timestamp": (now + timedelta(seconds=10)).isoformat()},
+            "parts": [{"type": "text", "text": '<message msg_id="msg-2" user="路人">\n今天晚饭吃啥'}],
+        },
+    ]
+    res_next = asyncio.run(
+        p.hook_planner_before_request(session_id=stream_id, items=next_turn_items, tool_definitions=list(tool_defs))
+    )
+    assert [d["function"]["name"] for d in res_next["modified_kwargs"]["tool_definitions"]] == ["web_search"]
+
+
+def test_group_interjection_preserves_pending_anisignal_request_and_card_preserves_full_text(maibot_pkg):
+    """群聊中旁人插话不得清除上一位群友的 AniSignal 请求；早报卡片须保留完整正文给 Maisaka。"""
+    p = maibot_pkg.plugin
+    umo = "maibot_qq:GroupMessage:900002"
+    stream_id = "stream-group-b"
+    p.configuration_ready = True
+    p._umo_to_stream[umo] = stream_id
+    p._stream_to_info[stream_id] = {
+        "umo": umo, "platform": "qq", "group_id": "900002", "user_id": "", "name": "测试群B",
+    }
+    p.targets = {umo: {"umo": umo, "name": "测试群B", "enabled": True, "tools": ["digest", "news"]}}
+
+    now = datetime.now()
+    t1 = now - timedelta(seconds=3)
+    # 群友 A 用口语请求 AniSignal，群友 B 紧接着插话。
+    asyncio.run(p.hook_track_activity({
+        "session_id": stream_id, "platform": "qq", "timestamp": str(t1.timestamp()), "message_id": "m-a",
+        "message_info": {"group_info": {"group_id": "900002"}, "user_info": {"user_id": "userA"}},
+        "raw_message": [{"type": "text", "data": "anisignal找一下今天的鸣潮公告"}],
+    }))
+    asyncio.run(p.hook_track_activity({
+        "session_id": stream_id, "platform": "qq", "timestamp": str(now.timestamp()), "message_id": "m-b",
+        "message_info": {"group_info": {"group_id": "900002"}, "user_info": {"user_id": "userB"}},
+        "raw_message": [{"type": "text", "data": "哈哈哈笑死"}],
+    }))
+    tool_defs = [{"type": "function", "function": {"name": n}} for n in ("web_search", "anisignal_query", "anisignal_expand")]
+    items = [
+        {"item_type": "SystemMessageItem", "meta": {"item_id": "sys"}, "parts": [{"type": "text", "text": "base"}]},
+        {"item_type": "UserMessageItem", "meta": {"timestamp": t1.isoformat()}, "parts": [{"type": "text", "text": "anisignal找一下今天的鸣潮公告"}]},
+        {"item_type": "UserMessageItem", "meta": {"timestamp": now.isoformat()}, "parts": [{"type": "text", "text": "哈哈哈笑死"}]},
+    ]
+    res = asyncio.run(p.hook_planner_before_request(session_id=stream_id, items=items, tool_definitions=list(tool_defs)))
+    assert "anisignal_query" in [d["function"]["name"] for d in res["modified_kwargs"]["tool_definitions"]]
+
+    # 早报 PNG 卡片发送时，processed_plain_text 应保留完整早报正文（而非只剩开场白）。
+    p.settings["targets"] = [
+        maibot_pkg.cfg.default_target(
+            {"name": "测试群B", "umo": umo, "enabled": True, "presentation": {"notification_format": "card"}}
+        )
+    ]
+    p.ctx.send.hybrid.reset_mock()
+    p.ctx.send.hybrid.return_value = {"success": True, "sent": True, "message_id": "msg-card-1"}
+    brief = {"mode": "daily", "title": "今日速报", "date": "2026-12-14 08:00", "items": [{"title": "鸣潮4.0前瞻"}]}
+    body = "1. 鸣潮4.0前瞻\n详细前瞻摘要"
+    full_text = f"早安喵～\n\n{body}"
+    orig_render = maibot_pkg.mod.render_brief_card_base64
+    maibot_pkg.mod.render_brief_card_base64 = lambda *a, **k: base64.b64encode(b"\x89PNGfake").decode("ascii")
+    try:
+        sent, _ = asyncio.run(p.send_brief_message(umo, full_text, stream_id=stream_id, brief=brief, body=body))
+    finally:
+        maibot_pkg.mod.render_brief_card_base64 = orig_render
+    assert sent is True
+    assert "鸣潮4.0前瞻" in p.ctx.send.hybrid.await_args.kwargs["processed_plain_text"]
+    assert p.ctx.send.hybrid.await_args.kwargs["sync_to_maisaka_history"] is True
+
+
+def test_prefer_anisignal_opt_in_default_off_cache_stable_and_all_scope_query(maibot_pkg):
+    """优先查询 AniSignal 默认关闭；开启后以静态提示词暴露只读查询工具，支持全站公开检索与拒绝回退。"""
+    cfg = maibot_pkg.cfg
+    p = maibot_pkg.plugin
+    umo = "maibot_qq:GroupMessage:900001"
+    stream_id = "stream-prefer"
+
+    # 默认关闭，保存配置时校验并持久化，但不向服务端发送本地交互开关。
+    base_target = cfg.default_target({"name": "测试群", "umo": umo, "enabled": True})
+    assert base_target["interaction"]["prefer_anisignal"] is False
+    norm, errs = cfg.normalize_view_target({**base_target, "interaction": {"prefer_anisignal": True}}, 0)
+    assert errs == [] and norm["interaction"]["prefer_anisignal"] is True
+    assert "prefer_anisignal" not in cfg.to_server_target(norm)
+    assert "prefer_anisignal" in (PLUGIN_DIR / "webui" / "settings.html").read_text(encoding="utf-8")
+
+    # 配置开启「优先查询 AniSignal」且服务端支持 all_scope_query。
+    p.configuration_ready = True
+    p.catalog = {"features": {"search": True, "all_scope_query": True}}
+    p._umo_to_stream[umo] = stream_id
+    p._stream_to_info[stream_id] = {
+        "umo": umo, "platform": "qq", "group_id": "900001", "user_id": "", "name": "测试群",
+    }
+    p.targets = {
+        umo: {
+            "umo": umo, "name": "测试群", "enabled": True,
+            "tools": ["digest", "news", "codes", "calendar"], "reminders_enabled": True,
+            "chat_push_enabled": True, "manager_ids": ["20001"],
+        }
+    }
+    p.settings["targets"] = [norm]
+
+    tool_defs = [
+        {"type": "function", "function": {"name": name}}
+        for name in ("web_search", *maibot_pkg.mod._ANISIGNAL_TOOLS)
+    ]
+    now = datetime.now()
+    items_t1 = [
+        {"item_type": "SystemMessageItem", "meta": {"item_id": "sys"}, "parts": [{"type": "text", "text": "base"}]},
+        {"item_type": "UserMessageItem", "meta": {"timestamp": now.isoformat()}, "parts": [{"type": "text", "text": "原神什么时候更新"}]},
+    ]
+    res1 = asyncio.run(p.hook_planner_before_request(session_id=stream_id, items=items_t1, tool_definitions=list(tool_defs)))
+    names1 = [d["function"]["name"] for d in res1["modified_kwargs"]["tool_definitions"]]
+    assert set(names1) == {"web_search", "anisignal_query", "anisignal_expand"}
+    # 自动模式绝不发 /context 请求，避免增加延迟或破坏 Prompt Cache。
+    p.client.api.assert_not_awaited()
+    sys1 = "\n".join(part["text"] for part in res1["modified_kwargs"]["items"][0]["parts"])
+    assert "优先查询 AniSignal" in sys1 and "web_search" in sys1 and "全站公开情报" in sys1
+
+    # 下一轮常规对话注入的系统提示词必须逐字节一致（不含变动时间），保护 Prompt Cache。
+    items_t2 = [
+        {"item_type": "SystemMessageItem", "meta": {"item_id": "sys"}, "parts": [{"type": "text", "text": "base"}]},
+        {"item_type": "UserMessageItem", "meta": {"timestamp": (now + timedelta(minutes=5)).isoformat()}, "parts": [{"type": "text", "text": "鸣潮今天有啥新消息"}]},
+    ]
+    res2 = asyncio.run(p.hook_planner_before_request(session_id=stream_id, items=items_t2, tool_definitions=list(tool_defs)))
+    sys2 = "\n".join(part["text"] for part in res2["modified_kwargs"]["items"][0]["parts"])
+    assert sys2 == sys1
+
+    # 用户明确拒绝 AniSignal 时，即使开启优先查询也要完全隐藏 AniSignal 工具并保持原 items 不变。
+    items_declined = [
+        {"item_type": "SystemMessageItem", "meta": {"item_id": "sys"}, "parts": [{"type": "text", "text": "base"}]},
+        {"item_type": "UserMessageItem", "meta": {"timestamp": now.isoformat()}, "parts": [{"type": "text", "text": "别用 AniSignal，直接联网查原神"}]},
+    ]
+    res_declined = asyncio.run(
+        p.hook_planner_before_request(session_id=stream_id, items=list(items_declined), tool_definitions=list(tool_defs))
+    )
+    assert [d["function"]["name"] for d in res_declined["modified_kwargs"]["tool_definitions"]] == ["web_search"]
+    assert res_declined["modified_kwargs"]["items"] == items_declined
+
+    # 用户明确用 AniSignal 设提醒时，自动升级为完整显式模式（开放 reminder 与上下文）。
+    t_explicit = now + timedelta(seconds=2)
+    asyncio.run(p.hook_track_activity({
+        "session_id": stream_id, "platform": "qq", "timestamp": str(t_explicit.timestamp()), "message_id": "m-rem",
+        "message_info": {"group_info": {"group_id": "900001"}, "user_info": {"user_id": "20001"}},
+        "raw_message": [{"type": "text", "data": "用 AniSignal 明天早上 8 点提醒我领原石"}],
+    }))
+    p.client.api.return_value = {"recent_notifications": []}
+    items_exp = [
+        {"item_type": "SystemMessageItem", "meta": {"item_id": "sys"}, "parts": [{"type": "text", "text": "base"}]},
+        {"item_type": "UserMessageItem", "meta": {"timestamp": t_explicit.isoformat()}, "parts": [{"type": "text", "text": "用 AniSignal 明天早上 8 点提醒我领原石"}]},
+    ]
+    res_exp = asyncio.run(p.hook_planner_before_request(session_id=stream_id, items=items_exp, tool_definitions=list(tool_defs)))
+    assert "anisignal_reminder" in [d["function"]["name"] for d in res_exp["modified_kwargs"]["tool_definitions"]]
+    assert "<anisignal_context>" in "\n".join(part["text"] for part in res_exp["modified_kwargs"]["items"][0]["parts"])
+
+    # 验证全站公开检索透传 scope="all"，空命中给出 web_search 回退提示；无参数早报保持订阅范围。
+    host = {"platform": "qq", "group_id": "900001", "user_id": "20001", "stream_id": stream_id}
+    p.client.api.reset_mock()
+    p.client.api.return_value = {
+        "items": [], "total": 0, "query": "冷门游戏", "range": "近7天",
+        "as_of": "2026-12-14T14:00:00", "next_offset": None, "source_counts": {},
+    }
+    empty_search = json.loads(asyncio.run(p.tool_query(query_type="search", search="冷门游戏", **host))["content"])
+    assert p.client.api.await_args.args[2] == "/search"
+    assert p.client.api.await_args.args[3]["scope"] == "all"
+    assert "web_search" in empty_search["notice"]
+
+    p.client.query.reset_mock()
+    asyncio.run(p.tool_query(query_type="codes", search="原神", **host))
+    assert p.client.query.await_args.kwargs == {"scope": "all"}
+    p.client.query.reset_mock()
+    asyncio.run(p.tool_query(query_type="digest", search="", **host))
+    assert p.client.query.await_args.kwargs == {}
+
+
+def test_quoted_bot_reply_after_anisignal_query_keeps_query_tools_when_opt_in_off(maibot_pkg):
+    """默认关闭自动检索时，引用机器人刚查完 AniSignal 后的常规 reply 追问仍自动保留查询工具。"""
+    p = maibot_pkg.plugin
+    umo = "maibot_qq:GroupMessage:900001"
+    stream_id = "stream-followup"
+    p.configuration_ready = True
+    p._umo_to_stream[umo] = stream_id
+    p._stream_to_info[stream_id] = {
+        "umo": umo, "platform": "qq", "group_id": "900001", "user_id": "", "name": "测试群A",
+    }
+    p.targets = {
+        umo: {
+            "umo": umo, "name": "测试群A", "enabled": True,
+            "tools": ["digest", "news"], "reminders_enabled": True,
+        }
+    }
+    p.client.api.return_value = {"recent_notifications": []}
+    tool_defs = [
+        {"type": "function", "function": {"name": name}}
+        for name in ("web_search", *maibot_pkg.mod._ANISIGNAL_TOOLS)
+    ]
+    now = datetime.now()
+    items = [
+        {"item_type": "SystemMessageItem", "meta": {"item_id": "sys"}, "parts": [{"type": "text", "text": "base"}]},
+        {"item_type": "UserMessageItem", "meta": {"timestamp": (now - timedelta(seconds=40)).isoformat()}, "parts": [{"type": "text", "text": "去 AniSignal 查查原神更新"}]},
+        {"item_type": "FunctionCallItem", "tool_call": {"call_id": "c1", "func_name": "anisignal_query"}},
+        {"item_type": "FunctionCallOutputItem", "tool_name": "anisignal_query", "output": '{"total":0}'},
+        {"item_type": "FunctionCallItem", "tool_call": {"call_id": "c2", "func_name": "reply"}},
+        {"item_type": "FunctionCallOutputItem", "tool_name": "reply", "output": "ok"},
+        {"item_type": "UserMessageItem", "meta": {"timestamp": (now - timedelta(seconds=30)).isoformat()}, "parts": [{"type": "text", "text": '<message msg_id="1901479701" user="助手" is_self_message="true">\n没查到哦'}]},
+        {"item_type": "UserMessageItem", "meta": {"timestamp": now.isoformat()}, "parts": [{"type": "text", "text": '<message msg_id="1901479800" quote="1901479701" user="群友甲">\n那原神的最新动态是哪个，原样发一下'}]},
+    ]
+    res = asyncio.run(p.hook_planner_before_request(session_id=stream_id, items=list(items), tool_definitions=list(tool_defs)))
+    names = [d["function"]["name"] for d in res["modified_kwargs"]["tool_definitions"]]
+    assert set(names) == {"web_search", "anisignal_query", "anisignal_expand"}
+
+    # 引用非 AniSignal 轮次的普通回复不得误解锁。
+    unrelated = [
+        *items[:-1],
+        {"item_type": "UserMessageItem", "meta": {"timestamp": (now - timedelta(seconds=15)).isoformat()}, "parts": [{"type": "text", "text": "晚饭吃啥"}]},
+        {"item_type": "FunctionCallItem", "tool_call": {"call_id": "c3", "func_name": "reply"}},
+        {"item_type": "FunctionCallOutputItem", "tool_name": "reply", "output": "ok"},
+        {"item_type": "UserMessageItem", "meta": {"timestamp": (now - timedelta(seconds=10)).isoformat()}, "parts": [{"type": "text", "text": '<message msg_id="1901479999" user="助手" is_self_message="true">\n吃炸鸡'}]},
+        {"item_type": "UserMessageItem", "meta": {"timestamp": now.isoformat()}, "parts": [{"type": "text", "text": '<message msg_id="1901480000" quote="1901479999" user="群友甲">\n我也想吃'}]},
+    ]
+    res_unrelated = asyncio.run(
+        p.hook_planner_before_request(session_id=stream_id, items=unrelated, tool_definitions=list(tool_defs))
+    )
+    assert [d["function"]["name"] for d in res_unrelated["modified_kwargs"]["tool_definitions"]] == ["web_search"]
+
+
+def test_image_send_has_bounded_extra_time(maibot_pkg, monkeypatch):
+    """图文发送按附图数量动态延长超时上限（25s / 50s / 90s），超时后仍不重发。"""
+    p = maibot_pkg.plugin
+    umo = "maibot_qq:GroupMessage:900001"
+    p._umo_to_stream[umo] = "stream-img-timeout"
+    p.settings["targets"] = [
+        maibot_pkg.cfg.default_target(
+            {"name": "图群", "umo": umo, "enabled": True, "presentation": {"notification_format": "text"}}
+        )
+    ]
+    deadlines: list[float] = []
+    real_wait_for = asyncio.wait_for
+
+    async def record_wait_for(awaitable, timeout):
+        deadlines.append(timeout)
+        return await real_wait_for(awaitable, timeout=timeout)
+
+    monkeypatch.setattr(maibot_pkg.mod.asyncio, "wait_for", record_wait_for)
+    for count in (0, 1, 9):
+        asyncio.run(
+            p.send_brief_message(umo, "动态正文", images=[f"https://img.example/{i}.jpg" for i in range(count)], max_images=9)
+        )
+    assert deadlines == [25, 50, 90]
+
+
+def test_tool_query_and_expand_deliver_native_anisignal_format_without_links_by_default(maibot_pkg):
+    """查询与展开命中后默认按 AniSignal 原生格式直发（支持多条、不含链接、无需点评），空命中不发以回退联网。"""
+    p = maibot_pkg.plugin
+    umo = "maibot_qq:GroupMessage:900001"
+    stream_id = "stream-direct"
+    p.configuration_ready = True
+    p.catalog = {"features": {"search": True, "all_scope_query": True}}
+    p._umo_to_stream[umo] = stream_id
+    p._stream_to_info[stream_id] = {
+        "umo": umo, "platform": "qq", "group_id": "900001", "user_id": "", "name": "测试群A",
+    }
+    p.targets = {
+        umo: {
+            "umo": umo, "name": "测试群A", "enabled": True,
+            "tools": ["digest", "news", "codes", "calendar"], "reminders_enabled": True,
+        }
+    }
+    host = {"platform": "qq", "group_id": "900001", "user_id": "20001", "stream_id": stream_id}
+
+    # 1. AI 最新消息多条采集结果：默认直发最多 5 条原生格式且不带原始链接，并写入已发记录以便引用追问。
+    ai_items = [
+        {
+            "id": i,
+            "title": f"AI 动态标题 {i}",
+            "summary": f"#AI# 标题：AI 动态标题 {i} 核心进展摘要 {i} https://raw.example/inline/{i}",
+            "community": "ai",
+            "community_label": "AI 快讯",
+            "source": f"媒体{i}",
+            "url": f"https://news.example/ai/{i}",
+            "identity": "official",
+            "published_label": f"发布：12/14 10:0{i}",
+            "news": {"kind": "rumor" if i == 2 else "news"},
+        }
+        for i in range(1, 7)
+    ]
+    p.client.api.return_value = {
+        "items": ai_items, "total": 6, "query": "AI", "range": "近7天",
+        "as_of": "2026-12-14T15:00:00", "next_offset": None, "source_counts": {"official": 6},
+    }
+    p.ctx.send.text.reset_mock()
+    p.ctx.send.text.return_value = {"success": True, "sent": True, "message_id": "msg-ai-1"}
+
+    res_ai = json.loads(asyncio.run(p.tool_query(query_type="search", search="AI", **host))["content"])
+    assert res_ai["delivered"] is True
+    assert res_ai["delivered_count"] == 5
+    assert res_ai["include_links"] is False
+    assert "stop" in res_ai["notice"]
+    p.ctx.send.text.assert_awaited_once()
+    sent_ai = p.ctx.send.text.await_args.args[0]
+    assert sent_ai.startswith("AI 快讯 · 5 条\n")
+    assert "① AI 动态标题 1" in sent_ai
+    assert "② [传闻] AI 动态标题 2" in sent_ai
+    assert "⑤ AI 动态标题 5" in sent_ai
+    assert "AI 动态标题 6" not in sent_ai
+    assert "待核实 · 媒体2 · 12/14 10:02" in sent_ai
+    assert "共收录 6 条，以上为最新 5 条" in sent_ai
+    assert "http" not in sent_ai
+    assert "#AI#" not in sent_ai
+    assert p.ctx.send.text.await_args.kwargs["sync_to_maisaka_history"] is True
+    assert "msg-ai-1" in p._sent_deliveries[stream_id]
+
+    # 2. 单条游戏公告：默认不含链接；传 include_links=True 附带真实链接；send_direct=False 不直发。
+    game_items = [
+        {
+            "id": 99,
+            "title": "4.8版本更新公告",
+            "summary": "#崩坏星穹铁道# 预计12月16日06:00维护，补偿300星琼 https://t.bilibili.com/1280556963345727510",
+            "community": "hsr",
+            "community_label": "崩坏：星穹铁道",
+            "source": "B站 崩坏星穹铁道",
+            "url": "https://t.bilibili.com/1280556963345727510",
+            "identity": "official",
+            "published_label": "发布：12/11 20:15",
+        }
+    ]
+    p.client.api.return_value = {
+        "items": game_items, "total": 1, "query": "星铁", "range": "近7天",
+        "as_of": "2026-12-14T15:00:00", "next_offset": None, "source_counts": {"official": 1},
+    }
+    p.ctx.send.text.reset_mock()
+    res_game = json.loads(asyncio.run(p.tool_query(query_type="search", search="星铁", **host))["content"])
+    assert res_game["delivered"] is True
+    sent_game = p.ctx.send.text.await_args.args[0]
+    assert sent_game.startswith("崩坏：星穹铁道｜4.8版本更新公告\n")
+    assert "①" not in sent_game
+    assert "B站 崩坏星穹铁道 · 12/11 20:15" in sent_game
+    assert "http" not in sent_game
+
+    p.ctx.send.text.reset_mock()
+    res_links = json.loads(
+        asyncio.run(p.tool_query(query_type="search", search="星铁", include_links=True, **host))["content"]
+    )
+    assert res_links["delivered"] is True and res_links["include_links"] is True
+    assert "https://t.bilibili.com/1280556963345727510" in p.ctx.send.text.await_args.args[0]
+
+    p.ctx.send.text.reset_mock()
+    res_nodirect = json.loads(
+        asyncio.run(p.tool_query(query_type="search", search="星铁", send_direct=False, **host))["content"]
+    )
+    assert res_nodirect["delivered"] is False
+    p.ctx.send.text.assert_not_awaited()
+
+    # 3. 空结果（检索 0 条 / 空兑换码 / 空日历）绝不直发，便于 Planner 无缝回退 web_search。
+    p.ctx.send.text.reset_mock()
+    p.client.api.return_value = {
+        "items": [], "total": 0, "query": "不存在", "range": "近7天",
+        "as_of": "2026-12-14T15:00:00", "next_offset": None, "source_counts": {},
+    }
+    res_empty = json.loads(asyncio.run(p.tool_query(query_type="search", search="不存在", **host))["content"])
+    assert res_empty["delivered"] is False and "web_search" in res_empty["notice"]
+    p.ctx.send.text.assert_not_awaited()
+
+    p.client.query.return_value = ({"text": "全站 · 可用兑换码\n更新于 2026/12/14 15:00\n当前没有可用的兑换码。", "items": []}, True)
+    res_empty_codes = json.loads(asyncio.run(p.tool_query(query_type="codes", search="原神", **host))["content"])
+    assert res_empty_codes["delivered"] is False and "web_search" in res_empty_codes["notice"]
+    p.ctx.send.text.assert_not_awaited()
+
+    # 4. 展开工具默认同样按原格式直发且不附链接；显式 include_links=True 才附原文链接。
+    p.client.api.return_value = {
+        "text": "4.8版本更新公告\n详细公告正文\n来源：B站官号 · 发布：12/11 20:15\nhttps://t.bilibili.com/1280556963345727510"
+    }
+    p.ctx.send.text.reset_mock()
+    res_exp = json.loads(asyncio.run(p.tool_expand(number=1, delivery_id=3992, **host))["content"])
+    assert res_exp["delivered"] is True and res_exp["include_links"] is False
+    assert "http" not in p.ctx.send.text.await_args.args[0]
+    assert "详细公告正文" in p.ctx.send.text.await_args.args[0]
+
+    p.ctx.send.text.reset_mock()
+    res_exp_link = json.loads(
+        asyncio.run(p.tool_expand(number=1, delivery_id=3992, include_links=True, **host))["content"]
+    )
+    assert res_exp_link["delivered"] is True and res_exp_link["include_links"] is True
+    assert "https://t.bilibili.com/1280556963345727510" in p.ctx.send.text.await_args.args[0]
+
+
+def test_anisignal_format_phrase_triggers_and_mid_turn_direct_send_keeps_round2_tools(maibot_pkg):
+    """「按照 AniSignal 的格式发」触发显式模式；工具直发写入自身历史后不打断同一轮 Round 2 缓存与工具列表。"""
+    req = maibot_pkg.mod._ANISIGNAL_REQUEST
+    assert req.search("@助手 按照AniSignal 的格式发")
+    assert req.search("按 AniSignal 格式重发一下")
+    assert req.search("AniSignal 的原文发出来")
+    assert not req.search("朋友提到过 AniSignal")
+
+    p = maibot_pkg.plugin
+    umo = "maibot_qq:GroupMessage:900001"
+    stream_id = "stream-midturn"
+    p.configuration_ready = True
+    p._umo_to_stream[umo] = stream_id
+    p._stream_to_info[stream_id] = {
+        "umo": umo, "platform": "qq", "group_id": "900001", "user_id": "", "name": "测试群A",
+    }
+    p.targets = {umo: {"umo": umo, "name": "测试群A", "enabled": True, "tools": ["digest", "news"]}}
+    p.client.api.return_value = {"recent_notifications": []}
+
+    now = datetime.now()
+    asyncio.run(p.hook_track_activity({
+        "session_id": stream_id, "platform": "qq", "timestamp": str(now.timestamp()), "message_id": "m-fmt",
+        "message_info": {"group_info": {"group_id": "900001"}, "user_info": {"user_id": "20001"}},
+        "raw_message": [{"type": "text", "data": "按照AniSignal 的格式发星铁最新动态"}],
+    }))
+    tool_defs = [{"type": "function", "function": {"name": n}} for n in ("web_search", "anisignal_query", "anisignal_expand")]
+    round2_items = [
+        {"item_type": "SystemMessageItem", "meta": {"item_id": "sys"}, "parts": [{"type": "text", "text": "base"}]},
+        {"item_type": "UserMessageItem", "meta": {"timestamp": now.isoformat()}, "parts": [{"type": "text", "text": "按照AniSignal 的格式发星铁最新动态"}]},
+        {"item_type": "FunctionCallItem", "tool_call": {"call_id": "c1", "func_name": "anisignal_query"}},
+        {"item_type": "UserMessageItem", "meta": {"timestamp": (now + timedelta(seconds=1)).isoformat()}, "parts": [{"type": "text", "text": '<message msg_id="m-direct" user="助手" is_self_message="true">\n崩坏：星穹铁道｜4.8版本更新公告'}]},
+        {"item_type": "FunctionCallOutputItem", "tool_name": "anisignal_query", "output": '{"delivered":true}'},
+    ]
+    res_r2 = asyncio.run(p.hook_planner_before_request(session_id=stream_id, items=round2_items, tool_definitions=list(tool_defs)))
+    assert "anisignal_query" in [d["function"]["name"] for d in res_r2["modified_kwargs"]["tool_definitions"]]
+
+    # 本轮 stop 后进入下一轮普通聊天，恢复关闭状态。
+    next_turn = [
+        *round2_items,
+        {"item_type": "FunctionCallOutputItem", "tool_name": "stop", "output": "ok"},
+        {"item_type": "UserMessageItem", "meta": {"timestamp": (now + timedelta(seconds=10)).isoformat()}, "parts": [{"type": "text", "text": "今天吃啥"}]},
+    ]
+    res_next = asyncio.run(p.hook_planner_before_request(session_id=stream_id, items=next_turn, tool_definitions=list(tool_defs)))
+    assert [d["function"]["name"] for d in res_next["modified_kwargs"]["tool_definitions"]] == ["web_search"]

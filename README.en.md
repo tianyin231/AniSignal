@@ -100,7 +100,7 @@ flowchart LR
     N --> API
     API --> W["Web Signal Desk · web (Nuxt 4 SSR)"]
     API --> M["Email Digests · 7 Webhooks · Personal RSS"]
-    API --> B["AstrBot / DSH Plugins · QQ Groups & DMs"]
+    API --> B["AstrBot / DSH / MaiBot Plugins · QQ Groups & DMs"]
     API --> MCP["Read-Only MCP Server · AI Clients"]
 ```
 
@@ -164,12 +164,13 @@ npm ci
 npm run dev
 ```
 
-## QQ Bot Integration (AstrBot & DeepSeek Harness)
+## QQ Bot Integration (AstrBot, DeepSeek Harness & MaiBot)
 
-Companion plugins live under [`integrations/`](integrations) and are synced to standalone release repositories, both supporting official QQ bots and OneBot v11 (NapCat):
+Companion plugins live under [`integrations/`](integrations) and share the same AniSignal companion protocol across official QQ bots and OneBot v11 (NapCat / SnowLuma):
 
 - **AstrBot** ([`AstrBot_Plugin_AniSignal`](https://github.com/tianyin231/AstrBot_Plugin_AniSignal), source in [`integrations/astrbot_plugin_anisignal`](integrations/astrbot_plugin_anisignal)): install via **Plugin Management → Install from Link** (`https://github.com/tianyin231/AstrBot_Plugin_AniSignal`), configure your AniSignal URL and user token, then send `/情报订阅` or `/帮助`. See the [AstrBot plugin README](integrations/astrbot_plugin_anisignal/README.md).
 - **DeepSeek Harness (`dsh`)** ([`DSH_Plugin_AniSignal`](https://github.com/tianyin231/DSH_Plugin_AniSignal), source in [`integrations/dsh_plugin_anisignal`](integrations/dsh_plugin_anisignal)): compatible with `@tencent-connect/dsh-qqbot`, `dsh-onebot-qq`, and `dsh-qq-onebot`, with native DSH Settings UI, LLM tools, and lightweight SVG/PNG brief cards. See the [DSH plugin README](integrations/dsh_plugin_anisignal/README.md).
+- **MaiBot (1.4.4+ / `maibot-plugin-sdk 2.20+`)** supports a native WebUI settings page, QQ group and DM discovery, PNG briefs, and per-session Maisaka tools. Issue a dedicated Bot Token for each MaiBot instance. [Plugin releases](https://github.com/tianyin231/MaiBot_Plugin_AniSignal/releases/latest) · [MaiBot plugin README](integrations/maibot_plugin_anisignal/README.md)
 
 ## AI Client Integration (Built-in Read-Only MCP Server)
 

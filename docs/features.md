@@ -100,12 +100,12 @@ AI 分区使用新闻筛选语境，不套用游戏词典与商品履约规则�
 | 公共与个人专属 RSS | 提供全站 / 分区 `/rss.xml`（支持 `?revised_only=true` 仅看官方修订）、AI 精选 `/api/ai-news/rss.xml`，以及账号中心签发的个人专属令牌过滤 RSS | 个人专属 RSS 需登录并在账号中心复制或重置令牌 |
 | 定制监控推送 | 独立监控发现新增内容后按限制发送邮件，不是每条内容实时推送 | 监控开启推送、账号符合条件、SMTP 可用 |
 | AI 辅助 | 事件摘要、外语翻译、主题流与开源项目中文解读、内容筛选、周期报告聚类与用量记录 | 配置兼容的模型接口、密钥和模型；可能产生外部服务费用 |
-| QQ 机器人集成 | 提供 AstrBot 与 DeepSeek Harness（`dsh`）双插件，支持官方 QQ Bot 与 OneBot v11，查询速报、资讯、商品进展并推送图文早报卡片 | 单独部署机器人并配置实例地址与访问凭据 |
+| QQ 机器人集成 | 提供 AstrBot、DeepSeek Harness（`dsh`）与 MaiBot 三款插件，支持官方 QQ Bot 与 OneBot v11，查询速报、资讯、商品进展并推送图文早报卡片 | 单独部署机器人并配置实例地址与访问凭据 |
 | 只读 MCP Server（`/mcp`） | 遵循 Streamable HTTP 的无状态只读接口，供 Claude Code、Cursor、Windsurf、Antigravity 等 AI 客户端调用跨语言检索、日历、兑换码、修订 Diff、周边、Steam 遥测与个人关注流 | 公开工具免登录即可接入；个人关注与偏好过滤需携带个人令牌 |
 
 早报、周期报告与定制监控邮件不要求所有条目先成为事件。投递记录用于查看实际处理状态；功能存在不代表当前试运行部署已经启用，也不保证外部邮件或消息平台最终送达。
 
-实现参考：[通知服务](../server/app/services/notifications.py)、[周期报告](../server/app/services/periodic_reports.py)、[Webhook 推送](../server/app/services/webhooks.py)、[定制推送](../server/app/services/custom_feeds.py)、[机器人服务](../server/app/services/bot.py)、[MCP 服务](../server/app/api/mcp.py)、[AstrBot 插件](../integrations/astrbot_plugin_anisignal/)、[DSH 插件](../integrations/dsh_plugin_anisignal/)。
+实现参考：[通知服务](../server/app/services/notifications.py)、[周期报告](../server/app/services/periodic_reports.py)、[Webhook 推送](../server/app/services/webhooks.py)、[定制推送](../server/app/services/custom_feeds.py)、[机器人服务](../server/app/services/bot.py)、[MCP 服务](../server/app/api/mcp.py)、[AstrBot 插件](../integrations/astrbot_plugin_anisignal/)、[DSH 插件](../integrations/dsh_plugin_anisignal/)、[MaiBot 插件](../integrations/maibot_plugin_anisignal/)。
 
 ## 管理与反馈
 

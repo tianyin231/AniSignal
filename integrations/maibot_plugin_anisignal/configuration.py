@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 
-VERSION = "1.17.3"
+VERSION = "1.18.0"
 PLUGIN_ID = "tianyin231.anisignal"
 UMO_PATTERN = re.compile(r"^[^:\s]+:(FriendMessage|GroupMessage):[^:\s]+$")
 TIME_PATTERN = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -191,6 +191,7 @@ def default_target(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
         },
         "interaction": {
             "tools": [item["id"] for item in QUERY_TOOLS],
+            "prefer_anisignal": False,
             "chat_controls": False,
             "chat_push_enabled": False,
             "manager_ids": [],
@@ -481,6 +482,9 @@ def normalize_view_target(raw: Any, index: int) -> tuple[dict[str, Any], list[st
         inter["tools"] = [t for t in _unique_strings(tools_raw) if t in TOOL_IDS]
     else:
         errors.append(f"{label}·允许工具应为列表")
+    inter["prefer_anisignal"] = _coerce_bool(
+        raw_inter.get("prefer_anisignal"), False, f"{label}·优先查询 AniSignal", errors
+    )
     inter["chat_controls"] = _coerce_bool(raw_inter.get("chat_controls"), False, f"{label}·允许聊天修改订阅", errors)
     inter["chat_push_enabled"] = ":GroupMessage:" in umo and _coerce_bool(
         raw_inter.get("chat_push_enabled"), False, f"{label}·允许聊天主动推送", errors,

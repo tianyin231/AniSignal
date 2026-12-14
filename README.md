@@ -98,7 +98,7 @@ flowchart LR
     N --> API
     API --> W["Web 信号台 · web (Nuxt 4 SSR)"]
     API --> M["邮件早报 · 7 种 Webhook · 个人 RSS"]
-    API --> B["AstrBot / DSH 插件 · QQ 群与私聊"]
+    API --> B["AstrBot / DSH / MaiBot 插件 · QQ 群与私聊"]
     API --> MCP["只读 MCP Server · AI 客户端"]
 ```
 
@@ -162,9 +162,9 @@ npm ci
 npm run dev
 ```
 
-## 接入 QQ 机器人（AstrBot / DeepSeek Harness）
+## 接入 QQ 机器人（AstrBot / DeepSeek Harness / MaiBot）
 
-配套插件在主仓库 [`integrations/`](integrations) 内开发测试，并分别同步发布至独立仓库，均同时支持官方 QQ Bot 与 OneBot v11（NapCat 等）：
+配套插件在主仓库 [`integrations/`](integrations) 内开发测试，均基于同一套伴侣推送与工具协议，支持官方 QQ Bot 与 OneBot v11（NapCat / SnowLuma 等）：
 
 ### AstrBot 插件（[`AstrBot_Plugin_AniSignal`](https://github.com/tianyin231/AstrBot_Plugin_AniSignal)）
 
@@ -181,6 +181,14 @@ npm run dev
 1. 在 DSH Profile 中通过 GitHub 安装 `https://codeload.github.com/tianyin231/DSH_Plugin_AniSignal/tar.gz/refs/heads/main`；
 2. 打开 DSH **「设置 → AniSignal 情报助手」** 填入用户 Token 并一键勾选已识别的 QQ 会话；
 3. 支持轻量级 SVG/PNG 早报卡片渲染（可选 `@resvg/resvg-js`）与自然语言工具查询、展开及提醒。详见[DSH 插件说明](integrations/dsh_plugin_anisignal/README.md)。
+
+### MaiBot 插件（[`MaiBot_Plugin_AniSignal`](https://github.com/tianyin231/MaiBot_Plugin_AniSignal)）
+
+源码位于 [`integrations/maibot_plugin_anisignal`](integrations/maibot_plugin_anisignal)，最低支持 MaiBot 1.4.4。
+
+1. 在[插件发布页](https://github.com/tianyin231/MaiBot_Plugin_AniSignal/releases/latest)下载压缩包，解压到目标 Bot 的 `plugins/` 目录并重载；
+2. 打开 MaiBot WebUI 侧边栏 **「插件扩展 → AniSignal 情报设置」**，填入为此实例单独签发的 Token，添加已发现的 QQ 群聊或私聊；
+3. 支持早报 PNG 情报笺卡片、图文混合推送、人格开场引导语、Maisaka 工具动态权限裁剪、近期通知上下文注入与个人定时提醒。详见[MaiBot 插件说明](integrations/maibot_plugin_anisignal/README.md)。
 
 ## 接入 AI 客户端（内置只读 MCP Server）
 

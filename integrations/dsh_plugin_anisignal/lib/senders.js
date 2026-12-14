@@ -17,6 +17,11 @@ const DEFAULT_TOKEN_BASE_URL = 'https://bots.qq.com';
 const DEFAULT_API_BASE_URL = 'https://api.bot.qq.com';
 const TOKEN_REFRESH_AHEAD_MS = 5 * 60_000;
 
+export function imageSendTimeoutMs(imageCount = 0) {
+  const count = Math.max(0, Number(imageCount) || 0);
+  return Math.min(90_000, 25_000 + 25_000 * count);
+}
+
 function isPreConnectNetworkError(err) {
   const code = err?.cause?.code || err?.code || '';
   return code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === 'ERR_INVALID_URL';
@@ -441,12 +446,13 @@ export class OutboundDispatcher {
     }
 
     let resp;
+    const imageCount = segments.filter((seg) => seg.type === 'image').length;
     try {
       resp = await this.fetchImpl(`${endpoint.url.replace(/\/+$/, '')}/${action}`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ [idField]: numericId, message: segments }),
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(imageSendTimeoutMs(imageCount)),
       });
     } catch (err) {
       return {
@@ -504,12 +510,13 @@ export class OutboundDispatcher {
         resolveOutcome(outcome);
       };
 
+      const imageCount = segments.filter((seg) => seg.type === 'image').length;
       const timer = setTimeout(() => {
         finish({
           status: frameSent ? 'unknown' : 'failed',
           error: frameSent ? 'OneBot WS 等待响应超时' : 'OneBot WS 连接超时',
         });
-      }, 15_000);
+      }, imageSendTimeoutMs(imageCount));
 
       try {
         ws = new this.WebSocketImpl(wsUrl);

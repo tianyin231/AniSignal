@@ -20,7 +20,7 @@ import {
   VERSION,
 } from '../lib/config.js';
 import { AniSignalService } from '../lib/index.js';
-import { OutboundDispatcher } from '../lib/senders.js';
+import { imageSendTimeoutMs, OutboundDispatcher } from '../lib/senders.js';
 import { SessionResolver } from '../lib/session-resolver.js';
 import { renderNotification, sanitizeShortIntro } from '../lib/template.js';
 
@@ -51,9 +51,12 @@ test('tools: all model-facing schemas pass standard JSON Schema validation', () 
   }
 });
 
-test('release: package and runtime versions match', () => {
+test('release: package, lockfile, and runtime versions match', () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const lockfile = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
   assert.equal(manifest.version, VERSION);
+  assert.equal(lockfile.version, VERSION);
+  assert.equal(lockfile.packages[''].version, VERSION);
 });
 
 test('config: toServerTarget, secret preservation, and applySubscription', () => {
@@ -559,4 +562,49 @@ test('client.js: registers module with window.__ModuleLoader__ and mounts settin
   assert.equal(registered[0].meta.id, 'anisignal');
   assert.equal(registered[1].meta.id, 'anisignal-updates');
   assert.equal(registered[1].comp({ subject: { kind: 'bundle', pkg: { name: 'another-plugin' } } }), null);
+});
+
+test('v1.18.0 parity: bounded image send timeout and all_scope_query passthrough', async () => {
+  assert.equal(imageSendTimeoutMs(0), 25_000);
+  assert.equal(imageSendTimeoutMs(1), 50_000);
+  assert.equal(imageSendTimeoutMs(9), 90_000);
+
+  await withTempDir(async (dir) => {
+    const queryBodies = [];
+    const service = new AniSignalService(
+      null,
+      { tools_key: 'tok_test_1234', targets: [{ name: '测试群', umo: 'dsh_onebot:GroupMessage:888', enabled: true }] },
+      {
+        configPath: join(dir, 'config.json'),
+        fetchImpl: async (url, init) => {
+          if (url.endsWith('/api/bot/query')) {
+            queryBodies.push(JSON.parse(init.body));
+            return new Response(JSON.stringify({ text: '原神公告', items: [] }), { status: 200 });
+          }
+          if (url.endsWith('/api/bot/context')) {
+            return new Response(JSON.stringify({ recent_notifications: [] }), { status: 200 });
+          }
+          return new Response('{}', { status: 200 });
+        },
+      },
+    );
+    service.catalog = { features: { all_scope_query: true }, channels: {} };
+    service.targets = { 'dsh_onebot:GroupMessage:888': { enabled: true, tools: ['digest', 'news', 'codes'] } };
+
+    const peer = { umo: 'dsh_onebot:GroupMessage:888', actorId: '10086' };
+    await service.executeQueryTool(peer, 'news', '原神');
+    await service.executeQueryTool(peer, 'codes', '原神');
+    await service.executeQueryTool(peer, 'digest', '');
+    await service.executeQueryTool(peer, 'digest', '原神');
+
+    assert.equal(queryBodies[0].scope, 'all');
+    assert.equal(queryBodies[1].scope, 'all');
+    assert.equal(queryBodies[2].scope, undefined);
+    assert.equal(queryBodies[3].scope, 'all');
+
+    service.sessionResolver = { resolve: () => peer };
+    const section = await service.buildPromptSection({});
+    assert.ok(section.includes('全站公开情报'));
+    assert.ok(section.includes('联网核实'));
+  });
 });

@@ -59,3 +59,15 @@
 - **QQ 官方单条图文**：图文混排须通过 `MessageChain().message(text).url_image(cover)` 单次 `context.send_message` 发送（不要用 `event.chain_result` 或分两次 `yield`，否则会被拆成两条消息或图片前置）。
 - **发送前清理钩子与流式输出互斥**：若 AstrBot 启用了 `streaming_response=true`，会绕过 `on_decorating_result` 钩子导致第三方插件标签无法清理；在不支持真流式的平台（如 QQ 官方）建议关闭流式输出以保住清理链路。
 - **平台泛化**：服务端与插件按 UMO 泛化，兼容 QQ 官方与 NapCat/OneBot（`aiocqhttp`）；指令类回复（`/早报`、`/资讯`、`/商品`、`/帮助`）使用结构化固定开场，不依赖 LLM 临场生成。
+
+---
+
+## 六、MaiBot 插件开发协议（`integrations/maibot_plugin_anisignal`）
+
+- **SDK 与运行时边界**：最低支持 MaiBot 1.4.4 与 `maibot-plugin-sdk >= 2.20` 的进程隔离运行时。通过 `ctx.chat` 发现和定位宿主的聊天流，由宿主生成 `session_id`。
+- **UMO 编码与操作者隔离**：新会话使用 `maibot_<platform>:GroupMessage:<group_id>` 和 `maibot_<platform>:FriendMessage:<user_id>`，已同步的无前缀 UMO 仍可查询和投递。MaiBot 先按工具参数声明筛选模型传参，再注入会话与发言人身份，因此这些身份字段不能加入工具的参数声明。
+- **群聊上下文与主动推送**：MaiBot 1.4.10 使用插件配套兼容补丁，从本轮真实入站消息取得发言人。涉及推送时还要求单一发言人、最后一条消息直接 @ 当前机器人、且原消息表达本群发送意图。AniSignal 按实例、会话和授权管理者校验请求，以原消息 ID 去重，领取时重新校验权限和订阅范围。
+- **综合检索与汇总**：`/api/bot/search` 复用会话来源和「资讯查询」权限，在指定窗口内统计全部匹配资料并分页。综合推送复用检索并在领取时重新核对来源。申请汇总时，服务端从去重后的资料中按条件和来源挑选最多 12 条代表资料。MaiBot 在 8 KiB 提示词正文预算内调用一次模型，保留检索总数及有效引用。
+- **入站监听与规划器钩子**：MaiBot 1.4+ 中 `EventType.ON_MESSAGE` 已停用，入站活跃度与消息 ID 记录使用 `@HookHandler("chat.receive.before_process")`；工具裁剪与 `<anisignal_context>` 注入在 `@HookHandler("maisaka.planner.before_request")` 中修改 `tool_definitions` 与 `SystemMessageItem` `parts`。核心 `@Tool` 须显式声明 `visibility="visible"`（由规划器钩子按会话动态裁剪），否则 MaiBot 默认归为 `deferred`，在 `tool_search_inject_top_level=false` 下 OpenAI Responses 模型即使 `tool_search` 找到也无法调用。
+- **查询来源、直发格式与全站公开问答**：默认普通资讯问题沿用宿主工具，当前真实入站消息明确指定 AniSignal 或引用近期推送/AniSignal 回复时才呈现对应工具与通知索引；各会话可在「问答权限」可选开启「融入日常聊天：优先查询 AniSignal」（默认关闭，注入静态提示词保护 Prompt Cache，优先检索 AniSignal，未收录再自由回退 `web_search`）。`anisignal_query` 与 `anisignal_expand` 命中后默认按 AniSignal 原生格式直接发送到当前会话（支持多条输出、默认不含原始链接且不追加点评，空命中不直发），并记录消息 ID 以便引用追问。在服务端支持 `all_scope_query` 时，已启用会话的交互式问答检索默认放开全站公开分区与频道（`scope="all"`），早报与主动推送仍严格遵循本群订阅与私有监控隔离。
+- **图文发送与 WebUI 沙箱 CSP**：图文混排通过 `ctx.send.hybrid` 传入 `text` 与 base64 编码的 `image` 段单条发送；`webui.json` v2 自定义页面（`mode: "custom"`）处于严格 CSP 沙箱（禁止外部脚本/样式与直连 `fetch`），CSS/JS 须内联于单 HTML 文件并通过 `window.maibot.query` / `window.maibot.action` 通信。

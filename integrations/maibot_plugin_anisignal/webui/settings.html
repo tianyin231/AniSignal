@@ -459,6 +459,7 @@ body {
       },
       interaction: {
         tools: ["digest", "news", "products", "trending", "calendar", "codes", "revisions"],
+        prefer_anisignal: false,
         chat_controls: false,
         chat_push_enabled: false,
         manager_ids: [],
@@ -1180,6 +1181,12 @@ body {
               onClick: () => { toggleInList(inter.tools, tool.id); render(); },
             }, tool.label);
           })
+        )
+      ),
+      h("div", { class: "as-check-row" },
+        h("label", {},
+          h("input", { type: "checkbox", checked: inter.prefer_anisignal, onChange: (e) => { inter.prefer_anisignal = e.target.checked; render(); } }),
+          "融入日常聊天：优先查询 AniSignal（原格式直发、默认不带链接，未收录再联网搜索）"
         )
       ),
       h("div", { class: "as-check-row" },
