@@ -174,17 +174,39 @@ def _count_label(count: int) -> str:
     return "200 条以上" if count >= 200 else f"{count} 条"
 
 
+def _narrow_query_scope(selected: list[str], query: str, fallback_scope: str) -> tuple[list[str], list[str], str]:
+    """按查询词收窄分区范围；仅当明确指定分区名时收窄，其余词留给条目匹配。"""
+    if not query:
+        return selected, [], fallback_scope
+    text_terms, named = split_communities(search_terms(query))
+    if not named:
+        return selected, text_terms, fallback_scope
+    active = [key for key in selected if key in named]
+    label = " / ".join(COMMUNITY_LABELS[key] for key in active) or fallback_scope
+    return active, text_terms, label
+
+
 async def _query_trending(
-    session: AsyncSession, target: BotTarget, *, scope: str, community: str, now: datetime
+    session: AsyncSession, target: BotTarget, *, scope: str, selected: list[str], query: str, now: datetime
 ) -> tuple[list[str], list[dict], dict | None, str]:
     from app.services.curation import select_trending
 
-    items = await select_trending(
-        session, 5, community=community, hours=24,
-        item_filter=lambda item: matches_target_scope(target, item),
+    active, text_terms, scope_label = _narrow_query_scope(selected, query, scope)
+    community = active[0] if len(active) == 1 else "all"
+    items = (
+        await select_trending(
+            session, 5, community=community, hours=24,
+            item_filter=lambda item: (
+                item.get("community") in active
+                and matches_target_scope(target, item)
+                and (not text_terms or matches_terms(item, text_terms))
+            ),
+        )
+        if active
+        else []
     )
     lines = [
-        f"{scope} · 热度飙升（24 小时播放增量）",
+        f"{scope_label} · 热度飙升（24 小时播放增量）",
         (now + timedelta(hours=8)).strftime("更新于 %Y/%m/%d %H:%M（北京时间）"),
     ]
     for i, it in enumerate(items, 1):
@@ -202,23 +224,31 @@ async def _query_trending(
 
 
 async def _query_calendar(
-    session: AsyncSession, target: BotTarget, *, scope: str, selected: list[str], community: str, now: datetime
+    session: AsyncSession, target: BotTarget, *, scope: str, selected: list[str], query: str, now: datetime
 ) -> tuple[list[str], list[dict], dict | None, str]:
     from app.services.calendar import calendar_entries
 
     config = target.config
-    entries = await calendar_entries(
-        session, community, now=now,
-        extra_conditions=(bot_channels.channel_condition(config["channels"]),) if config.get("channels") else (),
+    active, text_terms, scope_label = _narrow_query_scope(selected, query, scope)
+    community = active[0] if len(active) == 1 else "all"
+    entries = (
+        await calendar_entries(
+            session, community, now=now,
+            extra_conditions=(bot_channels.channel_condition(config["channels"]),) if config.get("channels") else (),
+        )
+        if active
+        else []
     )
     allowed_kinds = config.get("calendar_kinds", ["activity", "pool", "maintenance", "deadline"])
     entries = [
         entry for entry in entries
-        if entry["community"] in selected and matches_keywords(config, entry) and entry["kind"] in allowed_kinds
+        if entry["community"] in active and matches_keywords(config, entry) and entry["kind"] in allowed_kinds
+        and (not text_terms or matches_terms(entry, text_terms))
     ]
     entries.sort(key=lambda e: e["end_at"] or e["start_at"])
-    lines = [f"{scope} · 活动日历", _fmt_bj(now, "更新于 %Y/%m/%d %H:%M（北京时间）")]
+    lines = [f"{scope_label} · 活动日历", _fmt_bj(now, "更新于 %Y/%m/%d %H:%M（北京时间）")]
     count = 0
+    show_community = len(active) > 1
     for entry in entries:
         start, end = entry["start_at"], entry["end_at"]
         fmt = "%m/%d" if entry["all_day"] else "%m/%d %H:%M"
@@ -228,7 +258,8 @@ async def _query_calendar(
             when = f"进行中 · {_fmt_bj(end, fmt)} 结束"
         else:
             continue
-        lines.append(f"\n{entry['title']}\n{when}")
+        prefix = f"[{COMMUNITY_LABELS[entry['community']]}] " if show_community and entry["community"] in COMMUNITY_LABELS else ""
+        lines.append(f"\n{prefix}{entry['title']}\n{when}")
         if entry["url"]:
             lines.append(entry["url"])
         count += 1
@@ -239,8 +270,10 @@ async def _query_calendar(
     return lines, [], None, GROUNDING
 
 
-def _format_redeem_code_line(code: RedeemCode) -> str:
+def _format_redeem_code_line(code: RedeemCode, *, include_community: bool = False) -> str:
     tags: list[str] = []
+    if include_community and code.community in COMMUNITY_LABELS:
+        tags.append(COMMUNITY_LABELS[code.community])
     if code.server == "cn":
         tags.append("国服")
     elif code.server == "global":
@@ -258,12 +291,17 @@ def _format_redeem_code_line(code: RedeemCode) -> str:
 
 
 async def _query_codes(
-    session: AsyncSession, target: BotTarget, *, scope: str, selected: list[str], now: datetime
+    session: AsyncSession, target: BotTarget, *, scope: str, selected: list[str], query: str, now: datetime
 ) -> tuple[list[str], list[dict], dict | None, str]:
     from app.services.redeem_codes import active_redeem_code_conditions
 
     config = target.config
-    conditions = [*active_redeem_code_conditions(now), RedeemCode.community.in_(selected)]
+    active, text_terms, scope_label = _narrow_query_scope(selected, query, scope)
+    lines = [f"{scope_label} · 可用兑换码", (now + timedelta(hours=8)).strftime("更新于 %Y/%m/%d %H:%M（北京时间）")]
+    if not active:
+        lines.append("当前没有可用的兑换码。")
+        return lines, [], None, GROUNDING
+    conditions = [*active_redeem_code_conditions(now), RedeemCode.community.in_(active)]
     if config.get("channels"):
         conditions.append(bot_channels.channel_condition(config["channels"]))
     latest_ver = (
@@ -286,13 +324,18 @@ async def _query_codes(
         )
         .execution_options(yield_per=100)
     )
-    lines = [f"{scope} · 可用兑换码", (now + timedelta(hours=8)).strftime("更新于 %Y/%m/%d %H:%M（北京时间）")]
     found = 0
+    show_community = len(active) > 1
     try:
         async for code, url, title, text in rows:
             if not matches_keywords(config, {"title": title, "text": text}):
                 continue
-            lines.append(_format_redeem_code_line(code))
+            if text_terms and not matches_terms(
+                {"title": title, "text": f"{code.code} {code.reward or ''} {text or ''}", "community": code.community},
+                text_terms,
+            ):
+                continue
+            lines.append(_format_redeem_code_line(code, include_community=show_community))
             if url:
                 lines.append(url)
             found += 1
@@ -536,21 +579,20 @@ async def _query_digest_or_news(
 
 
 async def query_target(session: AsyncSession, target: BotTarget, tool: str = "digest", query: str = "", now=None, collected_after=None,
-                       *, shared_copy=False, notification=None) -> dict:
+                       *, shared_copy=False, notification=None, all_public: bool = False) -> dict:
     await ensure_communities_synced(session)
     now = now or utcnow()
-    target = await resolve_target(session, target, notification)
+    target = await resolve_target(session, target, notification, all_public=all_public)
     selected = subscribed_communities(target)
-    community = selected[0] if len(selected) == 1 else "all"
     keywords = target.config.get("keywords", [])
     scope = ("全站" if len(selected) == len(COMMUNITIES) else " / ".join(COMMUNITY_LABELS[key] for key in selected)) or "定制订阅"
 
     if tool == "trending":
-        lines, items, brief, grounding = await _query_trending(session, target, scope=scope, community=community, now=now)
+        lines, items, brief, grounding = await _query_trending(session, target, scope=scope, selected=selected, query=query, now=now)
     elif tool == "calendar":
-        lines, items, brief, grounding = await _query_calendar(session, target, scope=scope, selected=selected, community=community, now=now)
+        lines, items, brief, grounding = await _query_calendar(session, target, scope=scope, selected=selected, query=query, now=now)
     elif tool == "codes":
-        lines, items, brief, grounding = await _query_codes(session, target, scope=scope, selected=selected, now=now)
+        lines, items, brief, grounding = await _query_codes(session, target, scope=scope, selected=selected, query=query, now=now)
     elif tool == "products":
         lines, items, brief, grounding = await _query_products(session, target, scope=scope, selected=selected, query=query)
     elif tool == "revisions":
@@ -564,10 +606,10 @@ async def query_target(session: AsyncSession, target: BotTarget, tool: str = "di
 
 
 async def search_target(session: AsyncSession, target: BotTarget, query: str, start_at: datetime, end_at: datetime,
-                        *, source_type: str = "all") -> dict:
+                        *, source_type: str = "all", all_public: bool = False) -> dict:
     """在会话权限内检索所有匹配的原始资料，再按页取用。"""
     await ensure_communities_synced(session)
-    target = await resolve_target(session, target)
+    target = await resolve_target(session, target, all_public=all_public)
     found = {}
     conditions = [part.strip() for part in query.split("|") if part.strip()] or [""]
     for condition in conditions:
@@ -596,7 +638,9 @@ async def search_target(session: AsyncSession, target: BotTarget, query: str, st
             })
     items = [item for _, item in sorted(found.values(), key=lambda pair: (pair[0], str(pair[1]["id"])), reverse=True)]
     return {
-        "mode": "search", "title": "综合检索", "query": query, "source_type": source_type, "items": items, "total": len(items),
+        "mode": "search", "title": "综合检索", "query": query, "source_type": source_type,
+        "scope": "all" if all_public else "subscribed",
+        "items": items, "total": len(items),
         "source_counts": dict(Counter(item.get("identity") or "unknown" for item in items)),
         "start_at": start_at.isoformat(), "end_at": end_at.isoformat(),
         "range": f"{format_beijing(start_at)} 至 {format_beijing(end_at)}（北京时间）",

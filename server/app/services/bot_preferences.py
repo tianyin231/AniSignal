@@ -35,7 +35,7 @@ async def catalog(session, client_id):
     keywords = list(await session.scalars(select(UserKeyword.keyword).where(
         UserKeyword.user_id == user.id, UserKeyword.enabled.is_(True)))) if user else []
     return {
-        "features": {"chat_push": True, "search": True},
+        "features": {"chat_push": True, "search": True, "all_scope_query": True},
         "communities": {key: meta.label for key, meta in COMMUNITIES.items()},
         "channels": channel_options(),
         "custom_presets": {key: p["name"] for key, p in CUSTOM_PRESETS.items() if not p.get("community")},
@@ -119,9 +119,25 @@ class ScopedTarget:
         return getattr(self.target, name)
 
 
-async def resolve_target(session, target, notification=None):
-    """不改插件原始配置；账号偏好改变后，查询和发送前立即按新设置收敛。"""
+async def resolve_target(session, target, notification=None, *, all_public: bool = False):
+    """不改插件原始配置；账号偏好改变后，查询和发送前立即按新设置收敛。
+
+    all_public=True 仅用于已启用会话的交互式问答检索：放开全站公开分区与频道，
+    但仍保留本会话自有定制监控隔离，不放开他人或未绑定的私有监控。
+    """
     config = promote_subscriptions(target.config)
+    if all_public:
+        config.update(
+            channels=[],
+            scope_mode="legacy",
+            communities=None,
+            community="all",
+            keywords=[],
+            exclude_keywords=[],
+            calendar_kinds=["activity", "pool", "maintenance", "deadline"],
+            _communities=list(COMMUNITIES),
+        )
+        return ScopedTarget(target, config)
     channels = config.get("channels", [])
     mode = config.get("scope_mode", "legacy")
     if mode == "custom":

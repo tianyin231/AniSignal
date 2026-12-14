@@ -85,6 +85,7 @@ class SearchBody(SearchFilters):
     limit: int = Field(default=SEARCH_LIST_LIMIT, ge=1, le=SEARCH_PAGE_LIMIT)
     as_of: datetime | None = None
     summarize: bool = False
+    scope: Literal["subscribed", "all"] = "subscribed"
 
 
 @router.post("/search")
@@ -96,7 +97,9 @@ async def conversation_search(body: SearchBody, session: AsyncSession = Depends(
     if body.as_of:
         now = min(now, to_naive_utc(body.as_of))
     start, end = body.window(now)
-    result = await search_target(session, target, body.query, start, end, source_type=body.source_type)
+    result = await search_target(
+        session, target, body.query, start, end, source_type=body.source_type, all_public=body.scope == "all"
+    )
     if body.summarize and body.offset == 0:
         result["evidence"] = search_evidence(result["items"])
     result["items"] = result["items"][body.offset:body.offset + body.limit]
@@ -315,12 +318,14 @@ async def brief_detail(body: DetailBody, session: AsyncSession = Depends(get_ses
     if not set(target.config.get("tools", [])).intersection({"digest", "news", "revisions"}):
         raise HTTPException(403, "此会话未开放资讯查询")
     row = None
+    all_public = False
     if body.query_id:
         snapshot = await get_setting(session, f"bot_query_{target.id}") or {}
         if (snapshot.get("id") != body.query_id or
                 datetime.fromisoformat(snapshot["created_at"]) <= utcnow() - timedelta(days=7)):
             raise HTTPException(404, "查询清单已更新或过期，请重新查询。")
         brief = snapshot["brief"]
+        all_public = bool(snapshot.get("all_public"))
     else:
         stmt = select(BotDelivery).where(BotDelivery.target_id == target.id, BotDelivery.status == "accepted",
                                         BotDelivery.created_at >= utcnow() - timedelta(days=7))
@@ -332,7 +337,7 @@ async def brief_detail(body: DetailBody, session: AsyncSession = Depends(get_ses
     if body.number > len(brief.get("items", [])):
         raise HTTPException(404, "没找到这条编号，先发 /早报 看一下最新清单吧。")
     item = brief["items"][body.number - 1]
-    effective = await resolve_target(session, target)
+    effective = await resolve_target(session, target, all_public=all_public)
     if not await snapshot_accessible(session, effective, item):
         raise HTTPException(404, "此资料已不在当前账号的订阅或可访问范围，请重新查询。")
     return {"text": format_detail(item), "item": item, "delivery_id": row.id if row else None, "query_id": body.query_id,

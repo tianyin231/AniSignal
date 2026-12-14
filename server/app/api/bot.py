@@ -150,6 +150,7 @@ class QueryBody(BaseModel):
 class ToolQuery(QueryBody):
     umo: str = Field(max_length=255)
     actor_id: str = Field(default="", max_length=255)
+    scope: Literal["subscribed", "all"] = "subscribed"
 
 
 class MessageBody(BaseModel):
@@ -441,13 +442,19 @@ async def tool_query(body: ToolQuery, session: AsyncSession = Depends(get_sessio
         raise HTTPException(403, "查询缺少真实操作者标识，请更新插件")
     if body.actor_id and (reason := actor_error(body.umo, body.actor_id)):
         raise HTTPException(403, reason)
-    payload = await bot.query_target(session, target, body.tool, body.query)
+    all_public = body.scope == "all"
+    payload = await bot.query_target(session, target, body.tool, body.query, all_public=all_public)
     if payload.get("brief"):
         from app.services.custom_policy import insert_ignoring_duplicate
 
         query_id = secrets.token_hex(16)
         key = f"bot_query_{target.id}"
-        value = {"id": query_id, "created_at": utcnow().isoformat(), "brief": jsonable_encoder(payload["brief"])}
+        value = {
+            "id": query_id,
+            "created_at": utcnow().isoformat(),
+            "brief": jsonable_encoder(payload["brief"]),
+            "all_public": all_public,
+        }
         # 每个会话只保留最近一次清单，详情读取时再核对当前权限。
         await insert_ignoring_duplicate(session, SiteSetting, key=key, value={})
         await session.execute(update(SiteSetting).where(SiteSetting.key == key).values(value=value))

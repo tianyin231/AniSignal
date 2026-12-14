@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from app.clock import beijing_date, utcnow
-from app.models import BotDelivery, BotTarget, ContentVersion, RawContent, Source
+from app.models import BotDelivery, BotTarget, ContentSchedule, ContentVersion, RawContent, RedeemCode, Source
 from app.services import bot_briefs
 from app.services.account_limits import notification_day
 from app.services.settings import get_setting, set_setting
@@ -227,3 +227,85 @@ async def test_claim_reaches_other_session_beyond_blocked_first_page(client, ses
     assert response.json()["delivery"]["umo"] == enabled.umo
     pending = list(await session.scalars(select(BotDelivery).where(BotDelivery.target_id == blocked.id, BotDelivery.status == "pending")))
     assert len(pending) == 101 and all(row.attempts == 0 for row in pending)
+
+
+async def test_all_scope_query_reads_all_public_communities_while_preserving_privacy_and_hidden_filters(client, session):
+    now = utcnow()
+    published = now - timedelta(hours=1)
+    source = Source(platform="miyoushe", external_id="genshin-official", identity="official", name="原神官方")
+    session.add(source)
+    await session.flush()
+    genshin_raw = RawContent(
+        platform="miyoushe", external_id="gs-56", community="genshin", content_type="notice",
+        source_id=source.id, published_at=published, collected_at=published, url="https://example.com/gs-56",
+    )
+    session.add(genshin_raw)
+    await session.flush()
+    session.add(ContentVersion(
+        raw_content_id=genshin_raw.id, version=1, title="原神 5.6 版本更新公告",
+        text="原神 5.6 版本将于明日上午 6 点停服维护更新。", category="version_update",
+    ))
+    session.add(RedeemCode(
+        raw_content_id=genshin_raw.id, community="genshin", code="GENSHIN56",
+        reward="原石×300", server="cn", status="active", created_at=published,
+    ))
+    session.add(ContentSchedule(
+        raw_content_id=genshin_raw.id, community="genshin", title="原神版本主题活动",
+        kind="activity", all_day=False, start_at=now - timedelta(hours=2), end_at=now + timedelta(days=3),
+    ))
+    await content(session, "鸣潮订阅公告")
+    other, _ = await account(session, "private-owner@example.com")
+    await feed(session, other.id, "他人私有监控原神更新", public=False)
+
+    # 仅订阅鸣潮单频道（未勾选任何原神频道）
+    _, key, group = await connect(
+        client, session, scope_mode="channels", channels=["wuwa:official:bilibili"],
+        chat_push_enabled=True, manager_ids=["owner"],
+    )
+    config = (await client.get("/api/bot/configuration", headers=key)).json()
+    assert config["catalog"]["features"]["all_scope_query"] is True
+
+    actor = {"umo": group.umo, "actor_id": "member"}
+    # 默认 scope="subscribed" 仍严格按本群订阅过滤，保持向后兼容
+    scoped = (await client.post("/api/bot/search", headers=key, json={**actor, "query": "原神 更新", "days": 7})).json()
+    assert scoped["total"] == 0 and scoped["scope"] == "subscribed"
+
+    # scope="all" 可检索全站公开分区，但绝不泄露他人私有监控
+    unscoped = (await client.post(
+        "/api/bot/search", headers=key, json={**actor, "query": "原神 更新", "days": 7, "scope": "all"},
+    )).json()
+    assert unscoped["total"] == 1 and unscoped["scope"] == "all"
+    assert unscoped["items"][0]["title"] == "原神 5.6 版本更新公告"
+    assert "他人私有监控" not in str(unscoped)
+
+    # /api/bot/query 的 news / codes / calendar 均支持 scope="all" 与查询过滤，且返回的 query_id 可展开详情
+    news = (await client.post(
+        "/api/bot/query", headers=key, json={**actor, "tool": "news", "query": "原神", "scope": "all"},
+    )).json()
+    assert "5.6 版本更新公告" in news["text"] and news.get("query_id")
+    codes = (await client.post(
+        "/api/bot/query", headers=key, json={**actor, "tool": "codes", "query": "原神", "scope": "all"},
+    )).json()
+    assert "GENSHIN56" in codes["text"]
+    cal = (await client.post(
+        "/api/bot/query", headers=key, json={**actor, "tool": "calendar", "query": "原神", "scope": "all"},
+    )).json()
+    assert "原神版本主题活动" in cal["text"]
+
+    detail = await client.post("/api/bot/detail", headers=key, json={**actor, "query_id": news["query_id"]})
+    assert detail.status_code == 200 and "5.6 版本更新公告" in detail.json()["text"]
+
+    # 群主动推送仍严格遵循本群订阅范围，不会把未订阅分区推送到群里
+    push_resp = (await client.post("/api/bot/push", headers=key, json={
+        "umo": group.umo, "actor_id": "owner", "tool": "search", "query": "原神", "request_id": "push-gs-1",
+    })).json()
+    assert push_resp["status"] == "empty"
+
+    # 隐藏原始内容后，全站检索与详情展开均立即不可见
+    genshin_raw.hidden = True
+    await session.commit()
+    assert (await client.post("/api/bot/detail", headers=key, json={**actor, "query_id": news["query_id"]})).status_code == 404
+    after_hide = (await client.post(
+        "/api/bot/search", headers=key, json={**actor, "query": "原神 更新", "days": 7, "scope": "all"},
+    )).json()
+    assert after_hide["total"] == 0
