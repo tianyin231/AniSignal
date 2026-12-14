@@ -566,7 +566,25 @@ class StatisticsRecentRun(BaseModel):
     items_updated: int | None
 
 
+class AiDay(BaseModel):
+    date: date
+    calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+
+
+class AiStatistics(BaseModel):
+    days: list[AiDay]
+    lifetime_calls: int
+    success_rate: float | None
+    review_total: int
+    reviewed: int
+    by_task: dict[str, int]
+
+
 class StatisticsOverview(BaseModel):
+    ai: AiStatistics
     range_days: int
     generated_at: datetime
     details_since: datetime | None

@@ -797,14 +797,14 @@ async def statistics(
     days: int = Query(default=30),
     session: AsyncSession = Depends(get_session),
 ):
-    """独立统计页数据；图表只读取预聚合表。"""
+    """独立统计页数据；采集数据使用日级汇总，AI 仅返回聚合指标。"""
     if days not in {7, 30, 90, 365}:
         from fastapi import HTTPException
 
         raise HTTPException(status_code=422, detail="days must be one of 7, 30, 90, 365")
 
     cache = getattr(request.app.state, "redis", None)
-    cache_key = f"statistics:v1:{days}"
+    cache_key = f"statistics:v2:{days}"
     if cache is not None:
         try:
             cached = await cache.get(cache_key)

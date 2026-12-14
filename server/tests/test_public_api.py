@@ -166,6 +166,30 @@ async def test_public_statistics_uses_daily_aggregates(client, session):
     assert len(body["trend"]) == 30
 
 
+async def test_public_ai_aggregates_only(client, session):
+    from datetime import datetime
+
+    from app.clock import BJ_OFFSET, beijing_date
+    from app.models import AiUsage, ContentReview
+
+    await _seed(session)
+    raw = await session.scalar(select(RawContent).order_by(RawContent.id))
+    session.add(ContentReview(raw_content_id=raw.id, model="private-model"))
+    midnight = datetime.combine(beijing_date(), datetime.min.time()) - BJ_OFFSET
+    for offset, status in [(0, "ok"), (-1, "failed"), (-8 * 86400, "ok"), (0, "deferred")]:
+        session.add(AiUsage(task="private-task", model="private-model", status=status,
+                            prompt_tokens=10, completion_tokens=3, total_tokens=13,
+                            created_at=midnight + timedelta(seconds=offset)))
+    await session.commit()
+    result = await client.get("/api/statistics?days=7")
+    assert "private-" not in result.text and "cost" not in result.text
+    ai = result.json()["ai"]
+    assert ai["lifetime_calls"] == 3 and ai["success_rate"] == 50
+    assert ai["by_task"] == {"其他": 2}
+    assert ai["reviewed"] == 1 and ai["review_total"] == 2
+    assert [d["total_tokens"] for d in ai["days"]] == [0] * 5 + [13, 13]
+
+
 async def test_public_statistics_rejects_unbounded_range(client):
     resp = await client.get("/api/statistics", params={"days": 9999})
     assert resp.status_code == 422

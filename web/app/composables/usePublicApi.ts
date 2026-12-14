@@ -163,6 +163,14 @@ export interface PublicStats {
 }
 
 export interface StatisticsOverview {
+  ai: {
+    days: Array<{ date: string, calls: number, input_tokens: number, output_tokens: number, total_tokens: number }>
+    lifetime_calls: number
+    success_rate: number | null
+    review_total: number
+    reviewed: number
+    by_task: Record<string, number>
+  }
   range_days: number
   generated_at: string
   details_since: string | null

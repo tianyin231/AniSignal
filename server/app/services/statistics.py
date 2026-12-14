@@ -3,13 +3,17 @@
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, text
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.clock import beijing_date, utcnow
+from app.clock import BJ_OFFSET, beijing_date, utcnow
+from app.communities import COMMUNITIES
 from app.models import (
+    AiUsage,
+    ContentReview,
+    RawContent,
     CollectRun,
     CollectTarget,
     CollectionDailyStat,
@@ -17,6 +21,8 @@ from app.models import (
 )
 from app.models.enums import RunStatus
 from app.schemas.api import (
+    AiDay,
+    AiStatistics,
     StatisticsCollectionPoint,
     StatisticsIdentity,
     StatisticsKeyword,
@@ -108,6 +114,57 @@ async def record_collection_stat(session: AsyncSession, run: CollectRun) -> None
 
 def _rate(part: int, total: int) -> float:
     return round(part / total * 100, 1) if total else 0.0
+
+
+# 仅公开任务类别，未知任务归入其他，不透传模型、配置或单次请求。
+_AI_GROUPS = {
+    "review_content": "内容审核", "extract_entities": "日程与兑换码",
+    "discover_products": "商品追踪", "product_images": "商品追踪",
+    "match_official_content": "官方内容匹配", "translate_content": "翻译",
+    "news_group": "AI 快讯", "news_score": "AI 快讯", "bot_brief": "推送摘要",
+    "summarize_event": "事件摘要", "brief_content": "内容解读", "periodic_report": "周期报告",
+}
+
+
+async def _ai_statistics(session: AsyncSession, start: date, today: date) -> AiStatistics:
+    since = datetime.combine(start, datetime.min.time()) - BJ_OFFSET
+    until = datetime.combine(today + timedelta(days=1), datetime.min.time()) - BJ_OFFSET
+    if session.get_bind().dialect.name == "sqlite":
+        day = func.date(AiUsage.created_at, "+8 hours")
+    else:
+        day = func.date(func.date_add(AiUsage.created_at, text("INTERVAL 8 HOUR")))
+    rows = await session.execute(
+        select(day, AiUsage.task, func.count(), func.sum(AiUsage.prompt_tokens),
+               func.sum(AiUsage.completion_tokens), func.sum(AiUsage.total_tokens),
+               func.sum(case((AiUsage.status == "ok", 1), else_=0)))
+        .where(AiUsage.created_at >= since, AiUsage.created_at < until, AiUsage.status != "deferred")
+        .group_by(day, AiUsage.task)
+    )
+    series = {start + timedelta(days=i): AiDay(date=start + timedelta(days=i))
+              for i in range((today - start).days + 1)}
+    tasks = defaultdict(int)
+    successes = 0
+    for key, task, calls, inputs, outputs, total, ok in rows:
+        point = series[date.fromisoformat(key) if isinstance(key, str) else key]
+        point.calls += calls
+        point.input_tokens += int(inputs)
+        point.output_tokens += int(outputs)
+        point.total_tokens += int(total)
+        tasks[_AI_GROUPS.get(task, "其他")] += calls
+        successes += int(ok)
+    domains = [key for key, meta in COMMUNITIES.items() if meta.domain in {"game", "news"}]
+    eligible, reviewed = (await session.execute(
+        select(func.count(RawContent.id), func.count(ContentReview.raw_content_id))
+        .outerjoin(ContentReview, ContentReview.raw_content_id == RawContent.id)
+        .where(RawContent.collected_at >= since, RawContent.collected_at < until,
+               RawContent.hidden.is_(False), RawContent.community.in_(domains))
+    )).one()
+    lifetime = await session.scalar(select(func.count(AiUsage.id)).where(AiUsage.status != "deferred"))
+    calls = sum(tasks.values())
+    return AiStatistics(days=list(series.values()), lifetime_calls=lifetime,
+                        success_rate=_rate(successes, calls) if calls else None,
+                        review_total=eligible, reviewed=reviewed,
+                        by_task=dict(sorted(tasks.items(), key=lambda pair: -pair[1])))
 
 
 async def build_statistics(session: AsyncSession, days: int) -> StatisticsOverview:
@@ -307,6 +364,7 @@ async def build_statistics(session: AsyncSession, days: int) -> StatisticsOvervi
     ]
 
     return StatisticsOverview(
+        ai=await _ai_statistics(session, start, today),
         range_days=days,
         generated_at=utcnow(),
         details_since=details_since,

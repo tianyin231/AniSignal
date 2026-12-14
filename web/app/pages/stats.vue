@@ -177,6 +177,34 @@ const collectionOption = computed<EChartsCoreOption>(() => ({
   ],
 }))
 
+const aiTotals = computed(() => {
+  const days = data.value?.ai.days ?? []
+  return {
+    today: days.at(-1)?.calls ?? 0,
+    calls: days.reduce((n, d) => n + d.calls, 0),
+    input: days.reduce((n, d) => n + d.input_tokens, 0),
+    output: days.reduce((n, d) => n + d.output_tokens, 0),
+    tokens: days.reduce((n, d) => n + d.total_tokens, 0),
+  }
+})
+const aiMetric = ref<'tokens' | 'calls'>('tokens')
+const aiOption = computed<EChartsCoreOption>(() => {
+  const days = data.value?.ai.days ?? []
+  const tokens = aiMetric.value === 'tokens'
+  const base = collectionOption.value
+  const styles = import.meta.client ? getComputedStyle(document.documentElement) : null
+  const lines = tokens
+    ? [{ name: '输入', data: days.map(d => d.input_tokens) }, { name: '输出', data: days.map(d => d.output_tokens) }]
+    : [{ name: '调用次数', data: days.map(d => d.calls) }]
+  return {
+    ...base,
+    aria: { enabled: true, description: tokens ? '每日输入和输出 Token' : '每日 AI 调用次数' },
+    color: ['--sd-brand', '--sd-ok'].map(name => styles?.getPropertyValue(name).trim() || muted.value),
+    legend: { top: 0, textStyle: { color: muted.value }, data: lines.map(line => line.name) },
+    series: lines.map(line => ({ ...line, type: 'line' as const, showSymbol: false })),
+  }
+})
+
 const keywordOption = computed<EChartsCoreOption>(() => {
   const rows = [...(data.value?.keywords || [])].reverse()
   return {
@@ -261,6 +289,7 @@ useSeoMeta({ title: '数据统计', description: '采集量、事件与商品追
     </section>
 
     <template v-else-if="data">
+      <p v-if="data.range_days !== range" class="wall-surface text-sm text-muted" role="status">正在更新统计…</p>
       <section class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="统计概览">
         <article class="panel p-4">
           <div class="flex items-center justify-between text-muted">
@@ -293,6 +322,49 @@ useSeoMeta({ title: '数据统计', description: '采集量、事件与商品追
           <p class="num mt-2 text-2xl font-bold text-ink">{{ percent(data.totals.yield_rate) }}</p>
           <p class="mt-1 text-xs text-muted">命中 {{ compact(data.totals.items_found) }} · 新增 {{ compact(data.totals.items_new) }}</p>
         </article>
+      </section>
+
+      <section v-if="data.ai.lifetime_calls" class="panel min-w-0 p-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <h2 class="text-base font-bold text-ink">AI 处理</h2>
+          <div class="flex gap-1 rounded-lg bg-chip p-1 text-xs">
+            <button v-for="item in (['tokens', 'calls'] as const)" :key="item" type="button"
+              class="rounded-md px-3 py-2" :class="aiMetric === item ? 'bg-card text-brand-ink' : 'text-muted'"
+              :aria-pressed="aiMetric === item" @click="aiMetric = item">{{ item === 'tokens' ? 'Token 用量' : '调用次数' }}</button>
+          </div>
+        </div>
+        <dl class="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <div>
+            <dt class="text-xs text-muted">今日调用 / 累计调用</dt>
+            <dd class="num mt-1 font-semibold">{{ compact(aiTotals.today) }} / {{ compact(data.ai.lifetime_calls) }}</dd>
+          </div>
+          <div>
+            <dt class="text-xs text-muted">近 {{ data.range_days }} 天调用 / 成功率</dt>
+            <dd class="num mt-1 font-semibold">{{ compact(aiTotals.calls) }} / {{ data.ai.success_rate == null ? '—' : percent(data.ai.success_rate) }}</dd>
+          </div>
+          <div>
+            <dt class="text-xs text-muted">Token 总量 · 输入 / 输出</dt>
+            <dd class="num mt-1 font-semibold" :title="aiTotals.tokens.toLocaleString()">{{ compact(aiTotals.tokens) }} · {{ compact(aiTotals.input) }} / {{ compact(aiTotals.output) }}</dd>
+          </div>
+          <div>
+            <dt class="text-xs text-muted">公开游戏与快讯审核覆盖率</dt>
+            <dd class="num mt-1 font-semibold">{{ data.ai.review_total ? percent(data.ai.reviewed * 100 / data.ai.review_total) : '—' }} · {{ compact(data.ai.reviewed) }} / {{ compact(data.ai.review_total) }}</dd>
+          </div>
+        </dl>
+        <div v-if="aiTotals.calls" class="mt-4 grid min-w-0 grid-cols-1 items-center gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+          <ClientOnly>
+            <StatisticsChart class="min-w-0" :option="aiOption" aria-label="AI 每日用量趋势" />
+            <template #fallback><div class="h-72" aria-hidden="true" /></template>
+          </ClientOnly>
+          <div class="space-y-2 text-xs">
+            <h3 class="font-semibold text-ink-2">各任务调用占比</h3>
+            <div v-for="(count, label) in data.ai.by_task" :key="label" class="grid grid-cols-[6rem_1fr_3.5rem] items-center gap-2">
+              <span>{{ label }}</span>
+              <div class="h-1.5 overflow-hidden rounded-full bg-chip"><div class="h-full rounded-full bg-brand" :style="{ width: count * 100 / aiTotals.calls + '%' }" /></div>
+              <span class="num text-right">{{ percent(count * 100 / aiTotals.calls) }}</span>
+            </div>
+          </div>
+        </div>
       </section>
 
       <section class="grid gap-4 xl:grid-cols-2">
