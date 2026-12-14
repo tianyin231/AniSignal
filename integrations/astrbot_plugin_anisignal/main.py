@@ -220,7 +220,9 @@ async def _send_rendered_brief_message(
     async def send(chain, count):
         if trace is not None:
             trace.update(start=time.monotonic(), images=count)
-        return await asyncio.wait_for(send_fn(umo, chain), timeout=25)
+        # 适配器在发送阶段下载并上传图片。限制总等待时间，超时后仍由人工核对。
+        timeout = min(90, 25 + 25 * count)
+        return await asyncio.wait_for(send_fn(umo, chain), timeout=timeout)
 
     if notification and notification.customized:
         chain = _build_customized_chain(notification.parts)

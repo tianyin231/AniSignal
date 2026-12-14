@@ -821,6 +821,21 @@ async def test_structured_notification_without_images_placeholder_does_not_attac
     assert plugin.context.send_message.await_args.args[1].images==[]
 
 
+async def test_image_send_has_bounded_extra_time(plugin, monkeypatch):
+    import asyncio
+
+    deadlines = []
+
+    async def record_send(awaitable, timeout):
+        deadlines.append(timeout)
+        return await awaitable
+
+    monkeypatch.setattr(asyncio, "wait_for", record_send)
+    for count in (0, 1, 9):
+        await plugin.send_brief_message(delivery()["umo"], "动态", images=["cover"] * count, max_images=9)
+    assert deadlines == [25, 50, 90]
+
+
 async def test_structured_send_error_never_sends_a_second_fallback(plugin):
     row={**delivery(),'images':['https://example.test/cover.jpg']}
     plugin.config['targets']=[{'umo':row['umo'],'presentation':{'notification_style':'original','notification_template':'{content}\n{images}'}}]
