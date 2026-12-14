@@ -2,6 +2,8 @@
 import type { PublicSiteConfig } from '~/composables/useSiteConfig'
 import { buildDynamicColorCss } from '~/utils/community-palette'
 
+// 全站只注册一次日历账号切换监听，退出时即使不在日历页也清空账号状态。
+useCalendarState(true)
 const { api } = usePublicApi()
 const { data: siteConfig } = await useAsyncData('site-config', (_app, { signal }) => api<PublicSiteConfig>('/api/site-config', { signal }))
 const dynamicPaletteCss = computed(() =>

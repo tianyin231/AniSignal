@@ -193,8 +193,10 @@ def _read_calendar_state(user: User) -> dict:
 
 
 @router.get("/calendar-state")
-async def get_calendar_state(user: User = Depends(get_current_user)):
+async def get_calendar_state(user: User = Depends(get_current_user), account_id: int | None = None):
     """个人日历打卡状态（已领兑换码、已完成日程、时区偏好）。"""
+    if account_id is not None and account_id != user.id:
+        raise HTTPException(409, "登录账号已切换，请刷新页面")
     return _read_calendar_state(user)
 
 
@@ -205,7 +207,12 @@ async def update_calendar_state(
     session: AsyncSession = Depends(get_session),
 ):
     """更新个人日历打卡与时区偏好；缺少的字段保留原值，不影响关注流与屏蔽设置。"""
+    if "account_id" in body and body["account_id"] != user.id:
+        raise HTTPException(409, "登录账号已切换，请刷新页面")
+    await session.refresh(user, attribute_names=["feed_preferences"], with_for_update=True)
     current = _read_calendar_state(user)
+    if "base" in body and body["base"] != current:
+        raise HTTPException(409, "日历已在其他设备更新")
     next_state = dict(current)
 
     if "claimed_codes" in body:

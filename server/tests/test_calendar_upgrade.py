@@ -101,6 +101,10 @@ async def test_account_calendar_state_sync_and_coexistence(client, session):
     await _register_and_login(client, session)
 
     # 默认空状态 + 北京时间
+    assert (await client.get("/api/account/calendar-state?account_id=-1")).status_code == 409
+    for guard in ({"account_id": -1}, {"base": {"completed_schedules": [1]}}):
+        rejected = await client.put("/api/account/calendar-state", json={**guard, "completed_schedules": [2]})
+        assert rejected.status_code == 409
     init = await client.get("/api/account/calendar-state")
     assert init.status_code == 200
     assert init.json() == {

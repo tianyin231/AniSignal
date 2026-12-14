@@ -13,9 +13,20 @@ import {
   formatCodeExpiry,
   makeCodeKey,
   mergeCalendarStates,
+  rebaseCalendarState,
   normalizeCalendarState,
 } from '../app/utils/calendar-state.ts'
 import type { CalendarEntry } from '../app/composables/usePublicApi'
+
+test('日历同步只重放本地变更，双端撤销不被旧缓存恢复', () => {
+  const base = normalizeCalendarState({ claimed_codes: ['a', 'b'], completed_schedules: [1, 2] })
+  const local = normalizeCalendarState({ claimed_codes: ['a', 'c'], completed_schedules: [1, 3] })
+  const remote = normalizeCalendarState({ claimed_codes: ['b', 'd'], completed_schedules: [2, 4], timezone: 'Asia/Tokyo' })
+  assert.deepEqual(rebaseCalendarState(base, local, remote), {
+    claimed_codes: ['d', 'c'], completed_schedules: [4, 3], timezone: 'Asia/Tokyo',
+  })
+  assert.deepEqual(rebaseCalendarState(base, base, remote), remote)
+})
 
 function entry(id: number, start_at: string, end_at: string | null, extra: Partial<CalendarEntry> = {}): CalendarEntry {
   return {

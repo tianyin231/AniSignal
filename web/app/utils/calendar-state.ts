@@ -73,6 +73,21 @@ export function mergeCalendarStates(
   return { merged, dirty }
 }
 
+// 只重放本机相对上次同步的增删，避免旧缓存恢复其他设备已撤销的打卡。
+export function rebaseCalendarState(base: CalendarStatePayload, local: CalendarStatePayload, remote: CalendarStatePayload) {
+  function apply<T>(before: T[], after: T[], current: T[]) {
+    const result = new Set(current)
+    for (const item of before) if (!after.includes(item)) result.delete(item)
+    for (const item of after) if (!before.includes(item)) result.add(item)
+    return [...result]
+  }
+  return normalizeCalendarState({
+    claimed_codes: apply(base.claimed_codes, local.claimed_codes, remote.claimed_codes),
+    completed_schedules: apply(base.completed_schedules, local.completed_schedules, remote.completed_schedules),
+    timezone: local.timezone === base.timezone ? remote.timezone : local.timezone,
+  })
+}
+
 const URGENT_CODE_MS = 24 * 60 * 60 * 1000
 
 export function codeSourceBadge(item: { source_kind?: string; source_count?: number }): {

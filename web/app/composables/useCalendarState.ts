@@ -15,23 +15,26 @@ import {
   MAX_COMPLETED_SCHEDULES,
   makeCodeKey,
   mergeCalendarStates,
+  rebaseCalendarState,
   normalizeCalendarState,
   type CalendarStatePayload,
 } from '~/utils/calendar-state'
 
-const STORAGE_KEY = 'anisignal:calendar-state:v1'
-
+const STORAGE_KEY = 'anisignal:calendar-state:v2:'
+const guestKey = STORAGE_KEY + 'guest'
 let syncTimer: ReturnType<typeof setTimeout> | undefined
-let pendingSync: Promise<void> | null = null
+let generation = 0
+let queue = Promise.resolve()
 
-export function useCalendarState() {
+export function useCalendarState(manageSession = false) {
   const claimedCodes = useState<string[]>('calendar-claimed-codes', () => [])
   const completedSchedules = useState<number[]>('calendar-completed-schedules', () => [])
   const timezone = useState<CalendarTimezoneId>('calendar-timezone', () => DEFAULT_CALENDAR_TIMEZONE)
   const hydrated = useState<boolean>('calendar-state-hydrated', () => false)
-  const syncedUserId = useState<number | null>('calendar-state-synced-uid', () => null)
-
-  const { user } = useAuth()
+  const owner = useState<number | null>('calendar-owner', () => null)
+  const base = useState<CalendarStatePayload>('calendar-base', () => normalizeCalendarState(null))
+  const syncStatus = useState<'local' | 'pending' | 'synced' | 'failed'>('calendar-status', () => 'local')
+  const { user, loaded } = useAuth()
 
   const claimedSet = computed(() => new Set(claimedCodes.value))
   const completedSet = computed(() => new Set(completedSchedules.value))
@@ -50,73 +53,104 @@ export function useCalendarState() {
     timezone.value = payload.timezone
   }
 
-  function persistLocal() {
-    if (!import.meta.client) return
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(currentPayload()))
-    } catch { /* 隐私模式静默忽略 */ }
+  function readCache(key: string) {
+    try { return JSON.parse(localStorage.getItem(key) || 'null') }
+    catch { return null }
   }
 
-  async function pushRemoteNow() {
-    if (!import.meta.client || !user.value) return
+  function persistLocal() {
     try {
-      await $fetch('/api/account/calendar-state', {
-        method: 'PUT',
-        body: currentPayload(),
-      })
-    } catch { /* 网络或会话过期时本地仍已保留 */ }
+      localStorage.setItem(STORAGE_KEY + (owner.value ?? 'guest'), JSON.stringify({
+        current: currentPayload(), base: base.value,
+      }))
+      return true
+    } catch { return false }
+  }
+
+  async function sync(uid: number, version: number) {
+    syncStatus.value = 'pending'
+    const active = () => generation === version && user.value?.id === uid
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const remote = normalizeCalendarState(await $fetch('/api/account/calendar-state', {
+          query: { account_id: uid }, timeout: 10000, retry: 0,
+        }))
+        if (!active()) return
+        const local = currentPayload()
+        const merged = rebaseCalendarState(base.value, local, remote)
+        if (JSON.stringify(merged) !== JSON.stringify(remote)) {
+          try {
+            await $fetch('/api/account/calendar-state', {
+              method: 'PUT', timeout: 10000, body: { ...merged, account_id: uid, base: remote },
+            })
+          } catch (error: any) {
+            if (active() && error.status === 409) continue
+            throw error
+          }
+        }
+        if (!active()) return
+        const current = currentPayload()
+        base.value = merged
+        if (JSON.stringify(local) !== JSON.stringify(current)) {
+          applyPayload(rebaseCalendarState(local, current, merged))
+          persistLocal()
+          return
+        }
+        applyPayload(merged)
+        persistLocal()
+        syncStatus.value = 'synced'
+        return
+      }
+    } catch { /* 离线修改留在对应账号的本地缓存中 */ }
+    if (active()) syncStatus.value = 'failed'
+  }
+
+  function enqueue(uid: number, version: number) {
+    queue = queue.then(() => {
+      if (version === generation) return sync(uid, version)
+    })
   }
 
   function scheduleRemoteSync() {
-    if (!import.meta.client || !user.value) return
+    const uid = owner.value
+    if (!uid || uid !== user.value?.id) return
     clearTimeout(syncTimer)
-    syncTimer = setTimeout(() => { void pushRemoteNow() }, 350)
+    syncStatus.value = 'pending'
+    const version = generation
+    syncTimer = setTimeout(() => enqueue(uid, version), 350)
   }
 
-  function hydrateLocal() {
-    if (!import.meta.client || hydrated.value) return
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY)
-      if (raw) applyPayload(normalizeCalendarState(JSON.parse(raw)))
-    } catch { /* 忽略损坏存储 */ }
+  function switchOwner(uid: number | null) {
+    clearTimeout(syncTimer)
+    generation++
+    queue = Promise.resolve()
+    owner.value = uid
+    const cached = readCache(STORAGE_KEY + (uid ?? 'guest'))
+    base.value = normalizeCalendarState(cached?.base)
+    applyPayload(normalizeCalendarState(cached?.current))
     hydrated.value = true
+    syncStatus.value = 'local'
+    if (!uid) return
+    // 旧版共享缓存无法确认归属，只有新版明确属于访客的记录可导入一次。
+    const guest = readCache(guestKey)
+    if (guest) {
+      applyPayload(mergeCalendarStates(normalizeCalendarState(guest.current), currentPayload()).merged)
+      if (persistLocal()) localStorage.removeItem(guestKey)
+    }
+    enqueue(uid, generation)
   }
 
-  function syncFromAccount(uid: number): Promise<void> {
-    if (!import.meta.client) return Promise.resolve()
-    if (syncedUserId.value === uid) return Promise.resolve()
-    if (pendingSync) return pendingSync
-    syncedUserId.value = uid
-    const run = (async () => {
-      try {
-        const remoteRaw = await $fetch<CalendarStatePayload>('/api/account/calendar-state')
-        const remote = normalizeCalendarState(remoteRaw)
-        const { merged, dirty } = mergeCalendarStates(currentPayload(), remote)
-        applyPayload(merged)
-        persistLocal()
-        if (dirty) await pushRemoteNow()
-      } catch {
-        syncedUserId.value = null
-      }
-    })()
-    pendingSync = run
-    run.finally(() => { pendingSync = null })
-    return run
-  }
-
-  if (import.meta.client) {
+  if (import.meta.client && manageSession) {
     onMounted(() => {
-      hydrateLocal()
-      if (user.value?.id) void syncFromAccount(user.value.id)
+      watch(() => loaded.value ? user.value?.id ?? null : undefined, (uid) => {
+        if (uid !== undefined) switchOwner(uid)
+      }, { immediate: true, flush: 'sync' })
+      window.addEventListener('focus', scheduleRemoteSync)
+      window.addEventListener('online', scheduleRemoteSync)
     })
-
-    watch(() => user.value?.id ?? null, (uid) => {
-      if (!uid) {
-        syncedUserId.value = null
-        return
-      }
-      hydrateLocal()
-      void syncFromAccount(uid)
+    onUnmounted(() => {
+      window.removeEventListener('focus', scheduleRemoteSync)
+      window.removeEventListener('online', scheduleRemoteSync)
     })
   }
 
@@ -165,7 +199,8 @@ export function useCalendarState() {
     completedSchedules,
     timezone,
     hydrated,
-    isSynced: computed(() => Boolean(user.value)),
+    syncStatus,
+    retrySync: scheduleRemoteSync,
     isCodeClaimed,
     toggleCodeClaimed,
     isScheduleCompleted,

@@ -47,7 +47,8 @@ const { api } = usePublicApi()
 const { communities } = useGameSection()
 const {
   timezone,
-  isSynced,
+  syncStatus,
+  retrySync,
   isCodeClaimed,
   toggleCodeClaimed,
   isScheduleCompleted,
@@ -551,8 +552,11 @@ async function copyIcsUrl() {
           隐藏已完成
           <span v-if="completedInViewCount > 0" class="num font-semibold">({{ completedInViewCount }})</span>
         </button>
-        <span class="hidden text-[11px] text-faint sm:inline">
-          {{ isSynced ? '打卡与时区已同步账号' : '本地保存 · 登录后跨端同步' }}
+        <button v-if="syncStatus === 'failed'" class="min-h-11 text-xs text-warn" @click="retrySync">
+          同步失败，点击重试
+        </button>
+        <span v-else class="hidden text-[11px] text-faint sm:inline">
+          {{ syncStatus === 'synced' ? '打卡与时区已同步账号' : syncStatus === 'pending' ? '正在同步' : '本地保存 · 登录后跨端同步' }}
         </span>
       </div>
     </div>
