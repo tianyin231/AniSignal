@@ -1056,6 +1056,10 @@ const rowMenuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-
                   <span v-if="target.web_config?.selector" class="shrink-0 rounded bg-chip px-1.5 py-0.5 text-[11px] text-muted" :title="`内容区域：${target.web_config.selector}`">{{ target.web_config.selector }}</span>
                   <span v-if="target.repo_config?.include_prerelease === false" class="shrink-0 rounded bg-chip px-1.5 py-0.5 text-[11px] text-muted">仅正式版</span>
                 </div>
+                <div v-if="target.enabled && (target.weekly_filtered_all || target.weekly_slow_seconds)" class="mt-1 flex flex-wrap gap-x-3 text-xs text-warn">
+                  <span v-if="target.weekly_filtered_all">{{ target.product_monitor ? '商品监控 · ' : '' }}近 7 天 {{ target.weekly_filtered_all }} 条全部被过滤</span>
+                  <span v-if="target.weekly_slow_seconds">近 7 天平均耗时 {{ target.weekly_slow_seconds }} 秒</span>
+                </div>
                 <p v-if="target.last_error" class="mt-1 truncate text-xs text-warn" :title="target.last_error">
                   {{ formatLastError(target.last_error) }}
                 </p>

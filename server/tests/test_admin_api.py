@@ -71,6 +71,24 @@ async def test_target_crud_flow(client, admin_headers, session):
     assert await session.get(CollectTarget, created["id"]) is None
 
 
+async def test_recent_target_warnings(client, admin_headers, session):
+    from datetime import timedelta
+
+    from app.clock import utcnow
+    from app.models import CollectRun
+
+    target = CollectTarget(platform="bilibili", target_type="keyword_search", target_value="test", interval_minutes=30)
+    session.add(target)
+    await session.flush()
+    for days in (1, 2, 3, 8):
+        session.add(CollectRun(target_id=target.id, status="success", started_at=utcnow() - timedelta(days=days),
+                               items_fetched=10, items_filtered=10 if days < 7 else 0, duration_ms=24500))
+    await session.commit()
+    data = (await client.get("/api/admin/collect-targets", headers=admin_headers)).json()[0]
+    assert data["weekly_filtered_all"] == 30
+    assert data["weekly_slow_seconds"] == 24
+
+
 async def test_trigger_run(client, admin_headers, fake_queue):
     resp = await client.post(
         "/api/admin/collect-targets",

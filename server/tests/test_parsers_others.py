@@ -69,3 +69,28 @@ def test_parse_youtube_community_channel_as_user():
     c = parse_rss_item(item)
     assert c.author.identity == "user"
     assert c.author.official_title is None
+
+
+async def test_miyoushe_details_bounded_and_ordered(monkeypatch):
+    import asyncio
+
+    from app.collectors import miyoushe
+
+    active = peak = 0
+
+    async def get_json(client, url, params, **kwargs):
+        nonlocal active, peak
+        if url == miyoushe.SEARCH_URL:
+            return {"data": {"list": [{"post_id": i} for i in range(1, 5)]}}
+        active += 1
+        peak = max(active, peak)
+        await asyncio.sleep(0)
+        active -= 1
+        if params["post_id"] == "2":
+            raise miyoushe.CollectorError("detail unavailable")
+        return {"data": params["post_id"]}
+
+    monkeypatch.setattr(miyoushe, "get_json", get_json)
+    rows = await miyoushe.MiyousheCollector().search_posts("test", 4)
+    assert peak == 2
+    assert [row["detail"] for row in rows] == ["1", None, "3", "4"]

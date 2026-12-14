@@ -3,6 +3,8 @@
 注意：公开接口不等于永久稳定 API，保留低频、缓存与重试（data-sources.md）。
 """
 
+import asyncio
+
 import httpx
 
 from app.collectors.base import USER_AGENT, CollectorError, extract_items, get_json
@@ -54,22 +56,27 @@ class MiyousheCollector:
                 timeout=self._timeout,
             )
             entries = extract_items(payload)
-            items: list[dict] = []
-            for entry in entries[:limit]:
+            # 只并行两条详情，避免逐条重试拖住整轮采集。列表顺序和失败降级保持不变。
+            slots = asyncio.Semaphore(2)
+
+            async def fetch_detail(entry):
                 post = entry.get("post") if isinstance(entry.get("post"), dict) else entry
                 post_id = str(post.get("post_id") or "")
                 if not post_id:
-                    continue
+                    return None
                 try:
-                    detail_payload = await get_json(
-                        client,
-                        DETAIL_URL,
-                        params={"post_id": post_id},
-                        retries=self._retries,
-                        timeout=self._timeout,
-                    )
+                    async with slots:
+                        detail_payload = await get_json(
+                            client,
+                            DETAIL_URL,
+                            params={"post_id": post_id},
+                            retries=self._retries,
+                            timeout=self._timeout,
+                        )
                     detail = detail_payload.get("data") if isinstance(detail_payload, dict) else None
                 except CollectorError:
                     detail = None
-                items.append({"entry": entry, "detail": detail})
-            return items
+                return {"entry": entry, "detail": detail}
+
+            results = await asyncio.gather(*(fetch_detail(entry) for entry in entries[:limit]))
+            return [item for item in results if item is not None]

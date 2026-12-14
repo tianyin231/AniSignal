@@ -1,5 +1,7 @@
 """Admin 采集目标管理：预设导入、批量操作、目标 CRUD、网页预览与手动触发采集。"""
 
+from datetime import timedelta
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -156,18 +158,37 @@ async def list_targets(
     targets = list((await session.execute(query)).scalars())
     if not targets:
         return []
+    target_ids = [t.id for t in targets]
     totals = dict(
         (
             await session.execute(
                 select(CollectRun.target_id, func.coalesce(func.sum(CollectRun.items_new), 0))
-                .where(CollectRun.target_id.in_([t.id for t in targets]))
+                .where(CollectRun.target_id.in_(target_ids))
                 .group_by(CollectRun.target_id)
             )
         ).all()
     )
+    recent = await session.execute(
+        select(CollectRun.target_id, func.count(), func.sum(CollectRun.items_fetched),
+               func.sum(CollectRun.items_filtered), func.avg(CollectRun.duration_ms))
+        .where(CollectRun.target_id.in_(target_ids),
+               CollectRun.started_at >= utcnow() - timedelta(days=7), CollectRun.status == "success")
+        .group_by(CollectRun.target_id)
+    )
+    product_targets = set(await session.scalars(
+        select(Product.monitor_target_id).where(Product.monitor_target_id.in_(target_ids))
+    ))
+    diagnostics = {
+        target_id: {
+            "weekly_filtered_all": int(fetched) if fetched and fetched == filtered else None,
+            "weekly_slow_seconds": round(duration / 1000) if duration and duration >= 20000 else None,
+        }
+        for target_id, runs, fetched, filtered, duration in recent if runs >= 3
+    }
     return [
         CollectTargetOut.model_validate(t).model_copy(
-            update={"total_items_new": int(totals[t.id]) if t.id in totals else None}
+            update={"total_items_new": int(totals[t.id]) if t.id in totals else None,
+                    "product_monitor": t.id in product_targets, **diagnostics.get(t.id, {})}
         )
         for t in targets
     ]

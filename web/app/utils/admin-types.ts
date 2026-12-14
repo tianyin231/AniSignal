@@ -33,6 +33,9 @@ export interface CollectTarget {
   last_run_at: string | null
   last_success_at: string | null
   total_items_new: number | null
+  product_monitor?: boolean
+  weekly_filtered_all?: number | null
+  weekly_slow_seconds?: number | null
   consecutive_failures: number
   last_error: string | null
 }

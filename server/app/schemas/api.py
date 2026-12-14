@@ -258,6 +258,9 @@ class CollectTargetOut(BaseModel):
     last_run_at: datetime | None
     last_success_at: datetime | None
     total_items_new: int | None = None
+    product_monitor: bool = False
+    weekly_filtered_all: int | None = None
+    weekly_slow_seconds: int | None = None
     consecutive_failures: int
     last_error: str | None
 
