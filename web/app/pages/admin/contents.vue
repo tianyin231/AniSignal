@@ -371,7 +371,12 @@ async function rereview(item: ContentItem) {
                 :class="item.hidden ? 'bg-chip text-ink-2' : 'bg-blue-500/10 text-blue-700 dark:text-blue-300'"
               >{{ item.hidden ? '已下架' : '展示中' }}</span>
             </td>
-            <td class="mono whitespace-nowrap px-4 py-2.5 text-muted">{{ fmtTime(item.collected_at) }}</td>
+            <td class="mono whitespace-nowrap px-4 py-2.5 text-muted">
+              {{ fmtTime(item.collected_at) }}
+              <p v-if="item.published_at && item.published_at > item.collected_at" class="text-xs text-warn">
+                来源时间晚于采集时间 · {{ fmtTime(item.published_at) }}
+              </p>
+            </td>
             <td class="mono whitespace-nowrap px-4 py-2.5 text-ink-2">{{ metricText(item.latest_metrics) }}</td>
             <td class="whitespace-nowrap px-4 py-2.5">
               <div class="flex items-center gap-1">

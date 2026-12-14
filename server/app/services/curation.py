@@ -43,6 +43,7 @@ from app.services.classify import HIDDEN_CATEGORIES
 from app.services.ai_news import constrain_news, parse_news
 from app.services.fulfillment_automation import has_current_fulfillment_review, is_grounded_quote, parse_fulfillment_review
 from app.services.html import strip_html_plain as _plain
+from app.services.publication import publication_at, publication_column
 
 REVIEW_CONCURRENCY = 2
 # 多个采集目标会同时投递审核；并发上限按 worker 进程共享，避免每批各开一组。
@@ -399,10 +400,10 @@ async def review_recent_contents(
         .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
         .join(ContentReview, ContentReview.raw_content_id == RawContent.id, isouter=True)
         .where(
-            func.coalesce(RawContent.published_at, RawContent.collected_at)
+            publication_column(fallback=True)
             >= utcnow() - HIGHLIGHT_WINDOW
         )
-        .order_by(func.coalesce(RawContent.published_at, RawContent.collected_at).desc())
+        .order_by(publication_column(fallback=True).desc())
         .limit(200)
     )
     rows = await session.execute(query)
@@ -431,7 +432,7 @@ def _build_trending_item(raw, source_name, source_identity, version, metrics, de
         "url": raw.url,
         "title": (version.title if version else None) or raw.external_id,
         "text_excerpt": excerpt[:140] + ("…" if len(excerpt) > 140 else ""),
-        "published_at": raw.published_at,
+        "published_at": publication_at(raw),
         "collected_at": raw.collected_at,
         "source_name": source_name,
         "identity": source_identity or "unknown",
@@ -556,7 +557,7 @@ def _build_highlight_candidate(
     if not is_official and (raw.platform not in ("bilibili", "youtube") or views < COMMUNITY_MIN_VIEWS):
         return None
 
-    published = raw.published_at or raw.collected_at
+    published = publication_at(raw) or raw.collected_at
     age_hours = max(0.0, (now - published).total_seconds() / 3600)
     freshness = max(0.0, 1 - age_hours / (HIGHLIGHT_WINDOW.total_seconds() / 3600))
     quality = review.quality_score if review else (60 if is_official else 50)
@@ -583,7 +584,7 @@ def _build_highlight_candidate(
             "url": raw.url,
             "title": title,
             "text_excerpt": _excerpt(version.text or str(normalized.get("text") or "")),
-            "published_at": raw.published_at,
+            "published_at": publication_at(raw),
             "collected_at": raw.collected_at,
             "source_name": source.name if source else None,
             "identity": identity,
@@ -640,7 +641,7 @@ async def select_highlights(
     where: Sequence = (),
 ) -> list[dict]:
     """返回官方与社区混排精选；AI 结果缺失时使用可解释的规则分数。"""
-    publication_time = func.coalesce(RawContent.published_at, RawContent.collected_at)
+    publication_time = publication_column(fallback=True)
     # 两阶段查 ID：首查仅排序 RawContent.id，避免 4 表宽行 JSON/TEXT 撑爆 MySQL sort_buffer（1038）
     candidate_ids = list(
         await session.scalars(

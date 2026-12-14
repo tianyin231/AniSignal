@@ -14,6 +14,7 @@ from sqlalchemy.orm import defer
 from app.clock import utcnow
 from app.models import CollectTarget, ContentReview, ContentVersion, Evidence, NewsArchive, RawContent, Source
 from app.schemas.ids import json_fingerprint as fingerprint
+from app.services.publication import publication_at, publication_column
 
 NEWS_STATS_HOURS = 168
 
@@ -276,7 +277,7 @@ async def _raw_news_candidates(session: AsyncSession, exclude_platforms: tuple[s
 
 async def raw_news_stats(session: AsyncSession, *, exclude_platforms: tuple[str, ...] = ()) -> dict[str, int]:
     now = utcnow()
-    published = func.coalesce(RawContent.published_at, RawContent.collected_at)
+    published = publication_column(fallback=True)
     query, _ = await _raw_news_candidates(session, exclude_platforms)
     recent = query.with_only_columns(published.label("published_at")).where(
         published >= now - timedelta(hours=NEWS_STATS_HOURS),
@@ -300,7 +301,7 @@ async def raw_news_feed(
 ) -> tuple[list[dict], int]:
     """未配置 AI 或用户主动开启原文直出时：合并已过审快讯与尚未审核的一手/候选原文。"""
     news = ContentReview.news
-    ts = func.coalesce(RawContent.published_at, RawContent.collected_at)
+    ts = publication_column(fallback=True)
     id_query, review_current = await _raw_news_candidates(session, exclude_platforms)
     id_query = id_query.where(ts >= utcnow() - timedelta(hours=hours))
     if kind == "rumor":
@@ -371,7 +372,7 @@ async def raw_news_feed(
             ),
             None,
         )
-        pub_at = raw.published_at or raw.collected_at
+        pub_at = publication_at(raw) or raw.collected_at
         source_name = source.name if source and source.name else "来源未署名"
         if is_approved:
             val = review.news
@@ -388,7 +389,7 @@ async def raw_news_feed(
                 "source_name": source_name,
                 "source_role": "original" if raw.platform in {"x", "rss"} else "secondary",
                 "verification": "pending",
-                "published_at": raw.published_at,
+                "published_at": publication_at(raw),
                 "url": raw.url,
                 "references": reference_links(version.text or ""),
                 "story_id": None,
@@ -417,7 +418,7 @@ async def raw_news_feed(
                 "source_name": source_name,
                 "source_role": "original" if raw.platform in {"x", "rss"} else "secondary",
                 "verification": "unreviewed",
-                "published_at": raw.published_at,
+                "published_at": publication_at(raw),
                 "url": raw.url,
                 "references": reference_links(version.text or ""),
                 "story_id": None,
@@ -439,7 +440,7 @@ async def load_bot_news(session: AsyncSession, keywords, start_at, end_at, *, co
     from app.services import aihot
     if aihot.enabled():
         return await aihot.bot_items(keywords, start_at, end_at, collected_after=collected_after, all_matches=all_matches)
-    published = func.coalesce(RawContent.published_at, RawContent.collected_at) if all_matches else RawContent.published_at
+    published = publication_column(fallback=all_matches)
     id_query = (await approved_news_query(session, only_ids=True)).where(published >= start_at, published < end_at)
     if not all_matches:
         id_query = id_query.where(ContentReview.updated_at < end_at)
@@ -467,7 +468,7 @@ async def load_bot_news(session: AsyncSession, keywords, start_at, end_at, *, co
             "summary": news["summary"], "key_points": [news["summary"]], "news": news,
             "url": raw.url, "image": None, "platform": raw.platform, "content_type": raw.content_type,
             "source": source.name if source and source.name else "来源未署名",
-            "identity": source.identity if source else "unknown", "published_at": raw.published_at,
+            "identity": source.identity if source else "unknown", "published_at": publication_at(raw),
             "collected_at": raw.collected_at, "keywords": keywords or [], "strength": "strong",
             "category": "ai_news", "event_id": None, "importance": False, "content_ids": [raw.id],
         })
@@ -520,7 +521,7 @@ async def pending_news_ids(session: AsyncSession, external_ids: list[str] | None
             RawContent.community == "ai",
             or_(Source.raw_json["participation_mode"].as_string().is_(None),
                 Source.raw_json["participation_mode"].as_string() == "editorial"),
-            or_(func.coalesce(RawContent.published_at, RawContent.collected_at) >= utcnow() - timedelta(days=7),
+            or_(publication_column(fallback=True) >= utcnow() - timedelta(days=7),
                 and_(RawContent.platform == "rss", ContentVersion.version > 1,
                     ContentVersion.parsed_at >= utcnow() - timedelta(days=7))),
             retry_allowed("review_content", ContentVersion.parsed_at),
@@ -528,7 +529,7 @@ async def pending_news_ids(session: AsyncSession, external_ids: list[str] | None
             | (ContentReview.news["content_version"].as_integer().is_(None))
             | (ContentReview.news["content_version"].as_integer() != ContentVersion.version),
         )
-        .order_by(RawContent.published_at.desc(), RawContent.id.desc())
+        .order_by(publication_column().desc(), RawContent.id.desc())
         .limit(30)
     )
     if external_ids is not None:

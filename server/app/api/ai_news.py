@@ -14,6 +14,7 @@ from app.db import get_session
 from app.models import ContentReview, ContentVersion, RawContent, Source
 from app.services.ai_news import NEWS_TOPICS, NewsSource, approved_news_query, raw_news_stats, reference_links, source_status
 from app.services.hidden_communities import AI_COMMUNITY, request_blocks
+from app.services.publication import publication_at, publication_column
 
 router = APIRouter(prefix="/api/ai-news")
 
@@ -81,7 +82,7 @@ async def list_news(
         return result
     news = ContentReview.news
     id_query = (await approved_news_query(session, only_ids=True)).where(
-        RawContent.published_at >= utcnow() - timedelta(hours=hours)
+        publication_column() >= utcnow() - timedelta(hours=hours)
     )
     if blocked:
         id_query = id_query.where(RawContent.platform.notin_(blocked))
@@ -100,7 +101,7 @@ async def list_news(
     total = await session.scalar(select(func.count()).select_from(id_query.subquery())) or 0
     page_ids = list(
         await session.scalars(
-            id_query.order_by(RawContent.published_at.desc(), RawContent.id.desc())
+            id_query.order_by(publication_column().desc(), RawContent.id.desc())
             .limit(limit)
             .offset(offset)
         )
@@ -121,7 +122,7 @@ async def list_news(
             id=raw.id, headline=value["headline"], summary=value["summary"],
             original_title=version.title or "", kind=value["kind"], topics=value["topics"],
             platform=raw.platform, source_name=source.name if source and source.name else "来源未署名",
-            source_role="original" if raw.platform == "x" else "secondary", published_at=raw.published_at, url=raw.url,
+            source_role="original" if raw.platform == "x" else "secondary", published_at=publication_at(raw), url=raw.url,
             references=reference_links(version.text or ""),
         ))
     return NewsList(items=items, total=total, topics=list(NEWS_TOPICS), sources=await source_status(session))

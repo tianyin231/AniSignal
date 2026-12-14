@@ -191,6 +191,23 @@ async def test_public_contents_recent_window_and_identity_exclusion(client, sess
     assert body["items"][0]["external_id"] == "50553"
 
 
+async def test_future_notice_uses_first_seen_without_rewriting_source(client, session):
+    await _seed(session)
+    notice, latest = list(await session.scalars(select(RawContent).order_by(RawContent.id)))
+    now = utcnow()
+    notice.published_at = now + timedelta(days=4)
+    notice.collected_at = now - timedelta(hours=3)
+    latest.published_at = latest.collected_at = now - timedelta(minutes=10)
+    await session.commit()
+    items = (await client.get("/api/contents")).json()["items"]
+    assert [item["id"] for item in items] == [latest.id, notice.id]
+    assert items[1]["published_at"] == notice.collected_at.isoformat()
+    recent = (await client.get("/api/contents", params={"published_within_hours": 1})).json()
+    assert recent["total"] == 1
+    await session.refresh(notice)
+    assert notice.published_at == now + timedelta(days=4)
+
+
 async def test_public_contents_order_by_publication_not_backfill_time(client, session):
     await _seed(session)
     rows = list(await session.scalars(select(RawContent).order_by(RawContent.id)))

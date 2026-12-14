@@ -8,7 +8,7 @@ from datetime import date, datetime, time as day_time, timedelta, timezone
 from html import escape, unescape
 from urllib.parse import urlparse, urlunparse
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -31,6 +31,7 @@ from app.services.classify import HIDDEN_CATEGORIES
 from app.services.email_templates import document, notice_email
 from app.services.mailer import send_email
 from app.services.account_limits import reserve_email
+from app.services.publication import publication_at, publication_column
 
 logger = logging.getLogger(__name__)
 
@@ -204,7 +205,7 @@ async def load_candidates(
     """None 表示全站早报；关键词通知只取明确命中内容，正文命中交给 AI 复核。"""
     if keywords == [] or content_ids == []:
         return []
-    published = func.coalesce(RawContent.published_at, RawContent.collected_at)
+    published = publication_column(fallback=True)
     # 独立主题流默认不混入全站早报，管理端显式勾选「纳入早报与汇总」后才放行。
     from app.communities import get_community
     excluded_feeds = tuple(k for k in feed_community_keys() if not get_community(k).include_in_digest)
@@ -293,7 +294,7 @@ async def load_candidates(
                 "source": source.name if source else None,
                 "identity": source.identity if source else "unknown",
                 # 采集时间只供窗口筛选和排序，不能冒充原始发布时间。
-                "published_at": raw.published_at,
+                "published_at": publication_at(raw),
                 "collected_at": raw.collected_at,
                 "keywords": strong or weak,
                 "strength": "strong" if keywords is None or strong else "weak",

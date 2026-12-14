@@ -34,6 +34,7 @@ from app.services.public_cache import (
     cached_model,
     official_links_cache as _official_links_cache,
 )
+from app.services.publication import publication_at, publication_column
 from app.services.urls import safe_link
 
 router = APIRouter(prefix="/api")
@@ -133,7 +134,7 @@ async def list_events(
             select(
                 Evidence.event_id.label("event_id"),
                 func.max(
-                    func.coalesce(RawContent.published_at, RawContent.collected_at)
+                    publication_column(fallback=True)
                 ).label("latest_evidence_at"),
             )
             .join(RawContent, RawContent.id == Evidence.raw_content_id)
@@ -156,7 +157,7 @@ async def list_events(
                 select(Evidence.event_id)
                 .join(RawContent, RawContent.id == Evidence.raw_content_id)
                 .where(
-                    RawContent.published_at >= cutoff,
+                    publication_column() >= cutoff,
                     Evidence.role != "excluded",
                     RawContent.hidden.is_(False),
                 )
@@ -364,7 +365,7 @@ async def _collect_official_links(session: AsyncSession, community: str) -> list
     import bleach
     from html import unescape
 
-    publication_time = func.coalesce(RawContent.published_at, RawContent.collected_at)
+    publication_time = publication_column(fallback=True)
     candidate_ids = list(
         await session.scalars(
             select(RawContent.id)
@@ -428,7 +429,7 @@ async def _collect_official_links(session: AsyncSession, community: str) -> list
                 "label": (label if _usable_link_label(label, url) else "") or title[:40],
                 "title": title,
                 "platform": raw.platform,
-                "published_at": raw.published_at or raw.collected_at,
+                "published_at": publication_at(raw) or raw.collected_at,
             }
         )
         if len(items) >= 30:
@@ -442,7 +443,7 @@ async def _ai_official_links(session: AsyncSession, community: str) -> list[dict
     用户/媒体内容的 AI 提取链接（网盘、二创作者主页等）不属于"官方动态的链接"，
     一律不进面板；标签不可读（如官网英文页的 "information"）时回退来源内容标题。
     """
-    publication_time = func.coalesce(RawContent.published_at, RawContent.collected_at)
+    publication_time = publication_column(fallback=True)
     candidate_ids = list(
         await session.scalars(
             select(RawContent.id)
@@ -505,7 +506,7 @@ async def _ai_official_links(session: AsyncSession, community: str) -> list[dict
                     "label": label[:80],
                     "title": title,
                     "platform": raw.platform,
-                    "published_at": raw.published_at or raw.collected_at,
+                    "published_at": publication_at(raw) or raw.collected_at,
                 }
             )
     return items

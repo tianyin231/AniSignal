@@ -52,6 +52,7 @@ from app.services.public_cache import (
     official_links_cache as _official_links_cache,  # noqa: F401 - 测试兼容导出
     sitemap_cache as _SITEMAP_CACHE,  # noqa: F401 - 测试兼容导出
 )
+from app.services.publication import publication_at, publication_column
 
 router = APIRouter(prefix="/api")
 
@@ -245,7 +246,7 @@ def _build_public_content_item(
         url=raw.url,
         title=((version.title if version else None) or "").strip() or raw.external_id,
         text_excerpt=_excerpt(text),
-        published_at=raw.published_at,
+        published_at=publication_at(raw),
         collected_at=raw.collected_at,
         source_name=source_name,
         identity=source_identity or "unknown",
@@ -306,13 +307,16 @@ async def list_contents(
         conditions.append(Source.identity == identity)
     if exclude_identity:
         conditions.append((Source.identity != exclude_identity) | Source.identity.is_(None))
-    published = func.coalesce(RawContent.published_at, RawContent.collected_at) if is_xiaoheihe else RawContent.published_at
+    published = publication_column(fallback=is_xiaoheihe)
     xiaoheihe_hot_fallback = is_xiaoheihe and sort == "hot" and published_within_hours is None
     if sort == "hot" and published_within_hours is None:
         published_within_hours = HOT_DEFAULT_WINDOW_HOURS
     window_condition = None
     if published_within_hours:
-        window_condition = published >= utcnow() - timedelta(hours=published_within_hours)
+        cutoff = utcnow() - timedelta(hours=published_within_hours)
+        # 两列分别限制，保留发布时间索引；小黑盒允许缺失来源时间。
+        window_condition = (published >= cutoff if is_xiaoheihe else
+                            (RawContent.published_at >= cutoff) & (RawContent.collected_at >= cutoff))
         conditions.append(window_condition)
     conditions.append(RawContent.hidden.is_(False))
     from app.services import settings as settings_service
@@ -676,7 +680,7 @@ async def get_content_detail(content_id: int, session: AsyncSession = Depends(ge
         text=text or None,
         text_html=_sanitize_html(text) if text else None,
         text_truncated=bool(extra.get("truncated")),
-        published_at=raw.published_at,
+        published_at=publication_at(raw),
         collected_at=raw.collected_at,
         last_seen_at=raw.last_seen_at,
         source_name=(source.name if source else None),

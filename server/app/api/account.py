@@ -21,6 +21,7 @@ from app.schemas.api import PublicContentItem, PublicContentList
 from app.services.feed_preferences import preference_conditions
 from app.services.hidden_communities import PLATFORM_TOKENS, account_blocks, normalize_hidden, normalize_platforms
 from app.services.notifications import beijing_today, create_delivery, enabled_keywords
+from app.services.publication import publication_at
 from app.services.queue import BaseQueue
 
 router = APIRouter(prefix="/api/account", dependencies=[Depends(get_current_user)])
@@ -558,7 +559,7 @@ async def my_feed(
                 url=raw.url,
                 title=title,
                 text_excerpt=_excerpt(version.text or str(normalized.get("text") or "")),
-                published_at=raw.published_at,
+                published_at=publication_at(raw),
                 collected_at=raw.collected_at,
                 source_name=(source.name if source else None),
                 identity=(source.identity if source else "unknown"),
