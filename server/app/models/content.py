@@ -277,6 +277,17 @@ class ContentReview(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
+class SubtitleCache(Base):
+    """按内容和分 P 保留最近一次成功获取的字幕，不存平台签名地址。"""
+
+    __tablename__ = "subtitle_cache"
+
+    raw_content_id: Mapped[int] = mapped_column(ForeignKey("raw_contents.id", ondelete="CASCADE"), primary_key=True)
+    page: Mapped[int] = mapped_column(primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSON)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class ContentBrief(Base):
     """主题流 / 开源项目的 AI 结构化中文解读（可重算，绑定内容指纹与版本号）。"""
 

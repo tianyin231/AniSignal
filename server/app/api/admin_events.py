@@ -5,7 +5,7 @@ import time
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -14,7 +14,7 @@ from app.clock import utcnow
 from app.communities import COMMUNITY_OPTIONAL_QUERY_DEP, COMMUNITY_SYNC_DEP, DEFAULT_COMMUNITY, get_community
 from app.db import get_session
 from app.models.collect_target import CollectTarget
-from app.models.content import ContentReview, ContentVersion, MetricSnapshot, RawContent
+from app.models.content import ContentReview, ContentVersion, MetricSnapshot, RawContent, SubtitleCache
 from app.models.event import Event, EventRevision, Evidence
 from app.models.news_archive import NewsArchive
 from app.models.source import Source
@@ -280,6 +280,8 @@ async def delete_content(
     from app.services.fulfillment import capture_content_fulfillment
 
     snapshots = await capture_content_fulfillment(session, content_id)
+    # 本地 SQLite 可能未开启外键级联。
+    await session.execute(delete(SubtitleCache).where(SubtitleCache.raw_content_id == content_id))
     await session.delete(raw)
     await session.flush()
     await refresh_content_fulfillment(session, snapshots)
@@ -313,6 +315,7 @@ async def content_edit_detail(
 async def content_subtitles(
     content_id: int,
     page: int = Query(1, ge=1),
+    refresh: bool = False,
     session: AsyncSession = Depends(get_session),
 ):
     """按需读取已收录视频的指定分 P，字幕不写入原文或公开接口。"""
@@ -320,10 +323,15 @@ async def content_subtitles(
     from app.services.bilibili_session import load_credentials
     from app.services.collect_errors import CollectorError
     from app.services.collector_proxy import fetch_with_fallback
+    from app.services.subtitle_cache import save_subtitles
 
     raw = await _get_content_or_404(session, content_id)
     if raw.platform != "bilibili" or raw.content_type != "video":
         raise HTTPException(400, "仅支持哔哩哔哩视频")
+    if not refresh:
+        cached = await session.get(SubtitleCache, (content_id, page))
+        if cached and cached.payload["bvid"] == raw.external_id:
+            return cached.payload
     _, cookies = await load_credentials(session)
     if not cookies:
         return {"status": "login_required"}
@@ -339,6 +347,9 @@ async def content_subtitles(
         raise HTTPException(502, "暂时无法获取字幕，请稍后重试") from None
     if result["status"] == "invalid_page":
         raise HTTPException(404, "该分 P 不存在")
+    if result["status"] == "ready":
+        await save_subtitles(session, content_id, result, refresh=refresh)
+        await session.commit()
     return result
 
 

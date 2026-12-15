@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from app.collectors import bilibili_subtitles as subs
-from app.models.content import RawContent
+from app.models.content import RawContent, SubtitleCache
 from app.services import bilibili_session
 from app.services.collect_errors import CollectorError
 
@@ -30,7 +30,7 @@ def platform(monkeypatch):
         if request.url.host == "api.bilibili.com":
             assert request.headers["cookie"] == "SESSDATA=test-only"
             if request.url.path.endswith("/v2"):
-                assert request.url.params["cid"] == "2"
+                assert request.url.params["cid"] in ("1", "2")
                 assert len(request.url.params["w_rid"]) == 32
             return httpx.Response(200, json={"code": 0, "data": responses[request.url.path]},
                                   headers={"Set-Cookie": "other=value; Domain=.bilibili.com"})
@@ -70,6 +70,52 @@ async def test_subtitles_admin_only(client, session, admin_headers, platform):
     raw.platform = "youtube"
     await session.commit()
     assert (await client.post(path, headers=admin_headers)).status_code == 400
+
+
+async def test_cache_per_page_refresh_and_delete(client, session, admin_headers, platform, monkeypatch):
+    responses, tracks, requests = platform
+    raw = RawContent(platform="bilibili", content_type="video", external_id=BV)
+    session.add(raw)
+    await session.commit()
+    path = f"/api/admin/contents/{raw.id}"
+
+    async def read(page=2, refresh=False):
+        return await client.post(f"{path}/subtitles", params={"page": page, "refresh": refresh}, headers=admin_headers)
+
+    original = tracks.pop()
+    assert (await read()).json()["status"] == "absent"
+    tracks.append(original)
+    first = (await read()).json()
+    assert first["language"] == "ai-zh"
+    requests.clear()
+    assert (await read()).json() == first
+    assert not requests
+    assert (await client.post(f"{path}/subtitles?page=2")).status_code in (401, 403)
+
+    tracks[0]["lan"] = "zh-CN"
+    refreshed = (await read(refresh=True)).json()
+    assert refreshed["language"] == "zh-CN" and requests
+    responses["/x/web-interface/view"]["pages"][0]["duration"] = 30
+    responses["/x/player/wbi/v2"]["cid"] = 1
+    assert (await read(1)).json()["cid"] == 1
+    # 刷新时上游分 P 校验失败，已有两份缓存不受影响。
+    assert (await read(refresh=True)).status_code == 502
+    responses["/x/player/wbi/v2"]["cid"] = 2
+    tracks.clear()
+    assert (await read(refresh=True)).json()["status"] == "absent"
+
+    async def logged_out(session):
+        return {}, {}
+
+    monkeypatch.setattr(bilibili_session, "load_credentials", logged_out)
+    requests.clear()
+    assert (await read(refresh=True)).json()["status"] == "login_required"
+    assert (await read()).json() == refreshed
+    assert (await read(1)).json()["cid"] == 1
+    assert not requests
+    assert (await client.delete(path, headers=admin_headers)).status_code == 204
+    assert await session.get(SubtitleCache, (raw.id, 1)) is None
+    assert await session.get(SubtitleCache, (raw.id, 2)) is None
 
 
 async def test_states(platform):

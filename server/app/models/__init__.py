@@ -13,6 +13,7 @@ from app.models.content import (
     MetricSnapshot,
     RawContent,
     RedeemCode,
+    SubtitleCache,
 )
 from app.models.enums import (
     ANNOUNCE_CATEGORIES,
@@ -75,6 +76,7 @@ __all__ = [
     "RedeemCode",
     "ContentTranslation",
     "ContentBrief",
+    "SubtitleCache",
     "AiUsage",
     "ContentMatch",
     "ContentReview",
