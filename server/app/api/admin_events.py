@@ -1,5 +1,6 @@
 """Admin 内容与事件复核 API：内容检索/编辑/隐藏/重审与事件编辑/锁定/拆分/合并/重算。"""
 
+import asyncio
 import time
 import uuid
 
@@ -306,6 +307,39 @@ async def content_edit_detail(
         "text": version.text if version else None,
         "version": version.version if version else None,
     }
+
+
+@router.post("/contents/{content_id}/subtitles")
+async def content_subtitles(
+    content_id: int,
+    page: int = Query(1, ge=1),
+    session: AsyncSession = Depends(get_session),
+):
+    """按需读取已收录视频的指定分 P，字幕不写入原文或公开接口。"""
+    from app.collectors.bilibili_subtitles import BilibiliSubtitles
+    from app.services.bilibili_session import load_credentials
+    from app.services.collect_errors import CollectorError
+    from app.services.collector_proxy import fetch_with_fallback
+
+    raw = await _get_content_or_404(session, content_id)
+    if raw.platform != "bilibili" or raw.content_type != "video":
+        raise HTTPException(400, "仅支持哔哩哔哩视频")
+    _, cookies = await load_credentials(session)
+    if not cookies:
+        return {"status": "login_required"}
+    collector = BilibiliSubtitles(cookies)
+    try:
+        async with asyncio.timeout(30):
+            result = await fetch_with_fallback(
+                collector, session, "bilibili", lambda: collector.fetch(raw.external_id, page)
+            )
+    except ValueError as exc:
+        raise HTTPException(400, "视频编号无效") from exc
+    except (CollectorError, TimeoutError):
+        raise HTTPException(502, "暂时无法获取字幕，请稍后重试") from None
+    if result["status"] == "invalid_page":
+        raise HTTPException(404, "该分 P 不存在")
+    return result
 
 
 @router.patch("/contents/{content_id}")

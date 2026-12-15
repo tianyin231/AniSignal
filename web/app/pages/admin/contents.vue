@@ -23,6 +23,7 @@ const pageSize = 50
 const error = ref<string | null>(null)
 const loading = ref(false)
 const busyId = ref<number | null>(null)
+const subtitleItem = ref<ContentItem | null>(null)
 const topicPartitions = computed(() => adminCommunities.value.filter(c => c.domain === 'feed'))
 const showShareForm = ref(false)
 const addingShare = ref(false)
@@ -342,6 +343,11 @@ async function rereview(item: ContentItem) {
               <a v-if="item.url" :href="item.url" target="_blank" rel="noopener" class="link block truncate font-medium">{{ item.title || item.external_id }}</a>
               <span v-else class="block truncate">{{ item.title || item.external_id }}</span>
               <span class="mono text-xs text-faint">v{{ item.version ?? '?' }} · {{ item.external_id }}</span>
+              <button
+                v-if="item.platform === 'bilibili' && item.content_type === 'video' && /^BV[\da-zA-Z]{10}$/.test(item.external_id)"
+                class="link ml-2 whitespace-nowrap text-xs"
+                @click="subtitleItem = item"
+              >查看字幕</button>
               <p v-if="item.review?.reason" class="mt-0.5 truncate text-xs text-faint" :title="item.review.reason">AI：{{ item.review.reason }}</p>
             </td>
             <td class="whitespace-nowrap px-4 py-2.5 text-ink-2">
@@ -441,6 +447,7 @@ async function rereview(item: ContentItem) {
     </div>
 
     <!-- 编辑弹层 -->
+    <AdminVideoSubtitles v-if="subtitleItem" :item="subtitleItem" @close="subtitleItem = null" />
     <div v-if="editing" class="fixed inset-0 z-50 grid place-items-center bg-slate-900/40 p-4" @click.self="editing = null">
       <div class="panel w-full max-w-2xl p-5">
         <h2 class="text-sm font-semibold">修订内容 #{{ editing.id }}（保存后产生新版本，历史保留）</h2>
