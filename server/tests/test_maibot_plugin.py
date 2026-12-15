@@ -1514,3 +1514,112 @@ def test_anisignal_format_phrase_triggers_and_mid_turn_direct_send_keeps_round2_
     ]
     res_next = asyncio.run(p.hook_planner_before_request(session_id=stream_id, items=next_turn, tool_definitions=list(tool_defs)))
     assert [d["function"]["name"] for d in res_next["modified_kwargs"]["tool_definitions"]] == ["web_search"]
+
+
+def test_continuous_followup_window_when_prefer_anisignal_off(maibot_pkg):
+    """默认关闭融入时：同发言人刚用过 AniSignal 的 120 秒内 @ 追问自动开放只读工具；未 @、旁人、超 3 条插话、超时或拒绝均不触发。"""
+    p = maibot_pkg.plugin
+    umo = "maibot_qq:GroupMessage:900001"
+    stream_id = "stream-cont-followup"
+    p.configuration_ready = True
+    p.catalog = {"features": {"search": True, "all_scope_query": True, "query_limit": True}}
+    p._umo_to_stream[umo] = stream_id
+    p._stream_to_info[stream_id] = {
+        "umo": umo, "platform": "qq", "group_id": "900001", "user_id": "", "name": "测试群A",
+    }
+    p.targets = {
+        umo: {
+            "umo": umo, "name": "测试群A", "enabled": True,
+            "tools": ["digest", "news"], "reminders_enabled": True,
+            "chat_push_enabled": True, "manager_ids": ["20001"],
+        }
+    }
+    p.settings["targets"] = [
+        maibot_pkg.cfg.default_target({"name": "测试群A", "umo": umo, "enabled": True})
+    ]
+    assert p._prefer_anisignal(umo) is False
+
+    tool_defs = [
+        {"type": "function", "function": {"name": name}}
+        for name in ("web_search", *maibot_pkg.mod._ANISIGNAL_TOOLS)
+    ]
+    host = {"platform": "qq", "group_id": "900001", "user_id": "20001", "stream_id": stream_id}
+    p.client.query.return_value = ({"text": "碧蓝航线动态正文", "items": [{"id": 1, "title": "碧蓝活动"}]}, True)
+    p.ctx.send.text.return_value = {"success": True, "sent": True, "message_id": "msg-blhx-1"}
+
+    # 1. 用户 A 成功调用一次 anisignal_query，建立短时连续追问窗口。
+    res_q = asyncio.run(p.tool_query(query_type="news", search="碧蓝", **host))
+    assert res_q["success"] is True
+    assert (stream_id, "20001") in p._recent_anisignal_turns
+
+    now = datetime.now()
+
+    def inbound(ts, user_id, text, msg_id, *, at_target=None):
+        raw = []
+        if at_target:
+            raw.append({"type": "at", "data": {"target_user_id": at_target}})
+        raw.append({"type": "text", "data": text})
+        return {
+            "session_id": stream_id, "platform": "qq", "account_id": "bot-10000",
+            "timestamp": str(ts.timestamp()), "message_id": msg_id,
+            "message_info": {"group_info": {"group_id": "900001"}, "user_info": {"user_id": user_id}},
+            "raw_message": raw,
+        }
+
+    def run_planner(ts, text):
+        items = [
+            {"item_type": "SystemMessageItem", "meta": {"item_id": "sys"}, "parts": [{"type": "text", "text": "base"}]},
+            {"item_type": "UserMessageItem", "meta": {"timestamp": ts.isoformat()}, "parts": [{"type": "text", "text": text}]},
+        ]
+        res = asyncio.run(p.hook_planner_before_request(session_id=stream_id, items=items, tool_definitions=list(tool_defs)))
+        names = [d["function"]["name"] for d in res["modified_kwargs"]["tool_definitions"]]
+        sys_txt = "\n".join(part["text"] for part in res["modified_kwargs"]["items"][0]["parts"])
+        return names, sys_txt
+
+    # 2. 用户 A 未 @ 机器人、或 @ 了别人、或旁人用户 B @ 机器人，均不触发连续追问。
+    p.client.api.reset_mock()
+    for idx, (uid, txt, target_at) in enumerate([
+        ("20001", "崩铁的呢", None),
+        ("20001", "崩铁的呢", "other-999"),
+        ("20002", "崩铁的呢", "bot-10000"),
+    ], 1):
+        ts = now + timedelta(seconds=idx)
+        asyncio.run(p.hook_track_activity(inbound(ts, uid, txt, f"m-neg-{idx}", at_target=target_at)))
+        names, _ = run_planner(ts, txt)
+        assert names == ["web_search"]
+    p.client.api.assert_not_awaited()
+
+    # 3. 以上恰好穿插了 3 条消息（<= 3 上限），此时用户 A 紧接着 @ 机器人追问「崩铁的呢」仍自动开放只读查询工具，且不查 /context。
+    ts_hit = now + timedelta(seconds=20)
+    asyncio.run(p.hook_track_activity(inbound(ts_hit, "20001", "崩铁的呢", "m-hit-1", at_target="bot-10000")))
+    names_hit, sys_hit = run_planner(ts_hit, "@助手 崩铁的呢")
+    assert set(names_hit) == {"web_search", "anisignal_query", "anisignal_expand"}
+    assert "2 分钟内使用过 AniSignal" in sys_hit
+    p.client.api.assert_not_awaited()
+
+    # 4. 穿插 >= 4 条其他消息后，窗口自动失效，不再开放 AniSignal 工具。
+    p._record_anisignal_turn(stream_id, "20001")
+    for idx in range(1, 5):
+        asyncio.run(p.hook_track_activity(inbound(now + timedelta(seconds=30 + idx), "20002", f"闲聊{idx}", f"m-chat-{idx}")))
+    ts_over = now + timedelta(seconds=40)
+    asyncio.run(p.hook_track_activity(inbound(ts_over, "20001", "原神的呢", "m-over", at_target="bot-10000")))
+    names_over, _ = run_planner(ts_over, "@助手 原神的呢")
+    assert names_over == ["web_search"]
+
+    # 5. 超过 120 秒后窗口失效。
+    p._record_anisignal_turn(stream_id, "20001")
+    p._recent_anisignal_turns[(stream_id, "20001")]["mono"] -= maibot_pkg.mod.FOLLOWUP_WINDOW_SECONDS + 1
+    ts_exp = now + timedelta(seconds=150)
+    asyncio.run(p.hook_track_activity(inbound(ts_exp, "20001", "鸣潮的呢", "m-exp", at_target="bot-10000")))
+    names_exp, _ = run_planner(ts_exp, "@助手 鸣潮的呢")
+    assert names_exp == ["web_search"]
+
+    # 6. 用户明确说「别用 AniSignal」立即清除窗口，后续追问不再触发。
+    p._record_anisignal_turn(stream_id, "20001")
+    ts_dec = now + timedelta(seconds=160)
+    asyncio.run(p.hook_track_activity(inbound(ts_dec, "20001", "别用 AniSignal", "m-dec", at_target="bot-10000")))
+    assert (stream_id, "20001") not in p._recent_anisignal_turns
+    ts_after_dec = now + timedelta(seconds=165)
+    asyncio.run(p.hook_track_activity(inbound(ts_after_dec, "20001", "原神的呢", "m-after-dec", at_target="bot-10000")))
+    names_after_dec, _ = run_planner(ts_after_dec, "@助手 原神的呢")
+    assert names_after_dec == ["web_search"]

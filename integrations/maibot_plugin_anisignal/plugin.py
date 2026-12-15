@@ -63,6 +63,9 @@ RECENT_INTROS = 5
 INTRO_LIMIT = 60
 REMINDER_MESSAGE_TTL = 300
 SOURCE_REQUEST_TTL = 300
+FOLLOWUP_WINDOW_SECONDS = 120
+FOLLOWUP_MAX_INTERLEAVED = 3
+FOLLOWUP_MAX_ENTRIES = 2048
 SENT_DELIVERIES_LIMIT = 64
 SENT_DELIVERIES_TTL = 7 * 86400
 _MAISAKA_HISTORY_SEND_KWARGS: dict[str, Any] = {
@@ -520,6 +523,29 @@ def _extract_reply_target_ids(raw_message: Any) -> list[str]:
     return targets
 
 
+def _is_addressed_to_bot(message: dict[str, Any], raw_message: Any, *, is_group: bool) -> bool:
+    """判断入站消息是否明确指向当前机器人（私聊默认指向；群聊需 is_at 或含指向本号的 at 段）。"""
+    if not is_group:
+        return True
+    if message.get("is_at") is True:
+        return True
+    if not isinstance(raw_message, list):
+        return False
+    bot_id = str(message.get("account_id") or "").strip()
+    for part in raw_message:
+        if not isinstance(part, dict) or part.get("type") != "at":
+            continue
+        data = part.get("data")
+        target_id = ""
+        if isinstance(data, dict):
+            target_id = str(data.get("target_user_id") or data.get("user_id") or data.get("qq") or "").strip()
+        elif isinstance(data, (str, int)):
+            target_id = str(data).strip()
+        if target_id and (not bot_id or target_id == bot_id):
+            return True
+    return False
+
+
 def _extract_item_text(item: Any) -> str:
     if not isinstance(item, dict):
         return ""
@@ -724,6 +750,7 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
         self._umo_to_stream: dict[str, str] = {}
         self._stream_to_info: dict[str, dict[str, str]] = {}
         self._recent_actor_messages: dict[tuple[str, str], tuple[float, str]] = {}
+        self._recent_anisignal_turns: dict[tuple[str, str], dict[str, Any]] = {}
         self._source_requests: dict[str, list[dict[str, Any]]] = {}
         self._sent_deliveries: dict[str, dict[str, dict[str, Any]]] = {}
         self._context_cache: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -1855,6 +1882,25 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
 
     # ===== 入站监听与 Maisaka 规划器钩子 =====
 
+    def _record_anisignal_turn(self, stream_id: str, actor_id: str) -> None:
+        """记录发言人刚成功调用 AniSignal 的时间，用于默认关闭融入时的短时 @ 连续追问。"""
+        if not stream_id or not actor_id:
+            return
+        key = (stream_id, actor_id)
+        self._recent_anisignal_turns.pop(key, None)
+        self._recent_anisignal_turns[key] = {"mono": time.monotonic(), "interleaved": 0}
+        if len(self._recent_anisignal_turns) > FOLLOWUP_MAX_ENTRIES:
+            self._recent_anisignal_turns.pop(next(iter(self._recent_anisignal_turns)))
+
+    def _clear_anisignal_turn(self, stream_id: str, actor_id: str = "") -> None:
+        if not stream_id:
+            return
+        if actor_id:
+            self._recent_anisignal_turns.pop((stream_id, actor_id), None)
+            return
+        for key in [k for k in self._recent_anisignal_turns if k[0] == stream_id]:
+            self._recent_anisignal_turns.pop(key, None)
+
     @HookHandler(
         "chat.receive.before_process",
         name="anisignal_track_activity",
@@ -1914,8 +1960,18 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
                     if now_mono - req["mono"] <= SOURCE_REQUEST_TTL
                 ]
                 declined = bool(_ANISIGNAL_DECLINED.search(text))
+                addressed = _is_addressed_to_bot(message, raw, is_group=bool(group_id))
+                # 清理当前会话过期的短时连续追问窗口。
+                for turn_key in [k for k in self._recent_anisignal_turns if k[0] == stream_id]:
+                    entry = self._recent_anisignal_turns[turn_key]
+                    if (
+                        now_mono - float(entry.get("mono") or 0) > FOLLOWUP_WINDOW_SECONDS
+                        or int(entry.get("interleaved") or 0) > FOLLOWUP_MAX_INTERLEAVED
+                    ):
+                        self._recent_anisignal_turns.pop(turn_key, None)
                 if declined:
                     existing = []
+                    self._clear_anisignal_turn(stream_id, user_id)
                 else:
                     existing = [req for req in existing if req.get("actor_id") != user_id]
                     quoted_meta: dict[str, Any] | None = None
@@ -1925,19 +1981,43 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
                             quoted_meta = sent_map[reply_id]
                             break
                     stamp = _timestamp_key(message.get("timestamp"))
-                    if stamp is not None and (_ANISIGNAL_REQUEST.search(text) or quoted_meta is not None):
+                    explicit_req = bool(_ANISIGNAL_REQUEST.search(text))
+                    turn_entry = self._recent_anisignal_turns.get((stream_id, user_id))
+                    continuous_followup = (
+                        not explicit_req
+                        and quoted_meta is None
+                        and addressed
+                        and turn_entry is not None
+                        and now_mono - float(turn_entry.get("mono") or 0) <= FOLLOWUP_WINDOW_SECONDS
+                        and int(turn_entry.get("interleaved") or 0) <= FOLLOWUP_MAX_INTERLEAVED
+                    )
+                    if stamp is not None and (explicit_req or quoted_meta is not None or continuous_followup):
+                        if explicit_req:
+                            req_kind = "explicit"
+                        elif quoted_meta is not None:
+                            req_kind = "quoted_delivery"
+                        else:
+                            req_kind = "continuous_followup"
                         existing.append(
                             {
                                 "stamp": stamp,
                                 "mono": now_mono,
                                 "actor_id": user_id,
-                                "kind": "quoted_delivery" if quoted_meta is not None and not _ANISIGNAL_REQUEST.search(text) else "explicit",
+                                "kind": req_kind,
                                 "delivery_id": int((quoted_meta or {}).get("delivery_id") or 0),
                                 "query_id": str((quoted_meta or {}).get("query_id") or ""),
                                 "title": str((quoted_meta or {}).get("title") or ""),
                             }
                         )
                         existing = existing[-16:]
+                    # 统计自上次 AniSignal 工具返回后插入会话的其他消息条数，超过上限则自动失效。
+                    for turn_key in [k for k in self._recent_anisignal_turns if k[0] == stream_id]:
+                        if turn_key[1] == user_id and (explicit_req or quoted_meta is not None):
+                            continue
+                        entry = self._recent_anisignal_turns[turn_key]
+                        entry["interleaved"] = int(entry.get("interleaved") or 0) + 1
+                        if entry["interleaved"] > FOLLOWUP_MAX_INTERLEAVED:
+                            self._recent_anisignal_turns.pop(turn_key, None)
                 if existing:
                     self._source_requests[stream_id] = existing
                     if len(self._source_requests) > 4096:
@@ -1952,12 +2032,15 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
         for item in reversed(pending):
             if isinstance(item, dict) and item.get("item_type") == "UserMessageItem":
                 if _ANISIGNAL_DECLINED.search(_extract_item_text(item)):
+                    self._clear_anisignal_turn(session_id)
                     return {"kind": "declined"}
 
         now_mono = time.monotonic()
         active_requests = [
             req for req in self._source_requests.get(session_id, [])
-            if now_mono - req["mono"] <= SOURCE_REQUEST_TTL
+            if now_mono - req["mono"] <= (
+                FOLLOWUP_WINDOW_SECONDS if req.get("kind") == "continuous_followup" else SOURCE_REQUEST_TTL
+            )
         ]
         sent_map = self._sent_deliveries.get(session_id) or {}
         req_by_stamp = {req["stamp"]: req for req in active_requests}
@@ -1970,7 +2053,7 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
             stamp = _timestamp_key(meta.get("timestamp")) if isinstance(meta, dict) else None
             if stamp is not None and stamp in req_by_stamp:
                 req = req_by_stamp[stamp]
-                if req.get("kind") == "quoted_delivery" or _ANISIGNAL_MENTION.search(item_text):
+                if req.get("kind") in {"quoted_delivery", "continuous_followup"} or _ANISIGNAL_MENTION.search(item_text):
                     return req
             # 兜底：若当前待处理消息直接 quote 了本插件发出的通知消息 ID（例如重启后），同样自动解锁。
             if sent_map and (match := _QUOTE_ATTR.search(item_text)):
@@ -2006,6 +2089,19 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
             "直发与回复规则：当工具返回 delivered=true（已按 AniSignal 原生图文格式发出）时，请直接调用 stop 或无参数 wait 静默结束本轮，不要再用 reply 复述或补充点评；"
             "仅当用户明确索要链接/网址时才传 include_links=true，仅当用户明确要求点评/解读时才传 send_direct=false 或追加 reply；"
             "未直发且需自行回答具体问题时，严格依据查到的事实作答，保留来源与发布时间，绝不编造链接；查询为空只说明该来源未收录，不外推全网没有。"
+        )
+
+    def _build_continuous_followup_rule(self, target: dict[str, Any]) -> str:
+        """构建短时连续追问的轻量静态规则，不额外拉取 /context 以保持低延迟。"""
+        all_scope = supports_feature(self.catalog, "all_scope_query")
+        scope_desc = "可检索全站公开情报，不限于本群推送订阅" if all_scope else "按当前会话订阅范围检索"
+        tools_list = ",".join(target.get("tools", []))
+        return (
+            f"用户刚在 2 分钟内使用过 AniSignal 并继续 @ 你追问：若本轮仍属于游戏/AI 情报、日历、兑换码、周边或官方修订查询，"
+            f"可直接调用 anisignal_query 或 anisignal_expand（{scope_desc}）；若已切换为普通闲聊则直接忽略 AniSignal 工具。\n"
+            "查询与直发规则：① 看某游戏或 AI 最新消息/动态时用 query_type=\"news\"（如 search=\"AI\" 且 limit=5，或 search=\"星铁\"/\"原神\"），命中后自动按 AniSignal 原生图文格式直发（默认不含链接、无需额外点评），返回 delivered=true 时直接调用 stop 或无参数 wait 静默结束本轮；"
+            "② 回答具体事实问题时用 query_type=\"search\"（默认 send_direct=false，查阅证据后再精准回答）；若 AniSignal 未收录，可自由回退 web_search；仅明确要链接时才设 include_links=true。"
+            f"当前会话开放的查询类型：{tools_list}。"
         )
 
     async def _fetch_recent_context(self, umo: str, actor_id: str) -> dict[str, Any]:
@@ -2060,7 +2156,7 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
                 return base
 
         kind = str(trigger_req.get("kind") or "explicit")
-        read_only_mode = kind in {"quoted_delivery", "quoted_reply", "auto"}
+        read_only_mode = kind in {"quoted_delivery", "quoted_reply", "continuous_followup", "auto"}
         can_push = self.chat_push_available(umo, target)
 
         # 会话状态由 /情报会话 提供，资料查询只呈现可执行的工具。
@@ -2088,9 +2184,12 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
             _append_to_system_items(items, "当前会话尚未开通 AniSignal 查询。用户指定此来源时简短说明当前状态。")
             return base
 
-        # 「优先查询 AniSignal」常规轮次只注入纯静态规则、不查 /context 也不带变动时钟，避免击穿 Prompt Cache。
+        # 「优先查询 AniSignal」与短时连续追问轮次只注入轻量静态规则、不查 /context，保持低延迟并保护缓存。
         if kind == "auto":
             _append_to_system_items(items, self._build_auto_search_rule(target))
+            return base
+        if kind == "continuous_followup":
+            _append_to_system_items(items, self._build_continuous_followup_rule(target))
             return base
 
         quoted_delivery_id = int(trigger_req.get("delivery_id") or 0)
@@ -2631,6 +2730,7 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
         want_direct = _as_bool(send_direct, default_direct)
         want_links = _as_bool(include_links, False)
         if "error" not in result:
+            self._record_anisignal_turn(stream_id, actor_id)
             if _is_empty_query_result(query_type, result):
                 result["delivered"] = False
                 if not result.get("notice"):
@@ -2754,6 +2854,7 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
         resolved_delivery_id = int(delivery_id) or None
         result = await self._detail(umo, actor_id, int(number), resolved_delivery_id)
         if "error" not in result:
+            self._record_anisignal_turn(stream_id, actor_id)
             want_direct = _as_bool(send_direct, True)
             want_links = _as_bool(include_links, False)
             raw_text = str(result.get("text") or "").strip()
