@@ -323,7 +323,7 @@ async def _review_one(
 
     def text_payload() -> str:
         return json.dumps(
-            {key: value for key, value in candidate.items() if key != "cover"},
+            {key: value for key, value in candidate.items() if key != "cover" and not key.startswith("_")},
             ensure_ascii=False,
         )
 
@@ -351,6 +351,7 @@ async def _review_one(
             decision = _parse_review(
                 raw_response, candidate["id"], candidate.get("product_context"),
                 source_title=candidate.get("title") or "", source_text=candidate.get("text") or "",
+                community=candidate.get("community") or DEFAULT_COMMUNITY,
             )
             if decision is None:
                 raise ValueError("model returned no valid review")
@@ -371,12 +372,13 @@ async def _review_one(
         raw_response, usage = await chat(
             config,
             retry_prompt,
-            json.dumps({k: v for k, v in candidate.items() if k != "cover"}, ensure_ascii=False),
+            text_payload(),
             json_mode=True,
         )
         decision = _parse_review(
             raw_response, candidate["id"], candidate.get("product_context"),
             source_title=candidate.get("title") or "", source_text=candidate.get("text") or "",
+            community=candidate.get("community") or DEFAULT_COMMUNITY,
         )
         if decision is None:
             raise ValueError("model returned no valid review")
@@ -767,6 +769,9 @@ async def _review_candidates(
                 "matched_keywords": (raw.matched_keywords or [])[:12],
                 "known_terms": terms_by_community[community],
                 "product_context": product_context,
+                "_url": raw.url or "",
+                "_r18": bool((normalized.get("extra") or {}).get("r18")),
+                "_media_stripped": bool((normalized.get("extra") or {}).get("media_stripped")),
             }
         )
     return candidates
@@ -868,7 +873,7 @@ async def _event_groups(session: AsyncSession, ids: list[int]) -> dict[int, int]
 
 def _parse_review(
     response: str, content_id: int, product_context: dict | None = None,
-    *, source_title: str = "", source_text: str = "",
+    *, source_title: str = "", source_text: str = "", community: str = DEFAULT_COMMUNITY,
 ) -> dict | None:
     """解析单条审核判定；接受 {"review": {...}} 或 {"reviews": [{...}]} 两种形状。"""
     cleaned = response.strip()
@@ -928,7 +933,7 @@ def _parse_review(
         "reason": str(item.get("reason") or "")[:500],
         "links": links,
         "fulfillment": parsed_fulfillment,
-        "news": parse_news(item.get("news")),
+        "news": parse_news(item.get("news"), community=community),
     }
 
 
@@ -953,9 +958,9 @@ def _review_system_prompt(community: str = DEFAULT_COMMUNITY) -> str:
     """审核提示词按分区模板化：游戏名与"其他游戏"示例取自 communities 注册表。"""
     meta = get_community(community)
     if meta.domain == "news":
-        from app.services.ai_news import NEWS_REVIEW_PROMPT
+        from app.services.news_profiles import get_news_profile
 
-        return NEWS_REVIEW_PROMPT
+        return get_news_profile(meta.key).review_prompt
     game = f"《{meta.bare_name}》"
     other_games = "（如" + "、".join(other.bare_name for key, other in COMMUNITIES.items()
                                 if key != meta.key and other.domain == "game") + "等）"

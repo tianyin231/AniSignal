@@ -16,6 +16,7 @@ class Platform(StrEnum):
     WEB_PAGE = "web_page"
     GITHUB = "github"
     GAME_OFFICIAL = "game_official"
+    VNDB = "vndb"
 
 
 class Community(StrEnum):
@@ -40,6 +41,7 @@ class Community(StrEnum):
     NIKKE = "nikke"
     INFINITYNIKKI = "infinitynikki"
     AI = "ai"
+    GALGAME = "galgame"
     XIAOHEIHE = "xiaoheihe"
 
 

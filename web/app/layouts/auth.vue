@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Bot, Mail, Radar, ScanSearch } from 'lucide-vue-next'
 import type { ApiEventList, PublicStats } from '~/composables/usePublicApi'
-import { communityClasses, communityMeta } from '~/composables/useGameSection'
+import { communityClasses, communityDisplayLabel, communityMeta } from '~/composables/useGameSection'
 import { beijingParts, relativeTime, toTimestamp } from '~/utils/schedule'
 import { decodeEntities } from '~/utils/text'
 
@@ -38,7 +38,7 @@ const events = computed(() => (eventsData.value?.items ?? []).map((event) => {
   return {
     id: event.id,
     title: decodeEntities(event.title),
-    game: meta ? (meta.key === 'ai' ? 'AI 快讯' : meta.label) : '',
+    game: meta ? communityDisplayLabel(meta) : '',
     dot: meta ? communityClasses(meta.color).dot : 'bg-faint',
     time: relativeTime(toTimestamp(event.latest_evidence_at ?? event.first_seen_at), now.value),
   }

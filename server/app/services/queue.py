@@ -242,7 +242,7 @@ class LocalQueue(BaseQueue):
     async def enqueue_editorial(self) -> str | None:
         from app.db import SessionLocal
         from app.services.news_editorial import group_pending_news, score_pending_news
-        from app.services.news_publication import compose_news_edition
+        from app.services.news_publication import compose_all_news_editions
 
         if self._editorial_task and not self._editorial_task.done():
             return None
@@ -252,7 +252,7 @@ class LocalQueue(BaseQueue):
                 async with SessionLocal() as session:
                     await group_pending_news(session, limit=4)
                     await score_pending_news(session, limit=4)
-                    await compose_news_edition(session)
+                    await compose_all_news_editions(session)
             except Exception:
                 logger.exception("local news editorial failed")
 

@@ -211,6 +211,14 @@ BUILTIN_COMMUNITIES: dict[str, CommunityMeta] = {
         official_bili_mid_default=None, domain="news",
         platforms=("rss", "bilibili", "x", "web_page", "github"),
     ),
+    "galgame": CommunityMeta(
+        key="galgame", label="Galgame", en="Galgame News",
+        game_name="Galgame / 视觉小说", bare_name="Galgame",
+        game_note="区分新作发表、定档发售、跳票延期、官中与民间汉化；R18 作品保留文字情报并自动隐藏敏感配图；",
+        other_games_examples="", color="violet", bili_mid_setting=None,
+        official_bili_mid_default=None, domain="news",
+        platforms=("vndb", "rss", "web_page", "bilibili", "youtube", "x", "steam", "xiaoheihe"),
+    ),
     "xiaoheihe": CommunityMeta(
         key="xiaoheihe", label="小黑盒", en="HeyBox",
         game_name="小黑盒", bare_name="小黑盒", game_note="", other_games_examples="",
@@ -508,6 +516,10 @@ def community_keys() -> tuple[str, ...]:
 
 def feed_community_keys() -> tuple[str, ...]:
     return tuple(key for key, meta in COMMUNITIES.items() if meta.domain == "feed")
+
+
+def news_community_keys() -> tuple[str, ...]:
+    return tuple(key for key, meta in COMMUNITIES.items() if meta.domain == "news")
 
 
 def community_pattern() -> str:

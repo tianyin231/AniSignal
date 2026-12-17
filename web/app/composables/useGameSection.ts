@@ -49,6 +49,7 @@ export const GAME_COMMUNITIES: GameCommunity[] = [
   { key: 'nikke', label: 'NIKKE', en: 'Goddess of Victory: NIKKE', color: 'orange', domain: 'game', builtin: true, active: true },
   { key: 'infinitynikki', label: '无限暖暖', en: 'Infinity Nikki', color: 'violet', domain: 'game', builtin: true, active: true },
   { key: 'ai', label: 'AI', en: 'AI News', color: 'teal', domain: 'news', builtin: true, active: true },
+  { key: 'galgame', label: 'Galgame', en: 'Galgame News', color: 'violet', domain: 'news', builtin: true, active: true },
   { key: 'xiaoheihe', label: '小黑盒', en: 'HeyBox', color: 'blue', domain: 'feed', platforms: ['xiaoheihe'], builtin: true, active: true },
 ]
 
@@ -112,10 +113,25 @@ export function communityMeta(key?: string | null): GameCommunity | undefined {
   return all.find(c => c.key === key) ?? (loaded ? undefined : GAME_COMMUNITIES.find(c => c.key === key))
 }
 
+export function communityDisplayLabel(meta?: Pick<GameCommunity, 'key' | 'label' | 'domain'> | null): string {
+  if (!meta) return ''
+  if (meta.domain === 'news') return meta.label.endsWith('快讯') ? meta.label : `${meta.label} 快讯`
+  return meta.label
+}
+
+export function newsRouteCommunity(path: string): string | null {
+  const match = path.match(/^\/([a-z][a-z0-9_-]*)(?:\/|$)/)
+  if (!match) return null
+  const key = match[1]!
+  const meta = communityMeta(key)
+  return meta?.domain === 'news' ? meta.key : null
+}
+
 export function communityHomeTo(key: string) {
   if (key === 'all') return { path: '/' }
-  if (key === 'ai') return { path: '/ai' }
-  return { path: communityMeta(key)?.domain === 'feed' ? '/contents' : '/', query: { community: key } }
+  const meta = communityMeta(key)
+  if (meta?.domain === 'news') return { path: `/${key}` }
+  return { path: meta?.domain === 'feed' ? '/contents' : '/', query: { community: key } }
 }
 
 /** 频道主题类：十六进制色走动态 .ch-hex-*，未改色内置分区走专属 .ch-*，其余按语义色映射。 */
@@ -144,6 +160,7 @@ export const PLATFORMS_BY_COMMUNITY: Record<string, string[]> = {
   nikke: ['game_official', 'youtube', 'x'],
   infinitynikki: ['bilibili', 'steam'],
   ai: ['bilibili', 'x', 'rss', 'web_page', 'github'],
+  galgame: ['vndb', 'rss', 'web_page', 'bilibili', 'youtube', 'x', 'steam', 'xiaoheihe'],
 }
 
 function normalizeFilterPlatforms(raw: string[]): string[] {
@@ -190,7 +207,8 @@ export function useActiveChannel() {
   const mounted = useState('active-channel-mounted', () => false)
   if (import.meta.client) onMounted(() => { mounted.value = true })
   const active = computed<string | null>(() => {
-    if (route.path === '/ai' || route.path.startsWith('/ai/')) return 'ai'
+    const newsKey = newsRouteCommunity(route.path)
+    if (newsKey) return newsKey
     if (route.path.startsWith('/custom')) return 'custom'
     if (['/sources', '/stats'].includes(route.path)) return 'home'
     if (['/account', '/watch', '/project'].includes(route.path) || route.path === '/reports' || route.path.startsWith('/reports/')) return null
@@ -236,7 +254,7 @@ export function useGameSection() {
   const validKeys = computed(() => new Set(allCommunities.value.map(item => item.key)))
   const fallbackKey = computed(() =>
     communities.value.find(c => c.key === DEFAULT_COMMUNITY)?.key
-    ?? communities.value.find(c => c.key !== 'ai')?.key
+    ?? communities.value.find(c => c.domain !== 'news')?.key
     ?? communities.value[0]?.key
     ?? DEFAULT_COMMUNITY,
   )
@@ -248,14 +266,15 @@ export function useGameSection() {
   const unhidden = (key: string): string => {
     const activeSet = new Set(communities.value.map(c => c.key))
     if (!activeSet.has(key) || hidden.value.has(key)) {
-      return communities.value.find(item => item.key !== 'ai' && !hidden.value.has(item.key))?.key
+      return communities.value.find(item => item.domain !== 'news' && !hidden.value.has(item.key))?.key
         ?? fallbackKey.value
     }
     return key
   }
 
   const community = computed<string>(() => {
-    if (route.path === '/ai' || route.path.startsWith('/ai/')) return 'ai'
+    const newsKey = newsRouteCommunity(route.path)
+    if (newsKey) return newsKey
     const query = String(route.query.community || '')
     if (validKeys.value.has(query)) return query
     return unhidden(hydrated.value ? stored.value : fallbackKey.value)
@@ -288,7 +307,7 @@ export function useGameSection() {
 
   function rememberRouteCommunity() {
     if (!import.meta.client) return
-    const key = route.path === '/ai' ? 'ai' : String(route.query.community || '')
+    const key = newsRouteCommunity(route.path) ?? String(route.query.community || '')
     rememberCommunity(key)
   }
 

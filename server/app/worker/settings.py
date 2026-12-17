@@ -138,13 +138,13 @@ async def review_pending_news(ctx) -> dict:
 
 async def news_editorial_sweep(ctx) -> dict:
     from app.services.news_editorial import group_pending_news, score_pending_news
-    from app.services.news_publication import compose_news_edition
+    from app.services.news_publication import compose_all_news_editions
 
     async def _run(session) -> dict:
         grouped = await group_pending_news(session, limit=4)
         scored = await score_pending_news(session, limit=4)
-        issue = await compose_news_edition(session)
-        return {"grouping": grouped, "scoring": scored, "edition": str(issue.day) if issue else None}
+        editions = await compose_all_news_editions(session)
+        return {"grouping": grouped, "scoring": scored, "edition": editions.get("ai"), "editions": editions}
 
     return await _run_locked_scheduled_job(ctx, "anisignal:news-editorial-lock", 1900, _run)
 

@@ -6,11 +6,16 @@ import { toRawItem, utcTimestamp } from '~/utils/public-utils'
 import { ongoingActivities, upNextItems } from '~/utils/schedule'
 
 useSeoMeta({ title: '首页 · AniSignal' })
-definePageMeta({ middleware: [(to) => { if (to.query.community === 'ai') return navigateTo('/ai') }] })
+definePageMeta({
+  middleware: [(to) => {
+    const key = String(to.query.community || '')
+    if (key === 'ai' || key === 'galgame') return navigateTo(`/${key}`)
+  }],
+})
 
 const route = useRoute()
 const requestedCommunity = communityMeta(String(route.query.community || ''))
-if (requestedCommunity?.domain === 'feed') {
+if (requestedCommunity?.domain === 'feed' || requestedCommunity?.domain === 'news') {
   await navigateTo(communityHomeTo(requestedCommunity.key))
 }
 const router = useRouter()

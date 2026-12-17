@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-export const VERSION = '1.18.1';
+export const VERSION = '1.18.2';
 export const UMO_PATTERN = /^[^:]+:(FriendMessage|GroupMessage):[^:]+$/;
 export const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -31,6 +31,7 @@ export const ALL_COMMUNITIES = [
   { id: 'nikke', label: 'NIKKE' },
   { id: 'infinitynikki', label: '无限暖暖' },
   { id: 'ai', label: 'AI' },
+  { id: 'galgame', label: 'Galgame' },
 ];
 
 export const QUERY_TOOLS = [
@@ -60,8 +61,8 @@ const NOTIFY_FORMATS = new Set(['card', 'text']);
 export function defaultChannelsCatalog() {
   const out = {};
   for (const c of ALL_COMMUNITIES) {
-    if (c.id === 'ai') {
-      out['ai:news'] = 'AI · 快讯';
+    if (c.id === 'ai' || c.id === 'galgame') {
+      out[`${c.id}:news`] = `${c.label} · 快讯`;
       continue;
     }
     const platforms = [

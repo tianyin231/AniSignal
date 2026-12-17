@@ -26,7 +26,7 @@ from app.api.admin_custom import router as admin_custom_router
 from app.api.admin_proxies import router as admin_proxies_router
 from app.api.admin_settings import router as admin_settings_router
 from app.api.admin_users import router as admin_users_router
-from app.api.ai_news import router as ai_news_router
+from app.api.ai_news import news_router, router as ai_news_router
 from app.api.auth import router as auth_router
 from app.api.bot import router as bot_router, tools_router
 from app.api.bot_companion import admin_router as companion_admin_router, router as companion_router
@@ -132,6 +132,7 @@ for _router in (
     public_reports_router,
     project_router,
     ai_news_router,
+    news_router,
     custom_router,
     auth_router,
     account_router,

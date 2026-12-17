@@ -9,26 +9,33 @@ import httpx
 from sqlalchemy import or_, select
 
 from app.clock import utcnow
+from app.communities import news_community_keys
 from app.models import ContentTranslation, ContentVersion, NewsArchive, NewsGrouping
 from app.services.html import sanitize_html
 from app.services.news_editorial import load_news_records, representative
 from app.services.editorial_calls import get_policy
+from app.services.news_profiles import should_strip_news_media, strip_html_media
 from app.services.news_publication import participant, resolve_article, selected_score
 from app.services import native_news
 
 
-async def raw_article(session, raw_id: int) -> dict:
-    """原文直出详情页：允许读取尚未经 AI 审核（或已过审）的 AI 候选原文，拒绝已被判违规/推广的条目。"""
+async def raw_article(session, raw_id: int, *, community: str | None = None) -> dict:
+    """原文直出详情页：允许读取尚未经 AI 审核（或已过审）的资讯候选原文，拒绝已被判违规/推广的条目。"""
     from app.models import ContentReview, Evidence, RawContent, Source
     from app.services.ai_news import plain_excerpt
 
+    community_clause = (
+        RawContent.community == community
+        if community
+        else RawContent.community.in_(news_community_keys() or ("ai",))
+    )
     row = (
         await session.execute(
             select(RawContent, ContentVersion, Source, ContentReview)
             .join(ContentVersion, ContentVersion.raw_content_id == RawContent.id)
             .outerjoin(Source, Source.id == RawContent.source_id)
             .outerjoin(ContentReview, ContentReview.raw_content_id == RawContent.id)
-            .where(RawContent.id == raw_id, RawContent.community == "ai")
+            .where(RawContent.id == raw_id, community_clause)
             .order_by(ContentVersion.version.desc())
             .limit(1)
         )
@@ -73,11 +80,22 @@ async def raw_article(session, raw_id: int) -> dict:
     html_body = sanitize_html(text)
     if not html_body and text.strip():
         html_body = "<p>" + escape(text).replace("\n", "<br>") + "</p>"
+    extra = (version.normalized_json or {}).get("extra") or {}
+    if should_strip_news_media(
+        raw.community,
+        extra=extra,
+        news=review.news if review else None,
+        title=version.title or "",
+        text=text,
+        url=raw.url or "",
+    ):
+        html_body = strip_html_media(html_body)
     translation = await session.get(ContentTranslation, raw.id)
     zh_html = ("<p>" + escape(translation.text).replace("\n", "<br>") + "</p>") if translation else None
     title = (version.title or "").strip() or plain_excerpt(text, 60) or raw.external_id
     return {
         "id": f"raw-{raw.id}",
+        "community": raw.community,
         "title": title,
         "originalTitle": version.title,
         "summary": None if html_body else plain_excerpt(text, 240),
@@ -95,8 +113,8 @@ async def raw_article(session, raw_id: int) -> dict:
     }
 
 
-async def article(session, key, *, original=False):
-    row, alias = await resolve_article(session, key)
+async def article(session, key, *, original=False, community: str | None = None):
+    row, alias = await resolve_article(session, key, community=community)
     policy = await get_policy(session)
     selected = selected_score(row, policy)[1]
     archived = (alias.payload.get("article") or {}) if alias else {}
@@ -106,13 +124,26 @@ async def article(session, key, *, original=False):
     body = None
     translation = await session.get(ContentTranslation, row.raw.id)
     mode = publication.get("body_mode") or "summary-only"
-    if row.raw.platform == "x":
+    if row.raw.platform in {"x", "vndb"}:
         mode = "original"
         body = {"original": "<p>" + escape(row.version.text or "").replace("\n", "<br>") + "</p>",
             "zh": None if original or not translation else "<p>" + escape(translation.text).replace("\n", "<br>") + "</p>",
             "complete": bool(not current_archive or archived.get("body_status") == "ok")}
     elif current_archive and mode not in {"summary-only", "none"} and archived.get("body_html"):
         body = {"zh": None, "original": sanitize_html(archived["body_html"]), "complete": archived.get("body_status") == "ok"}
+    if body and should_strip_news_media(
+        row.raw.community,
+        extra=(row.version.normalized_json or {}).get("extra") or {},
+        news=row.news,
+        title=row.version.title or "",
+        text=row.version.text or "",
+        url=row.raw.url or "",
+    ):
+        body = {
+            **body,
+            "original": strip_html_media(body.get("original")),
+            "zh": strip_html_media(body.get("zh")),
+        }
     story = None
     if row.current and row.grouping.story_id:
         story_alias = await session.scalar(select(NewsArchive).where(NewsArchive.kind == "story",
@@ -145,7 +176,7 @@ async def group_reports(session, key):
     if eid is None:
         raise HTTPException(404)
     ids = list(await session.scalars(select(NewsGrouping.raw_content_id).where(NewsGrouping.event_id == eid)))
-    rows = [row for row in await load_news_records(session, content_ids=ids, include_archived=True)
+    rows = [row for row in await load_news_records(session, content_ids=ids, include_archived=True, community=None)
         if native_news.available(row, listed=False)] if ids else []
     aliases = await native_news.article_aliases(session, ids)
     return {"reports": [await report_item(session, row, aliases) for row in rows]}
@@ -159,7 +190,7 @@ async def story(session, key):
         raise HTTPException(404, "事件不存在")
     ids = list(await session.scalars(select(NewsGrouping.raw_content_id).where(or_(
         NewsGrouping.story_id == root, NewsGrouping.event_id == root))))
-    rows = [row for row in await load_news_records(session, content_ids=ids, include_archived=True)
+    rows = [row for row in await load_news_records(session, content_ids=ids, include_archived=True, community=None)
         if native_news.available(row, listed=False)] if ids else []
     if not rows:
         raise HTTPException(404, "事件已撤下")
@@ -187,13 +218,13 @@ async def story(session, key):
         "related": []}
 
 
-async def request(session, path, *, method="GET", params=None, body=None, raw=False):
+async def request(session, path, *, method="GET", params=None, body=None, raw=False, community: str = "ai"):
     params = params or {}
     if method != "GET":
         raise HTTPException(405)
     match = re.fullmatch(r"/api/site/items/([A-Za-z0-9_-]+)(/original)?", path)
     if match:
-        return await article(session, match[1], original=bool(match[2]))
+        return await article(session, match[1], original=bool(match[2]), community=community)
     match = re.fullmatch(r"/api/site/stories/([A-Za-z0-9_-]+)(/followups)?", path)
     if match:
         result = await story(session, match[1])
@@ -203,14 +234,14 @@ async def request(session, path, *, method="GET", params=None, body=None, raw=Fa
         return await group_reports(session, match[1])
     if path.startswith("/api/site/reports/"):
         from app.services.news_reports import request as read_reports
-        return await read_reports(session, path.removeprefix("/api/site/reports/"))
+        return await read_reports(session, path.removeprefix("/api/site/reports/"), community=community)
     if path in {"/api/site/topics", "/api/site/hot"}:
         if path.endswith("topics"):
-            return {"items": [{"name": name, "slug": name} for name in await native_news.topics(session)]}
+            return {"items": [{"name": name, "slug": name} for name in await native_news.topics(session, community=community)]}
         return {"entries": [], "computedAt": utcnow()}
     if path == "/feed.xml":
         from app.services.news_reports import rss
-        return httpx.Response(200, content=await rss(), headers={"content-type": "application/rss+xml"})
+        return httpx.Response(200, content=await rss(community=community), headers={"content-type": "application/rss+xml"})
     if path == "/api/img-proxy":
         from app.services.news_media import image
         return await image(session, params)

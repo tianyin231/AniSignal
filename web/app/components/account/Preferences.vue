@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { communityClasses } from '~/composables/useGameSection'
+import { communityClasses, communityDisplayLabel } from '~/composables/useGameSection'
 import { apiErrorDetail } from '~/utils/api-errors'
 
 // 个人降噪：限定分区 + 排除词，作用于关注流、每日早报与 AI 摘要邮件。
@@ -7,7 +7,7 @@ const emit = defineEmits<{ saved: [] }>()
 interface Preferences { communities: string[], exclude_keywords: string[] }
 const { communities: activeCommunities } = useGameSection()
 const games = computed(() =>
-  activeCommunities.value.map(game => ({ ...game, label: game.key === 'ai' ? 'AI 快讯' : game.label, dot: communityClasses(game.color).dot })),
+  activeCommunities.value.map(game => ({ ...game, label: communityDisplayLabel(game), dot: communityClasses(game.color).dot })),
 )
 const selected = ref<string[]>([])
 const excludedText = ref('')

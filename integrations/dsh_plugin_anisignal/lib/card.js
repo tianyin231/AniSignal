@@ -15,6 +15,7 @@ const COMMUNITY_COLORS = {
   endfield: '#4d6b57',
   zzz: '#d4652f',
   ai: '#387861',
+  galgame: '#7c5cbf',
 };
 
 const FALLBACK_LABELS = {
@@ -26,6 +27,7 @@ const FALLBACK_LABELS = {
   endfield: '终末地',
   zzz: '绝区零',
   ai: 'AI',
+  galgame: 'Galgame 快讯',
 };
 
 const FONT_CANDIDATES = [
@@ -215,9 +217,15 @@ export function buildBriefCardSvg(brief = {}, { detailHint = '' } = {}) {
   const muted = '#63766f';
   const aiAccent = '#2f6f9f';
   const rumorAccent = '#b45309';
-  const headerAccent = compactNews ? aiAccent : green;
+  const compactCommunities = new Set(items.map(it => String(it?.community || '')).filter(Boolean));
+  const singleCompact = compactCommunities.size === 1 ? [...compactCommunities][0] : '';
+  const compactAccent = singleCompact && singleCompact !== 'ai'
+    ? (COMMUNITY_COLORS[singleCompact] || aiAccent)
+    : aiAccent;
+  const compactLabel = String(brief?.title || 'AI 快讯').trim() || 'AI 快讯';
+  const headerAccent = compactNews ? compactAccent : green;
   const datePart = String(brief?.date || '').split(' ')[0] || '';
-  const subtitleTitle = compactNews ? `AI 快讯 · ${items.length} 条` : (brief?.title || '今日速报');
+  const subtitleTitle = compactNews ? `${compactLabel} · ${items.length} 条` : (brief?.title || '今日速报');
   const subtitle = `${subtitleTitle}  /  ${datePart ? `${datePart} · ` : ''}北京时间`;
 
   const blocks = [];
@@ -225,11 +233,11 @@ export function buildBriefCardSvg(brief = {}, { detailHint = '' } = {}) {
     items.forEach((item, idx) => {
       const y = 160 + idx * rowHeight;
       const isRumor = item?.news?.kind === 'rumor';
-      const accent = isRumor ? rumorAccent : aiAccent;
-      const source = String(item?.source_label || item?.source || 'AI 快讯');
+      const accent = isRumor ? rumorAccent : compactAccent;
+      const source = String(item?.source_label || item?.source || compactLabel);
       const meta = isRumor ? `待核实 · ${source}` : source;
       const when = String(item?.published_label || '').replace(/^发布：/, '').trim();
-      const titleLines = wrapCardLines(item?.title || 'AI 快讯', 760, 27, 2);
+      const titleLines = wrapCardLines(item?.title || compactLabel, 760, 27, 2);
 
       blocks.push(
         `<line x1="52" y1="${y - 6}" x2="908" y2="${y - 6}" stroke="#e7ebe3" stroke-width="2" />`,
@@ -252,7 +260,7 @@ export function buildBriefCardSvg(brief = {}, { detailHint = '' } = {}) {
     const footerLeft = [omitted > 0 ? `另有 ${omitted} 条未列出` : '', detailHint].filter(Boolean).join(' · ');
     if (footerLeft) {
       blocks.push(
-        `<text x="54" y="${height - 43}" font-size="21" fill="${aiAccent}">${escapeXml(footerLeft)}</text>`,
+        `<text x="54" y="${height - 43}" font-size="21" fill="${compactAccent}">${escapeXml(footerLeft)}</text>`,
       );
     }
     blocks.push(

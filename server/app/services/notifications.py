@@ -739,15 +739,34 @@ async def _load_delivery_edition_news(
     start_at: datetime,
     end_at: datetime,
 ) -> list[dict]:
-    if preferences.get("communities") and "ai" not in preferences["communities"]:
+    from app.communities import news_community_keys
+
+    wanted = set(preferences.get("communities") or ())
+    news_keys = [key for key in news_community_keys() if not wanted or key in wanted]
+    if not news_keys:
         return []
     from app.services.ai_news import load_bot_news
     from app.services.news_publication import edition_bot_items
 
-    edition = await edition_bot_items(session, now=end_at + timedelta(minutes=10)) if delivery.kind == "morning" else None
-    news = edition if edition is not None else await load_bot_news(
-        session, None if delivery.kind == "morning" else keywords, start_at, end_at
-    )
+    news: list[dict] = []
+    for news_key in news_keys:
+        edition = (
+            await edition_bot_items(session, now=end_at + timedelta(minutes=10), community=news_key)
+            if delivery.kind == "morning"
+            else None
+        )
+        if edition is not None:
+            news.extend(edition)
+        else:
+            news.extend(
+                await load_bot_news(
+                    session,
+                    None if delivery.kind == "morning" else keywords,
+                    start_at,
+                    end_at,
+                    communities=(news_key,),
+                )
+            )
     excluded = [word.casefold() for word in preferences.get("exclude_keywords", [])]
     return [
         item

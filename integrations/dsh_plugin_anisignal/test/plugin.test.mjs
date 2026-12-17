@@ -669,4 +669,18 @@ test('v1.18.1 parity: calendar {items} fallback, newline trim, and compact AI ne
   assert.ok(svg.includes('AI 快讯 · 2 条'));
   assert.ok(svg.includes('待核实 · X @demo'));
   assert.ok(svg.includes('另有 4 条未列出'));
+
+  const galBrief = {
+    mode: 'updates',
+    compact_news: true,
+    title: 'Galgame 快讯',
+    date: '12/17',
+    items: [
+      { community: 'galgame', title: '作品甲官中发售', source_label: 'VNDB · 官方中文', published_label: '发布：12/17 10:00', news: { kind: 'report' } },
+      { community: 'galgame', title: '作品乙汉化补丁发布', source_label: 'VNDB · 民间汉化', published_label: '发布：12/17 09:30', news: { kind: 'report' } },
+    ],
+  };
+  const galSvg = buildBriefCardSvg(galBrief);
+  assert.ok(galSvg.includes('Galgame 快讯 · 2 条'));
+  assert.ok(galSvg.includes('#7c5cbf'));
 });

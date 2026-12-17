@@ -252,8 +252,10 @@ async def set_content_visibility(
     from app.services.fulfillment import capture_content_fulfillment
 
     snapshots = await capture_content_fulfillment(session, content_id)
+    from app.communities import get_community
+
     raw.hidden = bool(body.get("hidden"))
-    if raw.community == "ai":
+    if get_community(raw.community).domain == "news":
         session.add(
             NewsArchive(
                 kind="visibility",

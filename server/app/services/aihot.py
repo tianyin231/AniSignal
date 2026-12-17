@@ -24,40 +24,45 @@ def public_media(value):
     return value
 
 
-async def request(path: str, *, method="GET", params=None, body=None, raw=False, missing_ok=False):
+async def request(
+    path: str, *, method="GET", params=None, body=None, raw=False, missing_ok=False, community: str = "ai"
+):
     from app.services import native_news
 
-    result = await native_news.request(path, method=method, params=params, body=body, raw=raw, missing_ok=missing_ok)
+    result = await native_news.request(
+        path, method=method, params=params, body=body, raw=raw, missing_ok=missing_ok, community=community
+    )
     return result if raw or result is None else public_media(result)
 
 
-async def sources():
+async def sources(*, community: str = "ai"):
     from app.services import native_news
 
-    return await native_news.sources()
+    return await native_news.sources(community=community)
 
 
 async def feed(*, q="", topic="", kind="all", hours=168, sort="time", selected=False, limit=20, offset=0,
-               exclude_platforms=(), include_stats=False):
+               exclude_platforms=(), include_stats=False, community: str = "ai"):
     from app.services import native_news
 
     return await native_news.feed(
         q=q, topic=topic, kind=kind, hours=hours, sort=sort, selected=selected,
         limit=limit, offset=offset, exclude_platforms=exclude_platforms, include_stats=include_stats,
+        community=community,
     )
 
 
-async def feed_stats(*, exclude_platforms=()):
+async def feed_stats(*, exclude_platforms=(), community: str = "ai"):
     from app.services import native_news
 
-    return await native_news.feed_stats(exclude_platforms=exclude_platforms)
+    return await native_news.feed_stats(exclude_platforms=exclude_platforms, community=community)
 
 
-async def edition(day=None):
+async def edition(day=None, *, community: str = "ai"):
     if day:
-        report = await request(f"/api/site/reports/daily/{day}", missing_ok=True)
+        report = await request(f"/api/site/reports/daily/{day}", missing_ok=True, community=community)
     else:
-        latest = await request("/api/site/reports/daily/latest-page")
+        latest = await request("/api/site/reports/daily/latest-page", community=community)
         report = latest.get("report")
     if not report:
         return {"day": None, "items": [], "engine": "anisignal"}
@@ -75,7 +80,7 @@ async def edition(day=None):
         seen.add(fact)
         items.append({
             "id": "aihot:" + cid,
-            "path": "/ai/items/" + cid,
+            "path": f"/{community}/items/" + cid,
             "headline": citation["title"],
             "summary": citation.get("summary") or "",
             "sources": [{"source_name": citation.get("sourceName"), "url": citation.get("sourceUrl")}],
@@ -86,16 +91,18 @@ async def edition(day=None):
         "day": report["key"],
         "created_at": report.get("generatedAt"),
         "items": items,
-        "path": "/ai/reports/daily/" + report["key"],
+        "path": f"/{community}/reports/daily/" + report["key"],
         "report": report,
         "engine": "anisignal",
     }
 
 
-async def bot_items(keywords, start_at, end_at, *, collected_after=None, all_matches=False):
+async def bot_items(keywords, start_at, end_at, *, collected_after=None, all_matches=False, communities=None):
     from app.services import native_news
 
-    return await native_news.bot_items(keywords, start_at, end_at, collected_after=collected_after, all_matches=all_matches)
+    return await native_news.bot_items(
+        keywords, start_at, end_at, collected_after=collected_after, all_matches=all_matches, communities=communities
+    )
 
 
 async def validate_bot_items(items):

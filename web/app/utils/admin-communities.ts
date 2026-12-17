@@ -20,6 +20,7 @@ export const ADMIN_COMMUNITIES = [
   { key: 'nikke', label: 'NIKKE', short: 'NIKKE', color: 'orange' },
   { key: 'infinitynikki', label: '无限暖暖', short: '暖暖', color: 'violet' },
   { key: 'ai', label: 'AI', short: 'AI', color: 'teal' },
+  { key: 'galgame', label: 'Galgame', short: 'Gal', color: 'violet' },
 ] as const
 
 export const ADMIN_COMMUNITY_LABELS: Record<string, string> = Object.fromEntries(
@@ -57,6 +58,7 @@ export const ADMIN_COMMUNITY_BADGE: Record<string, string> = {
   nikke: COLOR_BADGES.orange!,
   infinitynikki: COLOR_BADGES.violet!,
   ai: COLOR_BADGES.teal!,
+  galgame: COLOR_BADGES.violet!,
 }
 
 export function useAdminCommunities() {
@@ -72,7 +74,7 @@ export function useAdminCommunities() {
       label: c.label,
       en: c.key,
       color: c.color,
-      domain: c.key === 'ai' ? 'news' : 'game',
+      domain: (c.key === 'ai' || c.key === 'galgame') ? 'news' : 'game',
       platforms: [],
       active: true,
       builtin: true,

@@ -34,6 +34,7 @@ from app.collectors.x import XCollector
 from app.collectors.xiaoheihe import XIAOHEIHE_MIN_INTERVAL_SECONDS, XiaoheiheCollector
 from app.collectors.steam import SteamCollector
 from app.collectors.game_official import GameOfficialCollector
+from app.collectors.vndb import VndbCollector
 from app.config import get_settings
 from app.db import SessionLocal
 from app.models import CollectRun, CollectTarget, Platform, Product, RawContent, RunStatus, Source
@@ -107,6 +108,7 @@ _COLLECTORS = {
     "xiaoheihe": XiaoheiheCollector,
     "steam": SteamCollector,
     "game_official": GameOfficialCollector,
+    "vndb": VndbCollector,
     "kuro_cn": lambda: KuroCollector(Platform.KURO_CN),
     "kuro_global": lambda: KuroCollector(Platform.KURO_GLOBAL),
 }
@@ -203,7 +205,9 @@ def _filter_youtube_game_items(
 
 def _filter_news_items(items: list[dict], target: CollectTarget, co_terms: list[str]) -> list[dict]:
     from app.services.ai_news import is_news_candidate
+    from app.services.news_profiles import get_news_profile
 
+    profile = get_news_profile(target.community)
     kept = []
     for item in items:
         if target.platform == "x":
@@ -211,7 +215,9 @@ def _filter_news_items(items: list[dict], target: CollectTarget, co_terms: list[
             body = str(item.get("text") or "").casefold()
             if co_terms and not any(term.casefold() in body for term in co_terms):
                 continue
-        elif target.platform not in ("rss", "web_page", "github") and not is_news_candidate(str(item.get("title") or "")):
+        elif target.platform not in profile.structured_platforms and not is_news_candidate(
+            str(item.get("title") or ""), target.community
+        ):
             continue
         item["_matched_keywords"] = [target.target_value]
         kept.append(item)
@@ -429,7 +435,7 @@ async def _configure_collector_for_target(
 ) -> None:
     if isinstance(collector, RssCollector):
         collector.source_config = {**(target.config or {}), "name": target.display_name, "feed_url": target.target_value}
-    elif isinstance(collector, (WebPageCollector, GithubCollector)):
+    elif isinstance(collector, (WebPageCollector, GithubCollector, VndbCollector)):
         collector.source_config = {
             **(target.config or {}),
             "name": target.display_name,
@@ -636,8 +642,11 @@ async def _enqueue_feed_and_news_jobs(
         from app.services.ai_news import pending_news_ids
 
         # 审核服务临时失败后，下轮仍能补审未完成的候选。
-        external_ids = [str(item.get("bvid") or item.get("id") or "") for item in fetch_items]
-        pending_ids = await pending_news_ids(session, external_ids=external_ids)
+        external_ids = [
+            str(item.get("external_id") or item.get("bvid") or item.get("id") or "")
+            for item in fetch_items
+        ]
+        pending_ids = await pending_news_ids(session, external_ids=external_ids, community=target.community)
         if pending_ids:
             await enqueue_review_jobs(redis, pending_ids)
     if domain == "feed" and stats.touched_content_ids:

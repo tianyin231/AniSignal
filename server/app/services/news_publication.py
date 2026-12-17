@@ -8,11 +8,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.clock import utcnow
+from app.communities import news_community_keys
 from app.models import CollectTarget, Evidence, NewsArchive, NewsEdition
 from app.services.editorial_calls import fingerprint, get_policy
 from app.services.ai_news import news_review_identity, news_window_counts, reference_links
-from app.services.news_editorial import SCORE_VERSION, first_party, load_news_records, representative
+from app.services.news_editorial import first_party, load_news_records, representative
 from app.services.news_import import date
+from app.services.news_profiles import get_news_profile
 
 EDITION_VERSION = "news-daily-v1"
 
@@ -27,13 +29,15 @@ def available(row, now=None, *, listed=True):
         and (not imported.get("selected") or bool(release and release <= now)))
 
 
-async def resolve_article(session, key, *, require_news=False):
+async def resolve_article(session, key, *, require_news=False, community: str | None = None):
     alias = await session.get(NewsArchive, ("article", key))
     match = re.fullmatch(r"(?:as|content)-(\d+)", key)
     rid = alias.raw_content_id if alias else int(match[1]) if match else None
     if rid is None:
         raise HTTPException(404, "资讯不存在")
-    rows = await load_news_records(session, content_ids=[rid], include_archived=not require_news)
+    rows = await load_news_records(
+        session, content_ids=[rid], include_archived=not require_news, community=community
+    )
     if not rows or not available(rows[0], listed=require_news):
         raise HTTPException(404, "资讯已撤下或尚未发布")
     return rows[0], alias
@@ -87,14 +91,15 @@ def selected_score(row, policy):
     threshold = policy["first_party_threshold" if first_party(row) else "media_threshold"]
     if not policy["score_enabled"]:
         return row.review.quality_score, row.current and row.review.quality_score >= threshold
-    if value.get("prompt_version") != SCORE_VERSION or len(scores) != 2:
+    expected_version = get_news_profile(row.raw.community).score_version
+    if value.get("prompt_version") != expected_version or len(scores) != 2:
         return None, False
     return sum(scores) // 2, sum(scores) >= threshold * 2
 
 
-async def visible_records(session, *, now=None, days=30, load_body=True):
+async def visible_records(session, *, now=None, days=30, load_body=True, community: str = "ai"):
     records = await load_news_records(session, since=(now or utcnow()) - timedelta(days=days),
-        until=(now or utcnow()) + timedelta(microseconds=1), load_body=load_body)
+        until=(now or utcnow()) + timedelta(microseconds=1), load_body=load_body, community=community)
     excluded = set(await session.scalars(select(Evidence.raw_content_id).where(Evidence.role == "excluded")))
     return [row for row in records if available(row, now) and row.raw.id not in excluded
         and not (row.current and row.event and not row.event.is_active)]
@@ -178,20 +183,22 @@ def _story_pools(records, exclude_platforms):
     return pools
 
 
-async def story_news_stats(session, *, exclude_platforms=()):
+async def story_news_stats(session, *, exclude_platforms=(), community: str = "ai"):
     now = utcnow()
-    records = await visible_records(session, now=now, load_body=False)
+    records = await visible_records(session, now=now, load_body=False, community=community)
     pools = _story_pools(records, exclude_platforms)
     return news_window_counts((max(row.published_at for row in rows) for rows in pools.values()), now)
 
 
 async def list_stories(session, *, q="", topic="", kind="all", hours=168, sort="time", selected=False, now=None,
-                       exclude_platforms=()):
+                       exclude_platforms=(), community: str = "ai"):
     now = now or utcnow()
     policy = await get_policy(session)
-    records = await visible_records(session, now=now, days=max(30, (hours + 23) // 24))
+    records = await visible_records(session, now=now, days=max(30, (hours + 23) // 24), community=community)
     pools = _story_pools(records, exclude_platforms)
-    targets = list(await session.scalars(select(CollectTarget).where(CollectTarget.community == "ai", CollectTarget.enabled.is_(True))))
+    targets = list(await session.scalars(select(CollectTarget).where(
+        CollectTarget.community == community, CollectTarget.enabled.is_(True)
+    )))
     complete = bool(targets) and all(
         t.last_success_at and not t.consecutive_failures
         and t.last_success_at >= now - timedelta(minutes=max(90, t.interval_minutes * 3))
@@ -237,20 +244,21 @@ async def list_stories(session, *, q="", topic="", kind="all", hours=168, sort="
     return result
 
 
-async def compose_news_edition(session, *, now=None):
+async def compose_news_edition(session, *, now=None, community: str = "ai"):
     """北京时间 08:00 出刊，沿用 07:50 截稿；已出刊只读取，不重写。"""
     now = now or utcnow()
     local = now + timedelta(hours=8)
     day = local.date() if local.hour >= 8 else (local - timedelta(days=1)).date()
-    existing = await session.scalar(select(NewsEdition).where(NewsEdition.community == "ai", NewsEdition.day == day))
+    existing = await session.scalar(select(NewsEdition).where(NewsEdition.community == community, NewsEdition.day == day))
     if existing:
         return existing
     end = datetime.combine(day, time(7, 50)) - timedelta(hours=8)
     start = end - timedelta(days=1)
-    records = await visible_records(session, now=now)
+    records = await visible_records(session, now=now, community=community)
     policy = await get_policy(session)
     if not policy["enabled"]:
         return None
+    expected_score_version = get_news_profile(community).score_version
     eligible = []
     for record in records:
         if not record.current or not record.event or record.grouping.relation == "ROUNDUP":
@@ -258,7 +266,7 @@ async def compose_news_edition(session, *, now=None):
         available_at = max(record.published_at, record.review.updated_at, record.grouping.created_at)
         if policy["score_enabled"]:
             selection = record.news.get("selection") or {}
-            if selection.get("prompt_version") != SCORE_VERSION:
+            if selection.get("prompt_version") != expected_score_version:
                 continue
             if selection.get("scored_at"):
                 available_at = max(available_at, datetime.fromisoformat(selection["scored_at"]))
@@ -267,7 +275,7 @@ async def compose_news_edition(session, *, now=None):
     if not eligible:
         return None
     history = list(await session.scalars(select(NewsEdition).where(
-        NewsEdition.community == "ai", NewsEdition.day < day, NewsEdition.day >= day - timedelta(days=7))))
+        NewsEdition.community == community, NewsEdition.day < day, NewsEdition.day >= day - timedelta(days=7))))
     used = {eid for issue in history for item in issue.content.get("items", []) for eid in item["event_ids"]}
     occurrences = {}
     for record in eligible:
@@ -290,24 +298,34 @@ async def compose_news_edition(session, *, now=None):
     # 时间由 JSON 编码保存为 ISO；公开时仍重新核对引用是否可见、版本是否匹配。
     import json
     content = json.loads(json.dumps({"items": items[:12]}, ensure_ascii=False, default=str))
-    issue = NewsEdition(community="ai", day=day, content=content, rule_version=EDITION_VERSION)
+    issue = NewsEdition(community=community, day=day, content=content, rule_version=EDITION_VERSION)
     session.add(issue)
     try:
         await session.commit()
     except IntegrityError:
         await session.rollback()
-        issue = await session.scalar(select(NewsEdition).where(NewsEdition.community == "ai", NewsEdition.day == day))
+        issue = await session.scalar(select(NewsEdition).where(NewsEdition.community == community, NewsEdition.day == day))
     return issue
 
 
-async def read_news_edition(session, *, day=None):
-    query = select(NewsEdition).where(NewsEdition.community == "ai")
+async def compose_all_news_editions(session, *, now=None) -> dict[str, str | None]:
+    result: dict[str, str | None] = {}
+    for community in news_community_keys():
+        issue = await compose_news_edition(session, now=now, community=community)
+        result[community] = str(issue.day) if issue else None
+    return result
+
+
+async def read_news_edition(session, *, day=None, community: str = "ai"):
+    query = select(NewsEdition).where(NewsEdition.community == community)
     if day:
         query = query.where(NewsEdition.day == day)
     issue = await session.scalar(query.order_by(NewsEdition.day.desc()).limit(1))
     if issue is None:
         return {"day": None, "items": []}
-    records = await visible_records(session, days=max(30, (utcnow().date() - issue.day).days + 31))
+    records = await visible_records(
+        session, days=max(30, (utcnow().date() - issue.day).days + 31), community=community
+    )
     versions = {str(r.raw.id): [r.raw.content_hash, r.version.version, fingerprint(news_review_identity(r.news))] for r in records}
     current_events = {r.raw.id: r.grouping.event_id for r in records if r.current and r.grouping.event_id}
     items = []
@@ -326,17 +344,17 @@ async def read_news_edition(session, *, day=None):
     return {"day": issue.day, "created_at": issue.created_at, "items": items}
 
 
-async def edition_bot_items(session, *, now=None, keywords=None):
+async def edition_bot_items(session, *, now=None, keywords=None, community: str = "ai"):
     """邮件和机器人复用同一期已编排内容；没有当期刊物时允许原通道降级。"""
     from app.services.ai_news import load_bot_news
     from app.services import aihot
 
     if aihot.enabled():
         now = now or utcnow()
-        issue = await aihot.edition((now + timedelta(hours=8)).date())
+        issue = await aihot.edition((now + timedelta(hours=8)).date(), community=community)
         if not issue["day"]:
             return None
-        pool = await aihot.bot_items(keywords, now - timedelta(days=30), now)
+        pool = await aihot.bot_items(keywords, now - timedelta(days=30), now, communities=(community,))
         by_id = {item["id"]: item for item in pool}
         return [{**by_id[entry["id"]], "title": entry["headline"], "summary": entry["summary"],
             "key_points": [entry["summary"]], "edition_day": issue["day"],
@@ -344,10 +362,12 @@ async def edition_bot_items(session, *, now=None, keywords=None):
             for entry in issue["items"] if entry["id"] in by_id]
 
     now = now or utcnow()
-    issue = await read_news_edition(session, day=(now + timedelta(hours=8)).date())
+    issue = await read_news_edition(session, day=(now + timedelta(hours=8)).date(), community=community)
     if issue["day"] is None:
         return None
-    pool = await load_bot_news(session, keywords, now - timedelta(days=30), now, collapse=False)
+    pool = await load_bot_news(
+        session, keywords, now - timedelta(days=30), now, collapse=False, communities=(community,)
+    )
     by_id = {item["id"]: item for item in pool}
     result = []
     for entry in issue["items"]:

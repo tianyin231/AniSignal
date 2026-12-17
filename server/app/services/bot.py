@@ -144,11 +144,14 @@ async def load_target_candidates(session, target, keywords, start_at, end_at, *,
     candidates = await load_candidates(session, keywords, start_at, end_at,
         preferences={"communities": games, "exclude_keywords": target.config.get("exclude_keywords", [])}, collected_after=collected_after, text_limit=None,
         extra_conditions=conditions, all_matches=all_matches) if games else []
-    if any(COMMUNITIES[key].domain == "news" for key in selected):
+    news_communities = [key for key in selected if COMMUNITIES[key].domain == "news"]
+    if news_communities:
         from app.services.ai_news import load_bot_news
 
-        candidates += await load_bot_news(session, keywords, start_at, end_at, collected_after=collected_after,
-                                          collapse=not all_matches, all_matches=all_matches)
+        candidates += await load_bot_news(
+            session, keywords, start_at, end_at, collected_after=collected_after,
+            collapse=not all_matches, all_matches=all_matches, communities=news_communities,
+        )
     if channels:
         from app.services import bot_products
         candidates = await bot_channels.annotate_candidates(session, candidates)
@@ -450,12 +453,16 @@ async def _load_digest_supplements(
         {**c, "is_supplement": True} for c in supplements
         if c.get("published_at") and c["collected_at"] < now and c["identity"] == "official"
     )
-    if any(COMMUNITIES[key].domain == "news" for key in selected):
+    news_communities = [key for key in selected if COMMUNITIES[key].domain == "news"]
+    if news_communities:
         from app.services.news_publication import edition_bot_items
 
-        edition = await edition_bot_items(session, now=now, keywords=keywords)
-        if edition is not None:
-            filtered = [c for c in filtered if not c.get("news")] + edition
+        for news_key in news_communities:
+            edition = await edition_bot_items(session, now=now, keywords=keywords, community=news_key)
+            if edition is not None:
+                filtered = [
+                    c for c in filtered if not (c.get("news") and c.get("community") == news_key)
+                ] + edition
     return filtered
 
 
@@ -1050,7 +1057,7 @@ async def _filter_news_delivery_items(
     else:
         native_approved = set()
 
-    query = (await approved_news_query(session)).where(
+    query = (await approved_news_query(session, community=None)).where(
         RawContent.id.in_([item["id"] for item in usable if isinstance(item["id"], int)])
     )
     approved = {raw.id: review.news for raw, _ver, _src, review in (await session.execute(query)).all()}

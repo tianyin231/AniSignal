@@ -326,20 +326,28 @@ def _format_search_delivery(
     if not deduped:
         return "", 0
 
+    def _news_kind_label(entry: dict, *, rumor: bool) -> str:
+        comm = str(entry.get("community") or "ai").strip().lower()
+        base = "Galgame" if comm == "galgame" else ("AI" if comm == "ai" else str(entry.get("community_label") or comm))
+        return f"{base} {'传闻' if rumor else '快讯'}"
+
     all_news = len(deduped) > 1 and all(
-        isinstance(item.get("news"), dict) or item.get("community") == "ai" for item in deduped
+        isinstance(item.get("news"), dict) or item.get("community") in ("ai", "galgame") for item in deduped
     )
-    blocks: list[str] = [f"AI 快讯 · {len(deduped)} 条"] if all_news else []
+    news_communities = {str(item.get("community") or "ai").strip().lower() for item in deduped} if all_news else set()
+    single_news_comm = all_news and len(news_communities) == 1
+    batch_title = _news_kind_label(deduped[0], rumor=False) if single_news_comm else "情报快讯"
+    blocks: list[str] = [f"{batch_title} · {len(deduped)} 条"] if all_news else []
     for idx, item in enumerate(deduped, 1):
         title = _clean_delivery_title(item.get("title")) or "未命名资讯"
         summary = _clean_delivery_summary(item.get("summary"), title)
-        is_news = isinstance(item.get("news"), dict) or item.get("community") == "ai"
+        is_news = isinstance(item.get("news"), dict) or item.get("community") in ("ai", "galgame")
         is_rumor = isinstance(item.get("news"), dict) and item["news"].get("kind") == "rumor"
         if is_news:
-            if all_news:
+            if single_news_comm:
                 headline = f"[传闻] {title}" if is_rumor else title
             else:
-                headline = f"[{'AI 传闻' if is_rumor else 'AI 快讯'}] {title}"
+                headline = f"[{_news_kind_label(item, rumor=is_rumor)}] {title}"
         else:
             comm_label = str(item.get("community_label") or "").strip()
             if comm_label and comm_label != "定制订阅" and comm_label not in title[: len(comm_label) + 4]:

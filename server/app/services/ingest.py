@@ -37,6 +37,7 @@ from app.parsers.rss import PARSER_VERSION as RSS_PARSER_VERSION, parse_item as 
 from app.parsers.web_page import PARSER_VERSION as WEB_PAGE_PARSER_VERSION, parse_page as parse_web_page
 from app.parsers.github import PARSER_VERSION as GITHUB_PARSER_VERSION, parse_github_item
 from app.parsers.game_official import PARSER_VERSION as GAME_OFFICIAL_PARSER_VERSION, parse_notice as parse_game_notice
+from app.parsers.vndb import PARSER_VERSION as VNDB_PARSER_VERSION, parse_release as parse_vndb_release
 from app.collectors.nikke import parse_notice as parse_nikke_notice
 from app.schemas.content import NormalizedContent
 from app.services.classify import classify_content, load_rules
@@ -81,6 +82,7 @@ PARSERS: dict[str, tuple] = {
     "github_releases": (parse_github_item, GITHUB_PARSER_VERSION),
     "github_trending": (parse_github_item, GITHUB_PARSER_VERSION),
     "game_official_notices": (parse_game_notice, GAME_OFFICIAL_PARSER_VERSION),
+    "vndb_releases": (parse_vndb_release, VNDB_PARSER_VERSION),
     "nikke_notices": (parse_nikke_notice, "1"),
     "custom_source_archive": (parse_custom_archive, "1"),
 }
@@ -111,6 +113,8 @@ def target_source_external_id(platform: str, target_value: str) -> str:
         return target_value.strip().removeprefix("@").lower()
     if platform == "github":
         return target_value.strip().lower()
+    if platform == "vndb":
+        return f"vndb:{target_value.strip().lower()}"
     return target_value
 
 

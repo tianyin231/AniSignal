@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 
-VERSION = "1.18.1"
+VERSION = "1.18.2"
 PLUGIN_ID = "tianyin231.anisignal"
 UMO_PATTERN = re.compile(r"^[^:\s]+:(FriendMessage|GroupMessage):[^:\s]+$")
 TIME_PATTERN = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -37,6 +37,7 @@ KNOWN_COMMUNITIES: list[dict[str, str]] = [
     {"id": "infinitynikki", "label": "无限暖暖"},
     {"id": "xiaoheihe", "label": "小黑盒"},
     {"id": "ai", "label": "AI"},
+    {"id": "galgame", "label": "Galgame"},
 ]
 
 KNOWN_COMMUNITY_LABELS: dict[str, str] = {item["id"]: item["label"] for item in KNOWN_COMMUNITIES}
@@ -127,8 +128,8 @@ def default_channels_catalog() -> dict[str, str]:
     ]
     for item in KNOWN_COMMUNITIES:
         cid, label = item["id"], item["label"]
-        if cid == "ai":
-            out["ai:news"] = "AI · 快讯"
+        if cid in ("ai", "galgame"):
+            out[f"{cid}:news"] = f"{label} · 快讯"
             continue
         if cid == "xiaoheihe":
             out["xiaoheihe:official:xiaoheihe"] = "小黑盒 · 官方 · 小黑盒"

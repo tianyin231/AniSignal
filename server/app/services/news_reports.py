@@ -7,46 +7,49 @@ from xml.etree.ElementTree import Element, SubElement, tostring
 from fastapi import HTTPException
 from sqlalchemy import select
 
+from app.communities import get_community
 from app.config import get_settings
 from app.models import NewsArchive, NewsEdition
 from app.services import native_news
 from app.services.news_publication import resolve_article
 
 
-async def _catalog(session, kind, *, counts=False):
+async def _catalog(session, kind, *, counts=False, community: str = "ai"):
     if kind not in {"daily", "weekly", "monthly"}:
         raise HTTPException(404)
-    # 详情只需期号和相邻日期。目录计数沿用历史刊物优先的规则，无需解析文章别名。
-    columns = [NewsArchive.key]
-    if counts:
-        columns.append(NewsArchive.payload)
-    rows = await session.execute(select(*columns).where(
-        NewsArchive.kind == "report", NewsArchive.key.startswith(kind + "/")))
     result = {}
-    for row in rows:
-        content = row.payload["content"] if counts else {}
-        result[row.key.split("/", 1)[1]] = (
-            sum(len(v.get("items", [])) for v in content.get("sections", []))
-            + len(content.get("highlights", [])) + len(content.get("flashes", []))
-        )
+    if community == "ai":
+        # 详情只需期号和相邻日期。目录计数沿用历史刊物优先的规则，无需解析文章别名。
+        columns = [NewsArchive.key]
+        if counts:
+            columns.append(NewsArchive.payload)
+        rows = await session.execute(select(*columns).where(
+            NewsArchive.kind == "report", NewsArchive.key.startswith(kind + "/")))
+        for row in rows:
+            content = row.payload["content"] if counts else {}
+            result[row.key.split("/", 1)[1]] = (
+                sum(len(v.get("items", [])) for v in content.get("sections", []))
+                + len(content.get("highlights", [])) + len(content.get("flashes", []))
+            )
     if kind == "daily":
         columns = [NewsEdition.day]
         if counts:
             columns.append(NewsEdition.content)
-        for row in await session.execute(select(*columns).where(NewsEdition.community == "ai")):
+        for row in await session.execute(select(*columns).where(NewsEdition.community == community)):
             result.setdefault(str(row.day), len(row.content.get("items", [])) if counts else 0)
     return result
 
 
-async def _issue(session, kind, key):
-    archived = await session.scalar(select(NewsArchive.payload).where(
-        NewsArchive.kind == "report", NewsArchive.key == f"{kind}/{key}"))
-    if archived is not None:
-        return archived
+async def _issue(session, kind, key, *, community: str = "ai"):
+    if community == "ai":
+        archived = await session.scalar(select(NewsArchive.payload).where(
+            NewsArchive.kind == "report", NewsArchive.key == f"{kind}/{key}"))
+        if archived is not None:
+            return archived
     if kind != "daily":
         raise HTTPException(404, "本期尚未发布")
     row = await session.scalar(select(NewsEdition).where(
-        NewsEdition.community == "ai", NewsEdition.day == date.fromisoformat(key)))
+        NewsEdition.community == community, NewsEdition.day == date.fromisoformat(key)))
     if row is None:
         raise HTTPException(404, "本期尚未发布")
     items = row.content.get("items", [])
@@ -99,15 +102,15 @@ def _distinct_citations(items):
     return selected
 
 
-async def report(session, kind, key):
-    keys = sorted(await _catalog(session, kind))
+async def report(session, kind, key, *, community: str = "ai"):
+    keys = sorted(await _catalog(session, kind, community=community))
     if key == "latest-page":
         if not keys:
             return None
         key = keys[-1]
     if key not in keys:
         raise HTTPException(404, "本期尚未发布")
-    row = await _issue(session, kind, key)
+    row = await _issue(session, kind, key, community=community)
     content = deepcopy(row["content"])
     sections = [{**section, "items": _distinct_citations([await citation(session, item) for item in section.get("items", [])])}
         for section in content.get("sections", [])]
@@ -119,34 +122,37 @@ async def report(session, kind, key):
         lead = None
     index = keys.index(key)
     label = {"daily": "日报", "weekly": "周报", "monthly": "月报"}[kind]
-    return {"kind": kind, "key": key, "title": f"AI {label} · {key}", "issueNumber": index + 1,
+    prefix = get_community(community).label
+    return {"kind": kind, "key": key, "title": f"{prefix} {label} · {key}", "issueNumber": index + 1,
         "generatedAt": row.get("generated_at") or row.get("created_at"), "lead": lead,
         "overview": content.get("overview"), "highlights": _distinct_citations([await citation(session, v) for v in content.get("highlights", [])]),
         "sections": sections, "flashes": _distinct_citations([await citation(session, v) for v in content.get("flashes", [])]),
         "prev": keys[index - 1] if index else None, "next": keys[index + 1] if index + 1 < len(keys) else None}
 
 
-async def request(session, path):
+async def request(session, path, *, community: str = "ai"):
     kind, _, key = path.partition("/")
     if key == "latest-page":
-        return {"report": await report(session, kind, key)}
+        return {"report": await report(session, kind, key, community=community)}
     if key:
-        return await report(session, kind, key)
-    counts = await _catalog(session, kind, counts=True)
+        return await report(session, kind, key, community=community)
+    counts = await _catalog(session, kind, counts=True, community=community)
     label = {"daily": "日报", "weekly": "周报", "monthly": "月报"}[kind]
-    return {"items": [{"key": key, "title": f"AI {label} · {key}",
+    prefix = get_community(community).label
+    return {"items": [{"key": key, "title": f"{prefix} {label} · {key}",
                        "issueNumber": index + 1, "count": counts[key]}
                       for index, key in reversed(list(enumerate(sorted(counts))))]}
 
 
-async def rss():
-    data = await native_news.feed(selected=True, limit=30)
+async def rss(*, community: str = "ai"):
+    data = await native_news.feed(selected=True, limit=30, community=community)
     base = get_settings().public_base_url.rstrip("/")
+    prefix = get_community(community).label
     root = Element("rss", version="2.0")
     channel = SubElement(root, "channel")
-    SubElement(channel, "title").text = "AniSignal · AI 精选"
-    SubElement(channel, "link").text = base + "/ai"
-    SubElement(channel, "description").text = "AI 资讯与来源"
+    SubElement(channel, "title").text = f"AniSignal · {prefix} 精选"
+    SubElement(channel, "link").text = f"{base}/{community}"
+    SubElement(channel, "description").text = f"{prefix} 资讯与来源"
     for item in data["items"]:
         entry = SubElement(channel, "item")
         SubElement(entry, "title").text = item["headline"]

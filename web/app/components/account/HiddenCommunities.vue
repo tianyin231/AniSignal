@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { EyeOff } from 'lucide-vue-next'
-import { communityClasses, HIDDEN_COMMUNITIES_COOKIE } from '~/composables/useGameSection'
+import { communityClasses, communityDisplayLabel, HIDDEN_COMMUNITIES_COOKIE } from '~/composables/useGameSection'
 import { apiErrorDetail } from '~/utils/api-errors'
 import { platformMeta, type Platform } from '~/utils/data'
 
@@ -10,11 +10,12 @@ interface Blocks { communities: string[], platforms: string[] }
 
 const { communities: activeCommunities } = useGameSection()
 const games = computed(() =>
-  activeCommunities.value.map(game => ({ ...game, label: game.key === 'ai' ? 'AI 快讯' : game.label, dot: communityClasses(game.color).dot })),
+  activeCommunities.value.map(game => ({ ...game, label: communityDisplayLabel(game), dot: communityClasses(game.color).dot })),
 )
 const PLATFORM_GROUPS = [
   { scope: 'game', label: '游戏分区', keys: ['bilibili', 'youtube', 'x', 'kuro', 'miyoushe', 'game_official', 'steam'] },
   { scope: 'ai', label: 'AI 快讯', keys: ['bilibili', 'x', 'rss'] },
+  { scope: 'galgame', label: 'Galgame 快讯', keys: ['vndb', 'rss', 'bilibili', 'x'] },
 ] as const
 const platformGroups = PLATFORM_GROUPS.map(group => ({
   ...group,
@@ -117,9 +118,9 @@ const chipClass = (on: boolean) => on ? 'border-ink/70 bg-chip font-semibold tex
 
       <fieldset :disabled="!ready || busy">
         <legend class="text-xs font-medium text-ink-2">来源平台</legend>
-        <p class="mt-0.5 text-xs leading-relaxed text-faint">游戏分区和 AI 快讯分开设置，所选平台的内容在各列表里都不再出现；内容库里点选该平台时仍可查看。AI 日报、周报不受影响。</p>
+        <p class="mt-0.5 text-xs leading-relaxed text-faint">游戏分区与快讯频道分开设置，所选平台的内容在各列表里都不再出现；内容库里点选该平台时仍可查看。日报、周报不受影响。</p>
         <div v-for="group in platformGroups" :key="group.scope" class="mt-2.5 sm:flex sm:items-start sm:gap-3">
-          <p class="text-xs text-muted sm:w-16 sm:shrink-0 sm:pt-[7px]">{{ group.label }}</p>
+          <p class="text-xs text-muted sm:w-24 sm:shrink-0 sm:pt-[7px]">{{ group.label }}</p>
           <div class="mt-1.5 flex flex-wrap gap-1.5 sm:mt-0">
             <button
               v-for="chip in group.chips"

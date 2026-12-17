@@ -37,6 +37,12 @@ BLOCKABLE_PLATFORMS: dict[str, dict[str, tuple[str, ...]]] = {
         "x": ("x",),
         "rss": ("rss",),
     },
+    "galgame": {
+        "vndb": ("vndb",),
+        "rss": ("rss",),
+        "bilibili": ("bilibili",),
+        "x": ("x",),
+    },
 }
 PLATFORM_TOKENS = tuple(f"{scope}:{key}" for scope, keys in BLOCKABLE_PLATFORMS.items() for key in keys)
 
@@ -68,20 +74,22 @@ class Blocks:
         """按请求视角裁剪：单个分区不应用分区屏蔽，也只保留该分区所属一组的平台。"""
         if is_all_community(community):
             return self
-        scope = AI_COMMUNITY if community == AI_COMMUNITY else "game"
+        scope = community if community in BLOCKABLE_PLATFORMS else "game"
         return Blocks((), tuple(t for t in self.platforms if t.startswith(scope + ":")))
 
     def raw_platforms(self, scope: str) -> tuple[str, ...]:
-        mapping = BLOCKABLE_PLATFORMS[scope]
+        mapping = BLOCKABLE_PLATFORMS.get(scope) or {}
         return tuple(raw for token in self.platforms if token.startswith(scope + ":")
-                     for raw in mapping[token.split(":", 1)[1]])
+                     for raw in mapping.get(token.split(":", 1)[1], ()))
 
     def platform_conditions(self, platform_column, community_column) -> list:
+        news_scopes = tuple(scope for scope in BLOCKABLE_PLATFORMS if scope != "game")
         conditions = []
-        if ai := self.raw_platforms(AI_COMMUNITY):
-            conditions.append(or_(community_column != AI_COMMUNITY, platform_column.notin_(ai)))
+        for scope in news_scopes:
+            if blocked := self.raw_platforms(scope):
+                conditions.append(or_(community_column != scope, platform_column.notin_(blocked)))
         if game := self.raw_platforms("game"):
-            conditions.append(or_(community_column == AI_COMMUNITY, platform_column.notin_(game)))
+            conditions.append(or_(community_column.in_(news_scopes), platform_column.notin_(game)))
         return conditions
 
 

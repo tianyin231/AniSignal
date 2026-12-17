@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { communityHomeTo, communityMeta } from '~/composables/useGameSection'
+import { communityHomeTo, communityMeta, newsRouteCommunity } from '~/composables/useGameSection'
 
 /**
  * 频道栏目导航。
@@ -24,11 +24,12 @@ watch(scope, revealActive, { flush: 'post' })
 
 const homeTo = computed(() => communityHomeTo(scope.value))
 const isTopic = computed(() => communityMeta(scope.value)?.domain === 'feed')
+const isNews = computed(() => communityMeta(scope.value)?.domain === 'news')
 const sourceOnly = computed(() => isTopic.value || props.sourceColumn
   || (scope.value === 'all' && !communities.value.some(c => c.domain === 'game')))
 
 const links = computed(() => [
-  { key: 'home', label: '总览', to: homeTo.value, active: route.path === '/' || route.path === '/ai' },
+  { key: 'home', label: '总览', to: homeTo.value, active: route.path === '/' || Boolean(newsRouteCommunity(route.path)) },
   ...[
     { path: '/official', label: '官方动态' },
     { path: '/columns', label: sourceOnly.value ? '来源专栏' : '版本专栏', gameOnly: true },
@@ -38,8 +39,8 @@ const links = computed(() => [
     { path: '/steam', label: 'Steam', gameOnly: true },
     { path: '/contents', label: '内容库' },
   ].filter((item) => {
-    if (item.path === '/columns') return scope.value !== 'ai' && communities.value.some(c => c.domain !== 'news')
-    return !isTopic.value && !(item.gameOnly && scope.value === 'ai')
+    if (item.path === '/columns') return !isNews.value && communities.value.some(c => c.domain !== 'news')
+    return !isTopic.value && !(item.gameOnly && isNews.value)
   }).map(item => ({
     key: item.path,
     label: item.label,

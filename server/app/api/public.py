@@ -232,11 +232,20 @@ def _build_public_content_item(
     briefs_map: dict,
     rev_summaries: dict,
 ) -> PublicContentItem:
+    from app.services.news_profiles import should_strip_news_media
+
     normalized = version.normalized_json if version else None
     extra = (normalized or {}).get("extra") or {}
     text = (version.text if version else None) or str((normalized or {}).get("text") or "")
     raw_media = (normalized or {}).get("media") or []
-    media = [m for m in raw_media if isinstance(m, str)] if isinstance(raw_media, list) else []
+    strip_media = should_strip_news_media(
+        raw.community,
+        extra=extra,
+        title=(version.title if version else None) or "",
+        text=text,
+        url=raw.url or "",
+    )
+    media = [] if strip_media else ([m for m in raw_media if isinstance(m, str)] if isinstance(raw_media, list) else [])
     brief_data = briefs_map.get(raw.id)
     rev = rev_summaries.get(raw.id)
     return PublicContentItem(
@@ -665,12 +674,24 @@ async def get_content_detail(content_id: int, session: AsyncSession = Depends(ge
             await load_revision_summaries(session, [raw.id], platforms={raw.id: raw.platform})
         ).get(raw.id)
 
-    review = await session.get(ContentReview, raw.id) if raw.community == "ai" else None
+    from app.communities import get_community
+    from app.services.news_profiles import should_strip_news_media
+
+    review = await session.get(ContentReview, raw.id) if get_community(raw.community).domain == "news" else None
     news = review.news if (
         review and review.news and version
         and review.news.get("content_hash") == raw.content_hash
         and review.news.get("content_version") == version.version
     ) else None
+    if should_strip_news_media(
+        raw.community,
+        extra=normalized.get("extra") or {},
+        news=news,
+        title=(version.title if version else None) or "",
+        text=text,
+        url=raw.url or "",
+    ):
+        media = []
 
     from app.models import ContentBrief
     from app.services.content_brief import serialize_brief

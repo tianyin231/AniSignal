@@ -52,6 +52,7 @@ _TARGET_VALUE_RULES: dict[tuple[str, str], re.Pattern] = {
     ("web_page", "list_watch"): re.compile(r"^https?://[^\s]{1,247}$"),
     ("github", "releases"): re.compile(r"^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$"),
     ("github", "trending"): re.compile(r"^(?:daily|weekly|monthly)(?::[a-z0-9][a-z0-9.+#_-]{0,31})?$"),
+    ("vndb", "releases"): re.compile(r"^(?:zh_official|zh_patch|ja_official|cn_original|all_releases|producer:p\d{1,10})$"),
 }
 
 
@@ -103,6 +104,10 @@ def validate_target_value(platform: object, target_type: object, value: object) 
             from app.collectors.github import normalize_github_repo
 
             text = normalize_github_repo(text)
+    if plat == "vndb":
+        from app.collectors.vndb import normalize_vndb_target
+
+        text = normalize_vndb_target(text)
     pattern = _TARGET_VALUE_RULES.get((plat, ttype))
     if pattern is not None and not pattern.fullmatch(text):
         raise ValueError(f"target_value 不符合 {platform}/{target_type} 的格式要求")

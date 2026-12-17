@@ -95,5 +95,11 @@
     {"platform": "bilibili", "target_type": "keyword_search", "target_value": "DeepSeek", "display_name": "B站搜索 · DeepSeek", "interval_minutes": 60, "min_views": 0, "tier": "general", "enabled": true},
     {"platform": "x", "target_type": "account_dynamics", "target_value": "openai", "display_name": "X · OpenAI（需自备网关）", "interval_minutes": 120, "min_views": 0, "tier": "general", "enabled": false},
     {"platform": "x", "target_type": "account_dynamics", "target_value": "deepseek_ai", "display_name": "X · DeepSeek（需自备网关）", "interval_minutes": 120, "min_views": 0, "tier": "general", "enabled": false}
+  ],
+  "galgame": [
+    {"platform": "vndb", "target_type": "releases", "target_value": "zh_official", "display_name": "VNDB · 官方中文与 Steam 发售", "interval_minutes": 60, "min_views": 0, "tier": "core", "enabled": true, "config": {"tier": "T1", "first_party": true, "participation_mode": "editorial"}},
+    {"platform": "vndb", "target_type": "releases", "target_value": "zh_patch", "display_name": "VNDB · 民间汉化补丁（过滤纯机翻）", "interval_minutes": 60, "min_views": 0, "tier": "core", "enabled": true, "config": {"tier": "T1_5", "first_party": false, "participation_mode": "editorial"}},
+    {"platform": "vndb", "target_type": "releases", "target_value": "ja_official", "display_name": "VNDB · 日厂新作定档与发售", "interval_minutes": 60, "min_views": 0, "tier": "core", "enabled": true, "config": {"tier": "T1", "first_party": true, "participation_mode": "editorial"}},
+    {"platform": "vndb", "target_type": "releases", "target_value": "cn_original", "display_name": "VNDB · 国产 Galgame 新作", "interval_minutes": 60, "min_views": 0, "tier": "core", "enabled": true, "config": {"tier": "T1", "first_party": true, "participation_mode": "editorial"}}
   ]
 }

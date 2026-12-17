@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { PublicSource } from '~/composables/usePublicApi'
-import { communityClasses, communityMeta } from '~/composables/useGameSection'
+import { communityClasses, communityDisplayLabel, communityMeta } from '~/composables/useGameSection'
 import { platformMeta, type Platform } from '~/utils/data'
 
 // 来源健康：一条正常/失败比例条 + 分组计数 + 失败来源点名。
@@ -26,7 +26,7 @@ const groups = computed(() => {
       const platform = byCommunity.value ? undefined : platformMeta[key as Platform]
       group = {
         key,
-        label: community ? (community.key === 'ai' ? 'AI 快讯' : community.label) : platform?.label ?? key,
+        label: community ? communityDisplayLabel(community) : platform?.label ?? key,
         dot: community ? communityClasses(community.color).dot : platform?.badge ?? 'bg-faint',
         total: 0,
         failed: 0,

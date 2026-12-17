@@ -96,7 +96,8 @@
                   "nte",
                   "nikke",
                   "infinitynikki",
-                  "ai"
+                  "ai",
+                  "galgame"
                 ],
                 "labels": [
                   "鸣潮",
@@ -113,7 +114,8 @@
                   "异环",
                   "NIKKE",
                   "无限暖暖",
-                  "AI"
+                  "AI",
+                  "Galgame"
                 ]
               },
               "channel_wuwa": {
@@ -576,6 +578,18 @@
                 ],
                 "render_type": "checkbox"
               },
+              "channel_galgame": {
+                "description": "Galgame · 来源勾选",
+                "type": "list",
+                "default": [],
+                "options": [
+                  "galgame:news"
+                ],
+                "labels": [
+                  "快讯"
+                ],
+                "render_type": "checkbox"
+              },
               "custom_feeds": {
                 "description": "定制信息源",
                 "type": "list",
@@ -754,7 +768,8 @@
                   "infinitynikki:community:web",
                   "infinitynikki:community:miyoushe",
                   "infinitynikki:product",
-                  "ai:news"
+                  "ai:news",
+                  "galgame:news"
                 ],
                 "labels": [
                   "鸣潮_官方_B",
@@ -911,7 +926,8 @@
                   "无限暖暖_社区_官网",
                   "无限暖暖_社区_米游社",
                   "无限暖暖_商品",
-                  "AI_快讯"
+                  "AI_快讯",
+                  "Galgame_快讯"
                 ],
                 "hint": "可多选；选定后按频道订阅。留空沿用下方分区；商品频道包含公告与已采纳履约变化。",
                 "invisible": true
@@ -1094,7 +1110,8 @@
                   "infinitynikki:community:web",
                   "infinitynikki:community:miyoushe",
                   "infinitynikki:product",
-                  "ai:news"
+                  "ai:news",
+                  "galgame:news"
                 ],
                 "labels": [
                   "鸣潮 · 官方 · B站",
@@ -1251,7 +1268,8 @@
                   "无限暖暖 · 社区 · 官网",
                   "无限暖暖 · 社区 · 米游社",
                   "无限暖暖 · 商品",
-                  "AI · 快讯"
+                  "AI · 快讯",
+                  "Galgame · 快讯"
                 ],
                 "hint": "留空沿用会话来源；勾选后仅接收这些来源与会话订阅的交集，不能扩大订阅。"
               },
@@ -1425,7 +1443,8 @@
                   "infinitynikki:community:web",
                   "infinitynikki:community:miyoushe",
                   "infinitynikki:product",
-                  "ai:news"
+                  "ai:news",
+                  "galgame:news"
                 ],
                 "labels": [
                   "鸣潮 · 官方 · B站",
@@ -1582,7 +1601,8 @@
                   "无限暖暖 · 社区 · 官网",
                   "无限暖暖 · 社区 · 米游社",
                   "无限暖暖 · 商品",
-                  "AI · 快讯"
+                  "AI · 快讯",
+                  "Galgame · 快讯"
                 ],
                 "hint": "留空沿用会话来源；勾选后仅接收这些来源与会话订阅的交集，不能扩大订阅。"
               },

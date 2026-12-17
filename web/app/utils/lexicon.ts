@@ -19,6 +19,7 @@ export type PlatformKey =
   | 'game_official'
   | 'xiaoheihe'
   | 'steam'
+  | 'vndb'
 
 export interface PlatformInfo {
   label: string
@@ -43,6 +44,7 @@ export const PLATFORM_META: Record<PlatformKey, PlatformInfo> = {
   kuro_cn: { label: '库街区·国服', short: '库', badge: 'bg-sky-600', region: '国服' },
   kuro_global: { label: '库街区·国际服', short: '际', badge: 'bg-cyan-600', region: '国际服' },
   steam: { label: 'Steam', short: 'S', badge: 'bg-slate-800 dark:bg-slate-600', region: '国际服' },
+  vndb: { label: 'VNDB', short: 'VN', badge: 'bg-indigo-600', region: '海外' },
 }
 
 export function platformInfo(platform: string): PlatformInfo {
@@ -74,6 +76,7 @@ const ADMIN_PLATFORM_ORDER: PlatformKey[] = [
   'kuro_cn',
   'kuro_global',
   'steam',
+  'vndb',
   'youtube',
   'x',
 ]
@@ -358,4 +361,55 @@ export const EDITION_STATUS = { active: '进行中', upcoming: '前瞻预热', a
 export const EDITION_HIGHLIGHTS = { update: '更新公告', preview: '版本前瞻', trailer: '版本 PV', events: '活动一览' }
 export const COLUMN_TOPICS = {
   all: '全部类型', update: '更新维护', preview: '前瞻预告', pool: '卡池', activity: '活动', issue: '问题处理', revision: '原文修订',
+}
+
+export interface NewsChannelCopy {
+  title: string
+  en: string
+  description: string
+  searchLabel: string
+  searchPlaceholder: string
+  reportsLabel: string
+  sourcesTitle: string
+  sourcesIntro: string
+  defaultTopics: readonly string[]
+}
+
+export const NEWS_CHANNEL_COPY: Record<string, NewsChannelCopy> = {
+  ai: {
+    title: 'AI 快讯',
+    en: 'AI News',
+    description: '追踪 AI 产品与模型动态，区分报道与传闻，保留消息来源与真实发布时间。',
+    searchLabel: '搜索 AI 快讯',
+    searchPlaceholder: '筛选模型、产品或作者',
+    reportsLabel: 'AI 刊物',
+    sourcesTitle: 'AI 新闻来源',
+    sourcesIntro: '新闻 RSS 与现有平台采集共同提供资料。每篇报道保留原文链接；来源正常表示资料入口可用。',
+    defaultTopics: ['OpenAI', 'Codex', 'Claude', 'Gemini', 'DeepSeek', '开源模型', '行业动态'],
+  },
+  galgame: {
+    title: 'Galgame 快讯',
+    en: 'Galgame News',
+    description: '追踪日厂新作与跳票、官中与 Steam 发售、民间汉化补丁及国产视觉小说动态，成人向条目自动隐藏敏感配图。',
+    searchLabel: '搜索 Galgame 快讯',
+    searchPlaceholder: '筛选作品、会社或汉化组',
+    reportsLabel: 'Galgame 刊物',
+    sourcesTitle: 'Galgame 资讯来源',
+    sourcesIntro: 'VNDB 发售数据库、媒体 RSS 与平台采集共同提供资料。成人向条目仅保留文字情报并自动隐藏敏感配图。',
+    defaultTopics: ['日厂新作', '官中发售', '汉化补丁', '国产Gal', '移植与平台', '业界动态'],
+  },
+}
+
+export function newsChannelCopy(community: string, fallbackLabel = '资讯'): NewsChannelCopy {
+  return NEWS_CHANNEL_COPY[community] ?? {
+    title: `${fallbackLabel} 快讯`,
+    en: `${fallbackLabel} News`,
+    description: `追踪 ${fallbackLabel} 最新动态，区分报道与传闻，保留原始出处与发布时间。`,
+    searchLabel: `搜索 ${fallbackLabel} 快讯`,
+    searchPlaceholder: '筛选标题、正文或来源',
+    reportsLabel: `${fallbackLabel} 刊物`,
+    sourcesTitle: `${fallbackLabel} 资讯来源`,
+    sourcesIntro: 'RSS 与多平台采集共同提供资料，每篇报道保留原文链接。',
+    defaultTopics: [],
+  }
 }

@@ -15,13 +15,14 @@
 
 <script setup lang="ts">
 import AppShell from '~/components/AppShell.vue'
-import { communityMeta } from '~/composables/useGameSection'
+import { communityMeta, newsRouteCommunity } from '~/composables/useGameSection'
 
 const route = useRoute()
-// 首页自带侧栏区块；统计 / 日历 / 内容详情 / AI 快讯 / 订阅中心 / 定制化需要整宽（后两者有自己的侧栏）
+// 首页自带侧栏区块；统计 / 日历 / 内容详情 / 资讯快讯 / 订阅中心 / 定制化需要整宽（后两者有自己的侧栏）
 const showRail = computed(() =>
-  !['/', '/ai', '/stats', '/calendar', '/columns', '/watch', '/project'].includes(route.path)
-  && !['/ai/', '/products', '/custom', '/steam', '/reports'].some(prefix => route.path.startsWith(prefix))
+  !['/', '/stats', '/calendar', '/columns', '/watch', '/project'].includes(route.path)
+  && !newsRouteCommunity(route.path)
+  && !['/products', '/custom', '/steam', '/reports'].some(prefix => route.path.startsWith(prefix))
   && !/^\/contents\/[^/]+$/.test(route.path)
   && communityMeta(String(route.query.community || ''))?.domain !== 'feed',
 )

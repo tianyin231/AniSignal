@@ -28,6 +28,7 @@ COMMUNITY_COLORS = {
     "genshin": "#3b8a6b",
     "endfield": "#5a6b8c",
     "ai": "#2f6f9f",
+    "galgame": "#7c5cbf",
 }
 
 COMMUNITY_LABELS = {
@@ -38,6 +39,7 @@ COMMUNITY_LABELS = {
     "genshin": "原神",
     "endfield": "终末地",
     "ai": "AI 快讯",
+    "galgame": "Galgame 快讯",
 }
 
 
@@ -83,12 +85,19 @@ def render_brief_card_bytes(
     draw = ImageDraw.Draw(image)
     ink, green, muted = "#203c35", "#387861", "#63766f"
     ai_accent, rumor_accent = "#2f6f9f", "#b45309"
-    header_accent = ai_accent if compact_news else green
+    compact_communities = {str(item.get("community") or "") for item in items if isinstance(item, dict)}
+    compact_accent = (
+        COMMUNITY_COLORS.get(next(iter(compact_communities)), ai_accent)
+        if len(compact_communities) == 1
+        else ai_accent
+    )
+    compact_label = str(brief.get("title") or "AI 快讯").strip() or "AI 快讯"
+    header_accent = compact_accent if compact_news else green
     draw.rounded_rectangle((20, 20, width - 20, height - 20), radius=24, fill="#fffefa")
     draw.rounded_rectangle((48, 47, 55, 118), radius=3, fill=header_accent)
     draw.text((76, 42), "AniSignal 情报笺", font=font(38), fill=ink)
     date = str(brief.get("date", "")).split(" ", 1)[0]
-    subtitle_title = f"AI 快讯 · {len(items)} 条" if compact_news else str(brief.get("title") or "今日速报")
+    subtitle_title = f"{compact_label} · {len(items)} 条" if compact_news else str(brief.get("title") or "今日速报")
     draw.text((78, 101), f"{subtitle_title}  /  {date} · 北京时间", font=font(23), fill=muted)
 
     def wrapped(text: str, max_width: int, face: Any, lines: int = 2) -> list[str]:
@@ -115,21 +124,21 @@ def render_brief_card_bytes(
         for index, item in enumerate(items, 1):
             y = 160 + (index - 1) * row_height
             is_rumor = isinstance(item.get("news"), dict) and item["news"].get("kind") == "rumor"
-            accent = rumor_accent if is_rumor else ai_accent
+            accent = rumor_accent if is_rumor else compact_accent
             draw.line((52, y - 6, 908, y - 6), fill="#e7ebe3", width=2)
             draw.text((52, y + 18), f"0{index}", font=font(32), fill=accent)
-            source = str(item.get("source_label") or item.get("source") or "AI 快讯")
+            source = str(item.get("source_label") or item.get("source") or compact_label)
             meta = f"待核实 · {source}" if is_rumor else source
             draw.text((127, y + 8), meta, font=font(19), fill=rumor_accent if is_rumor else muted)
             when = str(item.get("published_label") or "").removeprefix("发布：").strip()
             if when:
                 draw.text((907, y + 8), when, font=font(18), fill=muted, anchor="ra")
-            for n, line in enumerate(wrapped(str(item.get("title") or "AI 快讯"), 760, font(27), 2)):
+            for n, line in enumerate(wrapped(str(item.get("title") or compact_label), 760, font(27), 2)):
                 draw.text((126, y + 38 + n * 34), line, font=font(27), fill=ink)
         omitted = int(brief.get("omitted_count") or 0)
         footer_left = " · ".join(p for p in (f"另有 {omitted} 条未列出" if omitted > 0 else "", detail_hint) if p)
         if footer_left:
-            draw.text((54, height - 62), footer_left, font=font(21), fill=ai_accent)
+            draw.text((54, height - 62), footer_left, font=font(21), fill=compact_accent)
         draw.text((906, height - 60), "AniSignal", font=font(19), fill=muted, anchor="ra")
     else:
         for index, item in enumerate(items, 1):

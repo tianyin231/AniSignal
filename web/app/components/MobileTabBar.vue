@@ -13,8 +13,8 @@ const scope = computed(() => {
 })
 const home = computed(() => communityHomeTo(scope.value))
 
-// 事件和商品只在游戏分区产生，AI 频道下改看跨分区
-const gameScope = computed(() => scope.value === 'ai' ? 'all' : scope.value)
+// 事件和商品只在游戏分区产生，资讯快讯频道下改看跨分区
+const gameScope = computed(() => communityMeta(scope.value)?.domain === 'news' ? 'all' : scope.value)
 
 const tabs = computed(() => [
   { key: 'home', label: '首页', icon: House, to: home.value, active: route.path === '/' },

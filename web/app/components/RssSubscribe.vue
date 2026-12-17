@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { Check, Copy, RefreshCw, Rss } from 'lucide-vue-next'
+import { communityDisplayLabel } from '~/composables/useGameSection'
 import { apiErrorDetail, apiErrorStatus } from '~/utils/api-errors'
 import { copyText } from '~/utils/clipboard'
 
@@ -118,7 +119,7 @@ onBeforeUnmount(() => clearTimeout(timer))
       </select>
       <select v-else v-model="community" aria-label="RSS 范围" class="select h-10 shrink-0">
         <option value="all">全部分区</option>
-        <option v-for="c in communities" :key="c.key" :value="c.key">{{ c.key === 'ai' ? 'AI 快讯' : c.label }}</option>
+        <option v-for="c in communities" :key="c.key" :value="c.key">{{ communityDisplayLabel(c) }}</option>
       </select>
       <input
         :value="tokenLoading && scope === 'personal' ? '正在生成专属地址…' : (url || path)"

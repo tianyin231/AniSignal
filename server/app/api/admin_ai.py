@@ -49,12 +49,13 @@ class EditorialSourceBody(BaseModel):
 
 @router.get("/editorial")
 async def editorial_status(session: AsyncSession = Depends(get_session)):
+    from app.communities import news_community_keys
     from app.models import EditorialReceipt, RawContent, Source
     from app.services.editorial_calls import get_policy
 
     receipts = list(await session.scalars(select(EditorialReceipt).order_by(EditorialReceipt.id.desc()).limit(20)))
     sources = list(await session.scalars(select(Source).where(Source.id.in_(
-        select(RawContent.source_id).where(RawContent.community == "ai"))).order_by(Source.name, Source.id)))
+        select(RawContent.source_id).where(RawContent.community.in_(news_community_keys() or ("ai",))))).order_by(Source.name, Source.id)))
     return {"policy": await get_policy(session), "receipts": [{"id": r.id, "task": r.task, "ref_id": r.ref_id,
         "status": r.status, "model": r.model, "attempts": r.attempts, "error": r.error, "updated_at": r.updated_at} for r in receipts],
         "sources": [{"id": s.id, "name": s.name or s.external_id, "platform": s.platform,

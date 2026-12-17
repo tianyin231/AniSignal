@@ -2,6 +2,12 @@
 
 本文件记录 **AniSignal 情报助手（DeepSeek Harness 插件）** 的版本变更。源码在 [AniSignal 主仓库](https://github.com/tianyin231/AniSignal) 的 `integrations/dsh_plugin_anisignal` 中维护，发版后同步至本仓库。
 
+## v1.18.2 (2026-12-17)
+
+- 与 AstrBot、MaiBot 插件版本号统一为 `v1.18.2`。
+- 新增 `galgame`（Galgame 快讯）分区与 `galgame:news` 订阅频道支持。
+- 紧凑快讯情报笺 SVG/PNG 卡片支持按资讯分区动态渲染标题与主题强调色（适配「Galgame 快讯 · N 条」）。
+
 ## v1.18.1 (2026-12-17)
 
 - 与 AstrBot、MaiBot 插件版本号统一为 `v1.18.1`。

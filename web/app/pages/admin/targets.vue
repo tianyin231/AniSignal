@@ -435,6 +435,7 @@ const combos: Record<string, string[]> = {
   rss: ['feed'],
   web_page: ['page_watch', 'list_watch'],
   github: ['releases', 'trending'],
+  vndb: ['releases'],
 }
 const collectPlatforms = Object.keys(platformLabels).filter(platform => platform in combos)
 
@@ -517,10 +518,13 @@ async function runBatchTargets(action: 'enable' | 'disable' | 'delete', opts?: {
 const availableTypes = computed(() => combos[form.platform] ?? [])
 const isGitPlatform = computed(() => form.platform === 'github')
 const supportsOfficial = computed(() => !['keyword_search', 'topic_search'].includes(form.target_type))
-const supportsViews = computed(() => form.community !== 'ai' && (
-  (form.platform === 'bilibili' && ['keyword_search', 'account_videos'].includes(form.target_type))
-  || (form.platform === 'xiaoheihe' && form.target_type === 'keyword_search')
-))
+const supportsViews = computed(() => {
+  const domain = adminCommunities.value.find(c => c.key === form.community)?.domain
+  return domain !== 'news' && (
+    (form.platform === 'bilibili' && ['keyword_search', 'account_videos'].includes(form.target_type))
+    || (form.platform === 'xiaoheihe' && form.target_type === 'keyword_search')
+  )
+})
 const defaultMinViews = () => (supportsViews.value && form.platform === 'bilibili' && form.target_type === 'keyword_search' ? 10000 : 0)
 
 const targetPlaceholder = computed(() => {
@@ -540,6 +544,7 @@ const targetPlaceholder = computed(() => {
   if (form.platform === 'game_official') return '仅支持 genshin / endfield / nikke'
   if (form.platform === 'kuro_cn' || form.platform === 'kuro_global') return '固定填写 default'
   if (form.platform === 'steam') return 'Steam AppID 或商店链接（如 3513350）'
+  if (form.platform === 'vndb') return 'zh_official（官中）/ zh_patch（汉化）/ ja_official（日厂）/ cn_original（国产）/ producer:p13'
   if (form.platform === 'bilibili' && form.target_type !== 'keyword_search') return 'B 站 UP 主数字 UID（如 1955897084）'
   if (form.platform === 'xiaoheihe' && form.target_type === 'account_dynamics') return '小黑盒数字 UID 或主页链接（如 79109824）'
   if (form.platform === 'xiaoheihe' && form.target_type === 'feed') return '热帖填 hot，或填小黑盒话题 ID'
@@ -557,7 +562,7 @@ watch(() => form.platform, () => {
   webPreviewError.value = null
   if (!editingId.value) {
     form.target_type = availableTypes.value[0] ?? 'keyword_search'
-    form.interval_minutes = ['x', 'web_page', 'github'].includes(form.platform) ? 60 : 30
+    form.interval_minutes = ['x', 'web_page', 'github', 'vndb'].includes(form.platform) ? 60 : 30
     form.is_official = (
       form.platform === 'web_page'
       || form.platform === 'game_official'
@@ -1284,7 +1289,7 @@ const rowMenuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-
         <select v-model="communityForm.domain" :disabled="editingCommunity?.builtin" aria-label="分区模式" class="select px-3 py-2 text-sm">
           <option value="feed">主题流</option>
           <option value="game">游戏雷达</option>
-          <option v-if="editingCommunity?.domain === 'news'" value="news">AI 快讯</option>
+          <option v-if="editingCommunity?.domain === 'news'" value="news">资讯快讯</option>
         </select>
         <input
           v-if="communityForm.domain !== 'feed'"

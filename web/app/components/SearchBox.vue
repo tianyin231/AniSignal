@@ -3,7 +3,7 @@ import { ArrowUpRight, Copy, Search, X } from 'lucide-vue-next'
 import type { RouteLocationRaw } from 'vue-router'
 import type { ColumnArchive } from '~/utils/columns'
 import type { ApiEventList, ApiProductList, CodesDto } from '~/composables/usePublicApi'
-import { communityHomeTo, communityMeta } from '~/composables/useGameSection'
+import { communityDisplayLabel, communityHomeTo, communityMeta } from '~/composables/useGameSection'
 import { commandIndex, commandMatches, validCode } from '~/utils/workbench'
 import { copyText } from '~/utils/clipboard'
 import { safeRedirect } from '~/utils/safe-redirect'
@@ -39,7 +39,7 @@ const searchTo = computed(() => ({ path: '/search', query: { q: term.value, comm
 const groups = computed(() => {
   const matches = (text: string) => commandMatches(term.value, text)
   const links: Result[] = communities.value.filter(c => matches([c.label, c.key, c.en].join(' ')))
-    .map(c => ({ label: c.key === 'ai' ? 'AI 快讯' : c.label, to: communityHomeTo(c.key) }))
+    .map(c => ({ label: communityDisplayLabel(c), to: communityHomeTo(c.key) }))
   const direct = shortcuts.filter(s => matches(s.label))
   const result: { name: string, items: Result[] }[] = []
   function add(name: string, items: Result[], limit = 4) {

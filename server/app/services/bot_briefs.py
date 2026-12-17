@@ -17,6 +17,7 @@ from app.communities import COMMUNITIES, COMMUNITY_LABELS
 from app.models import SiteSetting
 from app.services.ai import _summary_supported, ai_available, chat, get_ai_config, record_usage
 from app.services.bot_media import notification_image
+from app.services.news_profiles import get_news_profile
 from app.services.notifications import _is_low_signal_notification, _plain, _summary_respects_identity, is_empty_dynamic_item
 from app.services.settings import get_setting, set_setting
 
@@ -548,7 +549,7 @@ async def select_brief_items(session, items: list[dict], now: datetime, *, limit
 
 
 PLATFORM_LABELS = {"bilibili": "B站", "miyoushe": "米游社", "kuro_cn": "库街区", "kuro_global": "库街区国际服",
-                   "steam": "Steam", "youtube": "YouTube", "x": "X", "weibo": "微博"}
+                   "steam": "Steam", "youtube": "YouTube", "x": "X", "weibo": "微博", "vndb": "VNDB"}
 _NUMBERS = "①②③④⑤⑥⑦⑧⑨⑩"
 # 正文版式版本；发送前只重排这一版快照，旧快照的文案里已自带来源行。
 LAYOUT = 2
@@ -602,11 +603,23 @@ def _footer(item: dict, now: datetime | None = None) -> str:
     return " · ".join(filter(None, ("待核实" if rumor else "", source_label(item), time_label(item, now))))
 
 
+def _news_item_tag(item: dict) -> str:
+    profile = get_news_profile(item.get("community") or "ai")
+    return profile.rumor_label if (item.get("news") or {}).get("kind") == "rumor" else profile.label
+
+
+def _news_batch_title(items: list[dict]) -> str:
+    communities = list(dict.fromkeys(item.get("community") or "ai" for item in items if item.get("news")))
+    if len(communities) == 1:
+        return get_news_profile(communities[0]).label
+    return "情报快讯"
+
+
 def _news_text(item: dict, *, label: bool) -> str:
     text = item.get("share_text") or f"{item['title']}\n{item.get('summary') or ''}".strip()
     rumor = item["news"].get("kind") == "rumor"
     if label:
-        return f"[{'AI 传闻' if rumor else 'AI 快讯'}] {text}"
+        return f"[{_news_item_tag(item)}] {text}"
     return f"[传闻] {text}" if rumor else text
 
 
@@ -616,7 +629,7 @@ def _update_block(item: dict, now: datetime | None, *, label: bool = True, compa
             headline = item.get("title") or item["news"]["headline"]
             rumor = item["news"].get("kind") == "rumor"
             if label:
-                head = f"[{'AI 传闻' if rumor else 'AI 快讯'}] {headline}"
+                head = f"[{_news_item_tag(item)}] {headline}"
             else:
                 head = f"[传闻] {headline}" if rumor else headline
             return "\n".join(filter(None, (head, _footer(item, now))))
@@ -724,12 +737,13 @@ def format_brief(brief: dict, now: datetime | None = None, *, limit: int | None 
     effective_limit = max(1, min(len(_NUMBERS), int(limit or brief.get("limit") or default_limit)))
     items = raw_items[:effective_limit]
     if brief.get("mode") == "updates":
-        # 多条快讯共用一个标题，逐条只标出传闻。
+        # 多条同分区快讯共用一个标题，逐条只标出传闻；跨资讯分区混排时逐条保留分区标签。
         all_news = len(items) > 1 and all(item.get("news") for item in items)
-        blocks = [f"AI 快讯 · {len(items)} 条"] if all_news else []
+        single_news_community = all_news and len({item.get("community") or "ai" for item in items}) == 1
+        blocks = [f"{_news_batch_title(items)} · {len(items)} 条"] if all_news else []
         for index, item in enumerate(items, 1):
             number = f"{_NUMBERS[index - 1]} " if len(items) > 1 else ""
-            blocks.append(number + _update_block(item, now, label=not all_news, compact_news=compact_news))
+            blocks.append(number + _update_block(item, now, label=not single_news_community, compact_news=compact_news))
         omitted = int(brief.get("omitted_count") or 0)
         if compact_news and all_news_items and omitted > 0 and items:
             blocks.append(f"另有 {omitted} 条未列出。")
@@ -895,7 +909,7 @@ async def build_shared_brief(session, items: list[dict], now=None, *, mode="upda
     brief = {
         "mode": mode,
         "layout": LAYOUT,
-        "title": "今日速报" if mode == "daily" else ("AI 快讯" if all_news else "刚刚的重点"),
+        "title": "今日速报" if mode == "daily" else (_news_batch_title(selected or ordered) if all_news else "刚刚的重点"),
         "date": (now + timedelta(hours=8)).strftime("%m/%d"),
         "items": selected,
     }

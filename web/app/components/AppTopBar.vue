@@ -3,7 +3,7 @@ import { avatarGradient, displayName } from '~/utils/avatars'
 import { loginRoute } from '~/utils/safe-redirect'
 import { PROJECT_GITHUB_URL } from '~/utils/project'
 import type { RouteLocationRaw } from 'vue-router'
-import { communityClasses, communityHomeTo, useHiddenCommunities } from '~/composables/useGameSection'
+import { communityClasses, communityDisplayLabel, communityHomeTo, useHiddenCommunities } from '~/composables/useGameSection'
 
 const route = useRoute()
 const { t } = useSiteConfig()
@@ -20,7 +20,7 @@ const allChannels = computed(() => {
     { key: 'custom', label: '定制监控', nav: brand.nav, dot: brand.dot, to: '/custom' as RouteLocationRaw },
     ...[...featured, ...games].map(c => ({
       key: c.key,
-      label: c.key === 'ai' ? 'AI 快讯' : c.label,
+      label: communityDisplayLabel(c),
       nav: communityClasses(c.color).nav,
       dot: communityClasses(c.color).dot,
       to: communityHomeTo(c.key),
