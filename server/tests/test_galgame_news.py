@@ -326,8 +326,22 @@ async def test_news_api_galgame_isolation_and_r18_image_stripping(session, monke
             assert "18禁新作定档" in body_html
             assert "<img" not in body_html
 
+            # 已过审资讯详情页（content-{id}）在延迟列 normalized_json 未预加载时也能正常返回
+            from app.services import news_details
+
+            gal_safe_id, gal_r18_id = gal_safe.id, gal_r18.id
+            session.expire_all()
+            reviewed_safe = await news_details.article(session, f"content-{gal_safe_id}", community="galgame")
+            assert reviewed_safe["title"] == "国产全年龄视觉小说新作定档"
+            assert "2026-12-18" in (reviewed_safe["body"]["original"] or "")
+
+            session.expire_all()
+            reviewed_r18 = await news_details.article(session, f"content-{gal_r18_id}", community="galgame")
+            assert reviewed_r18["title"] == "某社团 R18 新作定档"
+            assert "<img" not in ((reviewed_r18.get("body") or {}).get("original") or "")
+
             # 通用 /api/contents/{id} 也不泄露 R18 媒体
-            content_detail = await client.get(f"/api/contents/{gal_r18.id}")
+            content_detail = await client.get(f"/api/contents/{gal_r18_id}")
             assert content_detail.status_code == 200
             assert content_detail.json()["media"] == []
     finally:

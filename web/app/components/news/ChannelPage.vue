@@ -192,6 +192,13 @@ function markCoverFailed(id: number | string) {
 function showOriginal(item: NewsItem) {
   return (item.references?.length || 0) > 0
 }
+function sourceByline(platform: string, sourceName: string) {
+  const label = platformMark(platform).label
+  const name = (sourceName || '').trim()
+  if (!name) return label
+  if (name.toLowerCase().startsWith(label.toLowerCase())) return name
+  return `${label} · ${name}`
+}
 function filterBy(key: string, value: string | number | undefined) {
   return router.replace({ query: { ...route.query, [key]: value || undefined, page: undefined } })
 }
@@ -263,7 +270,7 @@ onBeforeUnmount(() => {
         <div v-if="lead" class="mt-1 flex w-full min-w-0 max-w-full flex-wrap items-center gap-2">
           <span class="inline-flex h-7 items-center rounded-full px-2.5 text-xs font-semibold" :class="lead.verification === 'unreviewed' ? 'bg-white/15 text-white' : lead.kind === 'rumor' ? 'bg-warn/20 text-warn' : 'bg-white/10 text-white'">{{ lead.verification === 'unreviewed' ? '原文直出' : lead.kind === 'rumor' ? '传闻线索' : '报道' }}</span>
           <span v-if="lead.participant_count >= 2" class="inline-flex h-7 items-center gap-1 rounded-full bg-white/10 px-2.5 text-xs text-white"><Flame :size="13" aria-hidden="true" />{{ lead.participant_count }} 个来源</span>
-          <span class="max-w-[14rem] truncate text-[13px] text-white/65">{{ platformMark(lead.platform).label }} · {{ lead.source_name }}</span>
+          <span class="max-w-[14rem] truncate text-[13px] text-white/65">{{ sourceByline(lead.platform, lead.source_name) }}</span>
           <time :datetime="lead.published_at || undefined" class="mono text-[13px] text-white/55">{{ lead.published_at ? fmtTime(lead.published_at) : '时间未知' }}</time>
           <a
             v-if="lead.url"
@@ -420,7 +427,7 @@ onBeforeUnmount(() => {
                 <div class="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted">
                   <span class="inline-flex h-5 items-center rounded-md px-1.5 font-semibold" :class="item.verification === 'unreviewed' ? 'bg-chip text-ink-2' : item.kind === 'rumor' ? 'bg-warn/10 text-warn' : 'bg-accent-soft text-accent-ink'">{{ item.verification === 'unreviewed' ? '原文直出' : item.kind === 'rumor' ? '传闻线索' : '报道' }}</span>
                   <span v-if="item.participant_count >= 2" class="inline-flex items-center gap-1 text-hot"><Flame :size="13" aria-hidden="true" />{{ item.participant_count }} 个来源</span>
-                  <span class="max-w-[16rem] truncate">{{ rowCover(item.id) ? item.source_name : `${platformMark(item.platform).label} · ${item.source_name}` }}</span>
+                  <span class="max-w-[16rem] truncate">{{ rowCover(item.id) ? item.source_name : sourceByline(item.platform, item.source_name) }}</span>
                   <time :datetime="item.published_at || undefined" class="mono text-faint">{{ item.published_at ? fmtTime(item.published_at) : '时间未知' }}</time>
                   <span v-for="topic in item.topics" :key="topic" class="rounded-md bg-chip px-1.5 py-0.5 text-[11px] text-ink-2">{{ topic }}</span>
                   <a v-if="item.url" :href="item.url" target="_blank" rel="noopener noreferrer" class="link ml-auto inline-flex min-h-8 items-center gap-1">原文 <ArrowUpRight :size="13" aria-hidden="true" /></a>

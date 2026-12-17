@@ -131,19 +131,23 @@ async def article(session, key, *, original=False, community: str | None = None)
             "complete": bool(not current_archive or archived.get("body_status") == "ok")}
     elif current_archive and mode not in {"summary-only", "none"} and archived.get("body_html"):
         body = {"zh": None, "original": sanitize_html(archived["body_html"]), "complete": archived.get("body_status") == "ok"}
-    if body and should_strip_news_media(
-        row.raw.community,
-        extra=(row.version.normalized_json or {}).get("extra") or {},
-        news=row.news,
-        title=row.version.title or "",
-        text=row.version.text or "",
-        url=row.raw.url or "",
-    ):
-        body = {
-            **body,
-            "original": strip_html_media(body.get("original")),
-            "zh": strip_html_media(body.get("zh")),
-        }
+    if body:
+        normalized = await session.scalar(
+            select(ContentVersion.normalized_json).where(ContentVersion.id == row.version.id)
+        )
+        if should_strip_news_media(
+            row.raw.community,
+            extra=(normalized or {}).get("extra") or {},
+            news=row.news,
+            title=row.version.title or "",
+            text=row.version.text or "",
+            url=row.raw.url or "",
+        ):
+            body = {
+                **body,
+                "original": strip_html_media(body.get("original")),
+                "zh": strip_html_media(body.get("zh")),
+            }
     story = None
     if row.current and row.grouping.story_id:
         story_alias = await session.scalar(select(NewsArchive).where(NewsArchive.kind == "story",
