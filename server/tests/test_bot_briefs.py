@@ -515,13 +515,31 @@ def news(n, kind='report', **extra):
 async def test_ai_news_names_source_once_and_only_rumors_need_verification(session):
     now = datetime(2026, 11, 10, 14, 30)
     single = await briefs.build_shared_brief(session, [news(1)], now)
+    assert single['compact_news'] is True
     text = briefs.format_brief(single, now)
-    assert text == '[AI 快讯] 快讯标题1\n快讯摘要1。\nTechCrunch · AI · 今天 22:05\nhttps://news.example/1'
+    assert text == '[AI 快讯] 快讯标题1\nTechCrunch · AI · 今天 22:05'
+    assert '快讯摘要1' not in text and 'https://news.example/1' not in text
+    assert single['items'][0]['summary'] == '快讯摘要1。' and single['items'][0]['url'] == 'https://news.example/1'
+
     pair = await briefs.build_shared_brief(session, [news(1), news(2, 'rumor')], now)
     text = briefs.format_brief(pair, now)
     assert text.startswith('AI 快讯 · 2 条\n\n① ')
     assert '② [传闻] 快讯标题2' in text and '待核实 · TechCrunch · AI · 今天 22:05' in text
-    assert '转述' not in text and text.count('待核实') == 1
+    assert '转述' not in text and text.count('待核实') == 1 and '快讯摘要2' not in text
+
+    # 超出单窗 6 条上限时优先按编辑分精选，并标注未列出条数。
+    many = [
+        news(i, news={'kind': 'report', 'headline': f'快讯标题{i}', 'summary': f'快讯摘要{i}。',
+                      'selection': {'scores': [50 + i, 50 + i]}})
+        for i in range(1, 9)
+    ]
+    batched = await briefs.build_shared_brief(session, many, now)
+    assert len(batched['items']) == briefs.NEWS_UPDATE_ITEMS == 6
+    assert batched['omitted_count'] == 2 and batched['truncated'] is True
+    assert {item['title'] for item in batched['items']} == {f'快讯标题{i}' for i in range(3, 9)}
+    batched_text = briefs.format_brief(batched, now)
+    assert batched_text.startswith('AI 快讯 · 6 条\n\n① ') and batched_text.endswith('另有 2 条未列出。')
+
     complete = ('TechCrunch 报道，Kirt McMaster 的公司 Kora Systems 宣布推出一款集成 AI 模型和代理的 Linux 桌面操作系统 Kora。'
                 '该系统旨在服务于重度 AI 用户，预计 2027 年免费发布，支持 Intel、AMD 及 Qualcomm 芯片。')
     cut = complete + '开发团队利用 OpenAI Codex 和 Anthropic Claude 等'

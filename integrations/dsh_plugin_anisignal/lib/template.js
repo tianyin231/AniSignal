@@ -56,6 +56,21 @@ export function currentBeijingLabel(now = new Date()) {
   };
 }
 
+export function isCompactNewsBrief(brief) {
+  if (!brief || typeof brief !== 'object' || brief.mode !== 'updates' || !brief.compact_news) {
+    return false;
+  }
+  const items = Array.isArray(brief.items) ? brief.items : [];
+  return items.length >= 2 && items.every((item) => item && typeof item === 'object' && Boolean(item.news));
+}
+
+export function isCardBrief(brief) {
+  if (!brief || typeof brief !== 'object') return false;
+  const items = Array.isArray(brief.items) ? brief.items : [];
+  if (items.length === 0) return false;
+  return brief.mode === 'daily' || isCompactNewsBrief(brief);
+}
+
 export function detailsHint(brief, enabled = false) {
   const items = brief?.items || [];
   if (!enabled || items.length === 0) return '';
@@ -162,9 +177,10 @@ export function renderNotification(row, options = {}, intro = '') {
   const brief = row?.brief || {};
   const hint = detailsHint(brief, Boolean(options.show_details_hint));
 
-  if (!customized && hint && !(brief.mode === 'daily' && (options.notification_format ?? 'card') === 'card')) {
+  if (!customized && hint && !(isCardBrief(brief) && (options.notification_format ?? 'card') === 'card')) {
     template += '\n\n{details_hint}';
   }
+  const isCalendar = row?.kind === 'calendar' || brief.mode === 'calendar';
 
   const rawItems = Array.isArray(brief.items) && brief.items.length > 0
     ? brief.items
@@ -204,6 +220,16 @@ export function renderNotification(row, options = {}, intro = '') {
     parts.push({ type: 'image', url });
   };
 
+  const trimItemTail = (startLen, startChars) => {
+    const last = parts[parts.length - 1];
+    if (!last || last.type !== 'text') return;
+    if (parts.length > startLen) {
+      last.text = last.text.replace(/\n+$/, '');
+    } else if (last.text.length > startChars) {
+      last.text = last.text.slice(0, startChars) + last.text.slice(startChars).replace(/\n+$/, '');
+    }
+  };
+
   const renderPass = (tpl, data, allowItems = false) => {
     let pos = 0;
     for (const match of tpl.matchAll(TOKEN_RE)) {
@@ -213,10 +239,18 @@ export function renderNotification(row, options = {}, intro = '') {
         for (const url of data.images || []) appendImage(url);
       } else if (key === 'items' && allowItems) {
         const itemTpl = options.notification_item_template || DEFAULT_ITEM_TEMPLATE;
-        fields.forEach((item, idx) => {
-          if (idx > 0) appendText('\n\n');
-          renderPass(itemTpl, item, false);
-        });
+        if (isCalendar && !itemTpl.includes('{schedule}') && String(row?.body || '').trim()) {
+          appendText(String(row.body));
+        } else {
+          fields.forEach((item, idx) => {
+            if (idx > 0) appendText('\n\n');
+            const startLen = parts.length;
+            const last = parts[parts.length - 1];
+            const startChars = last && last.type === 'text' ? last.text.length : 0;
+            renderPass(itemTpl, item, false);
+            trimItemTail(startLen, startChars);
+          });
+        }
       } else if (Object.prototype.hasOwnProperty.call(data, key)) {
         appendText(String(data[key] ?? ''));
       } else {

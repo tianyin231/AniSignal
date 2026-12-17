@@ -33,6 +33,7 @@ import {
   currentBeijingLabel,
   detailsHint,
   INTRO_LIMIT,
+  isCardBrief,
   notificationPlaintext,
   renderNotification,
   sanitizeShortIntro,
@@ -449,7 +450,7 @@ export class AniSignalService {
     const brief = row?.brief;
 
     let cardPng = null;
-    if (format === 'card' && brief?.mode === 'daily' && Array.isArray(brief?.items) && brief.items.length > 0) {
+    if (format === 'card' && isCardBrief(brief)) {
       try {
         cardPng = await renderBriefCardPng(brief, {
           fontPath: this.config.card_font_path,
@@ -457,7 +458,7 @@ export class AniSignalService {
           ...this.cardOptions,
         });
       } catch (err) {
-        this.logger?.warn?.(`[anisignal] 情报笺制图失败，自动降级为文字早报: ${err?.message || err}`);
+        this.logger?.warn?.(`[anisignal] 情报笺制图失败，自动降级为纯文本: ${err?.message || err}`);
       }
     }
 

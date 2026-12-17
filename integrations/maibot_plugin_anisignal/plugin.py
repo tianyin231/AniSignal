@@ -54,7 +54,7 @@ from .configuration import (
     to_plugin_target,
     to_server_target,
 )
-from .notification_template import NotificationImage, NotificationMessage, details_hint, render_notification
+from .notification_template import NotificationImage, NotificationMessage, details_hint, is_card_brief, render_notification
 
 
 LATEST_CHECK_SECONDS = 6 * 3600
@@ -1509,7 +1509,7 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
         bounded_images = max(1, min(9, int(max_images)))
         fmt = message_format or options.get("notification_format", "card")
         card_b64: str | None = None
-        if fmt == "card" and brief and brief.get("mode") == "daily" and brief.get("items"):
+        if fmt == "card" and is_card_brief(brief):
             try:
                 card_b64 = await asyncio.to_thread(
                     render_brief_card_base64,
@@ -1519,7 +1519,7 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
                     self.ctx.paths.data_dir,
                 )
             except Exception as exc:
-                self.ctx.logger.warning(f"AniSignal 早报卡片生成失败，自动降级纯文本 ({type(exc).__name__})")
+                self.ctx.logger.warning(f"AniSignal 情报笺卡片生成失败，自动降级纯文本 ({type(exc).__name__})")
                 card_b64 = None
 
         segments = []

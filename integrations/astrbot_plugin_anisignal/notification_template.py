@@ -43,6 +43,19 @@ def _unique(values):
     return list(dict.fromkeys(value for value in values if value))
 
 
+def is_compact_news_brief(brief):
+    if not isinstance(brief, dict) or brief.get("mode") != "updates" or not brief.get("compact_news"):
+        return False
+    items = brief.get("items") or []
+    return len(items) >= 2 and all(isinstance(item, dict) and bool(item.get("news")) for item in items)
+
+
+def is_card_brief(brief):
+    if not isinstance(brief, dict) or not (brief.get("items") or []):
+        return False
+    return brief.get("mode") == "daily" or is_compact_news_brief(brief)
+
+
 def details_hint(brief, enabled=False):
     """交互提示属于插件呈现；默认关闭，完整短清单不提示展开。"""
     items = (brief or {}).get("items") or []
@@ -94,8 +107,9 @@ def render_notification(row, options, intro=""):
     brief = row.get("brief") or {}
     hint = details_hint(brief, options.get("show_details_hint", False))
     # 卡片的提示直接绘在卡内；文字模式只在显式开启后追加。
-    if not customized and hint and not (brief.get("mode") == "daily" and options.get("notification_format", "card") == "card"):
+    if not customized and hint and not (is_card_brief(brief) and options.get("notification_format", "card") == "card"):
         template += "\n\n{details_hint}"
+    is_calendar = row.get("kind") == "calendar" or brief.get("mode") == "calendar"
     items = brief.get("items") or [{"title": brief.get("title") or KINDS.get(row.get("kind"), "情报通知"), "text": row["body"]}]
     fields = [_item_fields(item, index, images) for index, item in enumerate(items, 1)]
     if len(fields) == 1 and not fields[0]["images"]:
@@ -115,6 +129,14 @@ def render_notification(row, options, intro=""):
         else:
             parts.append(value)
 
+    def _trim_item_tail(start_len, start_chars):
+        if not parts or not isinstance(parts[-1], str):
+            return
+        if len(parts) > start_len:
+            parts[-1] = parts[-1].rstrip("\n")
+        elif len(parts[-1]) > start_chars:
+            parts[-1] = parts[-1][:start_chars] + parts[-1][start_chars:].rstrip("\n")
+
     def render(text, data, allow_items=False):
         position = 0
         for match in TOKEN.finditer(text):
@@ -126,10 +148,17 @@ def render_notification(row, options, intro=""):
                         append(NotificationImage(url))
                         emitted_images.add(url)
             elif name == "items" and allow_items:
-                for index, item in enumerate(fields):
-                    if index:
-                        append("\n\n")
-                    render(options.get("notification_item_template", ITEM_TEMPLATE), item)
+                item_tpl = options.get("notification_item_template", ITEM_TEMPLATE)
+                if is_calendar and "{schedule}" not in item_tpl and str(row.get("body") or "").strip():
+                    append(str(row["body"]))
+                else:
+                    for index, item in enumerate(fields):
+                        if index:
+                            append("\n\n")
+                        start_len = len(parts)
+                        start_chars = len(parts[-1]) if parts and isinstance(parts[-1], str) else 0
+                        render(item_tpl, item)
+                        _trim_item_tail(start_len, start_chars)
             else:
                 # 只扫描模板一次，原文中的 {images} 等字样不会被当成指令。
                 append(data.get(name, match[0]))

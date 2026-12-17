@@ -201,61 +201,110 @@ export function resolveCardFont(customPath = '') {
 }
 
 export function buildBriefCardSvg(brief = {}, { detailHint = '' } = {}) {
-  const items = Array.isArray(brief?.items) ? brief.items.slice(0, 3) : [];
+  const rawItems = Array.isArray(brief?.items) ? brief.items : [];
+  const compactNews = brief?.mode === 'updates'
+    && Boolean(brief?.compact_news)
+    && rawItems.length > 0
+    && rawItems.every((item) => item && typeof item === 'object' && Boolean(item.news));
+  const items = compactNews ? rawItems.slice(0, 6) : rawItems.slice(0, 3);
+  const rowHeight = compactNews ? 124 : 166;
   const width = 960;
-  const height = 180 + items.length * 166 + 72;
+  const height = 180 + items.length * rowHeight + 72;
   const ink = '#203c35';
   const green = '#387861';
   const muted = '#63766f';
+  const aiAccent = '#2f6f9f';
+  const rumorAccent = '#b45309';
+  const headerAccent = compactNews ? aiAccent : green;
   const datePart = String(brief?.date || '').split(' ')[0] || '';
-  const subtitle = `${brief?.title || '今日速报'}  /  ${datePart ? `${datePart} · ` : ''}北京时间`;
+  const subtitleTitle = compactNews ? `AI 快讯 · ${items.length} 条` : (brief?.title || '今日速报');
+  const subtitle = `${subtitleTitle}  /  ${datePart ? `${datePart} · ` : ''}北京时间`;
 
   const blocks = [];
-  items.forEach((item, idx) => {
-    const y = 163 + idx * 166;
-    const community = String(item?.community || '');
-    const color = COMMUNITY_COLORS[community] || green;
-    const label = item?.community_label || FALLBACK_LABELS[community] || '情报';
-    const pubLabel = item?.published_label ? String(item.published_label) : '';
-    const titleLines = wrapCardLines(item?.title || '新动态', 760, 30, 1);
-    const summaryLines = wrapCardLines(item?.summary || '', 760, 25, 2);
+  if (compactNews) {
+    items.forEach((item, idx) => {
+      const y = 160 + idx * rowHeight;
+      const isRumor = item?.news?.kind === 'rumor';
+      const accent = isRumor ? rumorAccent : aiAccent;
+      const source = String(item?.source_label || item?.source || 'AI 快讯');
+      const meta = isRumor ? `待核实 · ${source}` : source;
+      const when = String(item?.published_label || '').replace(/^发布：/, '').trim();
+      const titleLines = wrapCardLines(item?.title || 'AI 快讯', 760, 27, 2);
 
-    blocks.push(
-      `<line x1="52" y1="${y - 8}" x2="908" y2="${y - 8}" stroke="#e7ebe3" stroke-width="2" />`,
-      `<text x="52" y="${y + 44}" font-size="34" font-weight="600" fill="${color}">0${idx + 1}</text>`,
-      `<text x="127" y="${y + 25}" font-size="20" font-weight="600" fill="${color}">${escapeXml(label)}</text>`,
-    );
-    if (pubLabel) {
       blocks.push(
-        `<text x="907" y="${y + 24}" font-size="18" fill="${muted}" text-anchor="end">${escapeXml(pubLabel)}</text>`,
+        `<line x1="52" y1="${y - 6}" x2="908" y2="${y - 6}" stroke="#e7ebe3" stroke-width="2" />`,
+        `<text x="52" y="${y + 46}" font-size="32" font-weight="600" fill="${accent}">0${idx + 1}</text>`,
+        `<text x="127" y="${y + 24}" font-size="19" font-weight="${isRumor ? '600' : '400'}" fill="${isRumor ? rumorAccent : muted}">${escapeXml(meta)}</text>`,
+      );
+      if (when) {
+        blocks.push(
+          `<text x="907" y="${y + 23}" font-size="18" fill="${muted}" text-anchor="end">${escapeXml(when)}</text>`,
+        );
+      }
+      titleLines.forEach((line, n) => {
+        blocks.push(
+          `<text x="126" y="${y + 62 + n * 34}" font-size="27" font-weight="600" fill="${ink}">${escapeXml(line)}</text>`,
+        );
+      });
+    });
+
+    const omitted = Number(brief?.omitted_count) || 0;
+    const footerLeft = [omitted > 0 ? `另有 ${omitted} 条未列出` : '', detailHint].filter(Boolean).join(' · ');
+    if (footerLeft) {
+      blocks.push(
+        `<text x="54" y="${height - 43}" font-size="21" fill="${aiAccent}">${escapeXml(footerLeft)}</text>`,
       );
     }
-    titleLines.forEach((line, n) => {
-      blocks.push(
-        `<text x="126" y="${y + 69 + n * 36}" font-size="30" font-weight="600" fill="${ink}">${escapeXml(line)}</text>`,
-      );
-    });
-    summaryLines.forEach((line, n) => {
-      blocks.push(
-        `<text x="127" y="${y + 111 + n * 32}" font-size="25" fill="${muted}">${escapeXml(line)}</text>`,
-      );
-    });
-  });
-
-  if (detailHint) {
     blocks.push(
-      `<text x="54" y="${height - 43}" font-size="23" fill="${green}">${escapeXml(detailHint)}</text>`,
+      `<text x="906" y="${height - 43}" font-size="19" fill="${muted}" text-anchor="end">AniSignal</text>`,
+    );
+  } else {
+    items.forEach((item, idx) => {
+      const y = 163 + idx * rowHeight;
+      const community = String(item?.community || '');
+      const color = COMMUNITY_COLORS[community] || green;
+      const label = item?.community_label || FALLBACK_LABELS[community] || '情报';
+      const pubLabel = item?.published_label ? String(item.published_label) : '';
+      const titleLines = wrapCardLines(item?.title || '新动态', 760, 30, 1);
+      const summaryLines = wrapCardLines(item?.summary || '', 760, 25, 2);
+
+      blocks.push(
+        `<line x1="52" y1="${y - 8}" x2="908" y2="${y - 8}" stroke="#e7ebe3" stroke-width="2" />`,
+        `<text x="52" y="${y + 44}" font-size="34" font-weight="600" fill="${color}">0${idx + 1}</text>`,
+        `<text x="127" y="${y + 25}" font-size="20" font-weight="600" fill="${color}">${escapeXml(label)}</text>`,
+      );
+      if (pubLabel) {
+        blocks.push(
+          `<text x="907" y="${y + 24}" font-size="18" fill="${muted}" text-anchor="end">${escapeXml(pubLabel)}</text>`,
+        );
+      }
+      titleLines.forEach((line, n) => {
+        blocks.push(
+          `<text x="126" y="${y + 69 + n * 36}" font-size="30" font-weight="600" fill="${ink}">${escapeXml(line)}</text>`,
+        );
+      });
+      summaryLines.forEach((line, n) => {
+        blocks.push(
+          `<text x="127" y="${y + 111 + n * 32}" font-size="25" fill="${muted}">${escapeXml(line)}</text>`,
+        );
+      });
+    });
+
+    if (detailHint) {
+      blocks.push(
+        `<text x="54" y="${height - 43}" font-size="23" fill="${green}">${escapeXml(detailHint)}</text>`,
+      );
+    }
+    blocks.push(
+      `<text x="906" y="${height - 43}" font-size="19" fill="${muted}" text-anchor="end">AniSignal</text>`,
     );
   }
-  blocks.push(
-    `<text x="906" y="${height - 43}" font-size="19" fill="${muted}" text-anchor="end">AniSignal</text>`,
-  );
 
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="${SVG_FONT_STACK}">`,
     `<rect x="0" y="0" width="${width}" height="${height}" fill="#f6f4ed" />`,
     `<rect x="20" y="20" width="${width - 40}" height="${height - 40}" rx="24" ry="24" fill="#fffefa" />`,
-    `<rect x="48" y="47" width="7" height="71" rx="3" ry="3" fill="${green}" />`,
+    `<rect x="48" y="47" width="7" height="71" rx="3" ry="3" fill="${headerAccent}" />`,
     `<text x="76" y="76" font-size="38" font-weight="700" fill="${ink}">AniSignal 情报笺</text>`,
     `<text x="78" y="121" font-size="23" fill="${muted}">${escapeXml(subtitle)}</text>`,
     ...blocks,

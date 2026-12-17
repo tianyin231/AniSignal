@@ -1623,3 +1623,80 @@ def test_continuous_followup_window_when_prefer_anisignal_off(maibot_pkg):
     asyncio.run(p.hook_track_activity(inbound(ts_after_dec, "20001", "原神的呢", "m-after-dec", at_target="bot-10000")))
     names_after_dec, _ = run_planner(ts_after_dec, "@助手 原神的呢")
     assert names_after_dec == ["web_search"]
+
+
+def test_maibot_calendar_items_fallback_and_compact_ai_news_card(maibot_pkg):
+    tpl = maibot_pkg.tpl
+    p = maibot_pkg.plugin
+    cal_body = "接下来 24 小时，有 3 项活动或卡池截止：\n· 碧蓝航线 今天 23:59 截止：满赠活动"
+    cal_row = {
+        "kind": "calendar",
+        "body": cal_body,
+        "images": [],
+        "brief": {
+            "mode": "calendar",
+            "title": "日程提醒",
+            "items": [{
+                "title": "日程提醒",
+                "summary": "3 项活动或卡池截止",
+                "calendar_entries": [{"title": "满赠活动", "kind": "activity", "stage_at": "2026-12-16T15:59:00"}],
+                "sources": [{"title": "满赠活动", "kind": "activity", "stage_at": "2026-12-16T15:59:00"}],
+            }],
+        },
+    }
+    msg = tpl.render_notification(
+        cal_row,
+        {
+            "notification_template": "{intro}\n\n{items}",
+            "notification_item_template": "{index}. {title}\n{summary}\n发布时间：{time}\n来源：{source}\n{images}",
+        },
+        intro="顺手看眼到期项。",
+    )
+    assert msg.text == "顺手看眼到期项。\n\n" + cal_body
+    assert "发布时间：" not in msg.text and "来源：" not in msg.text
+
+    # 紧凑 AI 快讯合集（2~6 条）支持情报笺卡片渲染；单条走轻文本。
+    ai_brief = {
+        "mode": "updates",
+        "compact_news": True,
+        "title": "AI 快讯",
+        "date": "12/17",
+        "omitted_count": 5,
+        "items": [
+            {"title": f"AI 快讯标题 {i}", "community": "ai", "source_label": "TechCrunch · AI",
+             "published_label": f"发布：12/17 09:0{i}", "news": {"kind": "rumor" if i == 2 else "report"}}
+            for i in range(1, 7)
+        ],
+    }
+    assert tpl.is_card_brief(ai_brief) is True
+    assert tpl.is_card_brief({**ai_brief, "items": ai_brief["items"][:1]}) is False
+    font = maibot_pkg.card.find_chinese_font()
+    if font:
+        b64 = maibot_pkg.card.render_brief_card_base64(ai_brief, detail_hint="查看详情：/展开 2")
+        raw = base64.b64decode(b64)
+        assert raw.startswith(b"\x89PNG\r\n\x1a\n")
+
+    # send_brief_message 对多条紧凑 AI 快讯走 hybrid（开场 + 卡片），单条走纯文本。
+    umo = "maibot_qq:GroupMessage:607017290"
+    p.settings["targets"] = [{"umo": umo, "presentation": {"notification_format": "card"}}]
+    p._umo_to_stream[umo] = "stream-ai-group"
+    p.ctx.send.text.reset_mock()
+    p.ctx.send.hybrid.reset_mock()
+    p.ctx.send.text.return_value = {"sent": True, "message_id": "m-single"}
+    p.ctx.send.hybrid.return_value = {"sent": True, "message_id": "m-card"}
+
+    sent_single, _ = asyncio.run(
+        p.send_brief_message(umo, "开场\n\n单条快讯", brief={**ai_brief, "items": ai_brief["items"][:1]}, body="单条快讯")
+    )
+    assert sent_single is True
+    p.ctx.send.text.assert_awaited_once()
+    p.ctx.send.hybrid.assert_not_awaited()
+
+    if font:
+        sent_card, _ = asyncio.run(
+            p.send_brief_message(umo, "开场\n\n多条清单", brief=ai_brief, body="多条清单")
+        )
+        assert sent_card is True
+        p.ctx.send.hybrid.assert_awaited_once()
+        segs = p.ctx.send.hybrid.await_args.args[0]
+        assert any(seg.get("type") == "image" for seg in segs)

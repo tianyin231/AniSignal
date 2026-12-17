@@ -111,3 +111,78 @@ def test_image_only_template_without_images_still_has_a_fallback(template_module
     assert result.text=='定时提醒正文'
     result=template_module.render_notification(row,{'notification_template':'{content}'})
     assert result.text=='定时提醒正文'
+
+
+def test_calendar_items_template_without_schedule_falls_back_to_full_calendar_body(template_module):
+    body = '接下来 24 小时，有 2 项活动或卡池截止：\n· 碧蓝航线 今天 23:59 截止：满赠活动\n· 鸣潮 明天 03:59 截止：呜呜企划'
+    row = {
+        'kind': 'calendar',
+        'body': body,
+        'images': [],
+        'brief': {
+            'mode': 'calendar',
+            'title': '日程提醒',
+            'items': [{
+                'title': '日程提醒',
+                'summary': '2 项活动或卡池截止',
+                'calendar_entries': [
+                    {'title': '满赠活动', 'kind': 'activity', 'stage_at': '2026-12-16T15:59:00', 'url': 'https://example.test/1'},
+                ],
+                'sources': [
+                    {'title': '满赠活动', 'kind': 'activity', 'stage_at': '2026-12-16T15:59:00', 'url': 'https://example.test/1'},
+                ],
+            }],
+        },
+    }
+    # 未包含 {schedule} 的 {items} 模板应回退输出完整日程正文，不再发送空壳和空白时间/来源行。
+    result = template_module.render_notification(
+        row,
+        {
+            'notification_template': '{intro}\n\n{items}',
+            'notification_item_template': '{index}. {title}\n{summary}\n发布时间：{time}\n来源：{source}\n{images}',
+        },
+        '顺手看眼到期项。',
+    )
+    assert result.text == '顺手看眼到期项。\n\n' + body
+    assert '发布时间：' not in result.text and '来源：' not in result.text
+
+    # 显式写了 {schedule} 的每条模板保持原有展开行为。
+    with_schedule = template_module.render_notification(
+        row,
+        {
+            'notification_template': '{intro}\n\n{items}',
+            'notification_item_template': '{title}\n{schedule}',
+        },
+        '提醒。',
+    )
+    assert '满赠活动\n截止：2026-12-16 23:59' in with_schedule.text
+
+
+def test_items_template_without_images_does_not_emit_triple_newlines(template_module):
+    row = notice()
+    row['images'] = []
+    result = template_module.render_notification(
+        row,
+        {
+            'notification_template': '{intro}\n\n{items}',
+            'notification_item_template': '{index}. {title}\n{summary}\n来源：{source}\n{images}',
+        },
+        '开场。',
+    )
+    assert '\n\n\n' not in result.text
+    assert '来源：官方甲\n\n2. 第二条标题' in result.text
+
+
+def test_is_card_brief_covers_daily_and_multi_item_compact_ai_news(template_module):
+    assert template_module.is_card_brief({'mode': 'daily', 'items': [{'title': '早报'}]}) is True
+    compact_two = {
+        'mode': 'updates',
+        'compact_news': True,
+        'items': [
+            {'title': '新闻1', 'news': {'kind': 'report'}},
+            {'title': '新闻2', 'news': {'kind': 'rumor'}},
+        ],
+    }
+    assert template_module.is_card_brief(compact_two) is True
+    assert template_module.is_card_brief({**compact_two, 'items': compact_two['items'][:1]}) is False
+    assert template_module.is_card_brief({'mode': 'updates', 'items': [{'title': '游戏动态'}]}) is False

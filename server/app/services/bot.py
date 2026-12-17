@@ -1240,6 +1240,7 @@ async def _flush_merge_buffer(session, target, buffer: dict, now: datetime, *, q
         if len(prepared_items) != len(original_items):
             await save_merge_buffer(session, target.id, buffer)
         return
+    merge_minutes = int(target.config.get("merge_minutes", 0) or 0)
     can_send = True
     if quiet or congested:
         can_send = False
@@ -1256,15 +1257,22 @@ async def _flush_merge_buffer(session, target, buffer: dict, now: datetime, *, q
             ).hexdigest()[:32]
             await create_delivery(session, target, "updates", format_brief(brief, now), f"updates:{target.id}:{window_key}",
                                   media=collect_images(brief["items"], max_images), brief=brief)
-            # 每批文案有条数上限，只移除实际入队的来源，其余消息留待下一批。
-            remaining = [item for item in items if item["dedupe"] not in selected_keys]
+            # 纯 AI 快讯批次已按单窗口上限精选合并，超量旧条目不再留待后续轮次逐批泄洪；
+            # 游戏官方公告与混合队列仍保留未选中的来源，等待下一个合并窗口。
+            pure_news_flushed = bool(brief.get("compact_news")) and all(item.get("news") for item in items)
+            remaining = [
+                item for item in items
+                if item["dedupe"] not in selected_keys and not (pure_news_flushed and item.get("news"))
+            ]
+            next_wait = max(5, merge_minutes)
         else:
             # 社区内容和重复续报仍可被编辑筛掉；无法生成原文短讯的官方新消息保留重试。
             remaining = fresh_official
+            next_wait = 5
         logger.info("Bot merge target=%s candidates=%d selected=%d remaining=%d",
                     target.id, len(items), len(brief["items"]), len(remaining))
         await save_merge_buffer(session, target.id, {
-            "items": remaining, "flush_at": (now + timedelta(minutes=5)).isoformat() if remaining else None,
+            "items": remaining, "flush_at": (now + timedelta(minutes=next_wait)).isoformat() if remaining else None,
         })
     elif len(prepared_items) != len(original_items) or buffer.get("flush_at") != original_flush_at:
         # 免打扰或积压期间保持已到期 flush_at 不变，避免每分钟重复全量落盘写爆 binlog；

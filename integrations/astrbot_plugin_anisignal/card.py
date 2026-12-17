@@ -12,19 +12,29 @@ def render_brief_card(brief: dict, output: str, font_path: str = "", detail_hint
     if not font_file:
         raise FileNotFoundError("Chinese font is required for brief cards")
     font = lambda size: ImageFont.truetype(font_file, size)
-    items = brief.get("items", [])[:3]
-    width, height = 960, 180 + len(items) * 166 + 72
+    raw_items = brief.get("items") or []
+    compact_news = (
+        brief.get("mode") == "updates"
+        and bool(brief.get("compact_news"))
+        and bool(raw_items)
+        and all(isinstance(item, dict) and bool(item.get("news")) for item in raw_items)
+    )
+    items = raw_items[:6] if compact_news else raw_items[:3]
+    row_height = 124 if compact_news else 166
+    width, height = 960, 180 + len(items) * row_height + 72
     image = Image.new("RGB", (width, height), "#f6f4ed")
     draw = ImageDraw.Draw(image)
     ink, green, muted = "#203c35", "#387861", "#63766f"
+    ai_accent, rumor_accent = "#2f6f9f", "#b45309"
     draw.rounded_rectangle((20, 20, width - 20, height - 20), radius=24, fill="#fffefa")
-    draw.rounded_rectangle((48, 47, 55, 118), radius=3, fill=green)
+    draw.rounded_rectangle((48, 47, 55, 118), radius=3, fill=ai_accent if compact_news else green)
     draw.text((76, 42), "AniSignal 情报笺", font=font(38), fill=ink)
     date = brief.get("date", "").split(" ", 1)[0]
-    draw.text((78, 101), f"{brief.get('title', '今日速报')}  /  {date} · 北京时间", font=font(23), fill=muted)
-    colors = {"wuwa": "#bc922f", "blhx": "#368fba", "hsr": "#8671b8", "arknights": "#c7803c"}
+    subtitle_title = f"AI 快讯 · {len(items)} 条" if compact_news else brief.get("title", "今日速报")
+    draw.text((78, 101), f"{subtitle_title}  /  {date} · 北京时间", font=font(23), fill=muted)
+    colors = {"wuwa": "#bc922f", "blhx": "#368fba", "hsr": "#8671b8", "arknights": "#c7803c", "ai": ai_accent}
     # 分区名优先用服务端随资料下发的 community_label，新增分区无需改插件；这里只是旧服务端的兜底。
-    labels = {"wuwa": "鸣潮", "blhx": "碧蓝航线", "hsr": "星穹铁道", "arknights": "明日方舟"}
+    labels = {"wuwa": "鸣潮", "blhx": "碧蓝航线", "hsr": "星穹铁道", "arknights": "明日方舟", "ai": "AI 快讯"}
 
     def wrapped(text, max_width, face, lines=2):
         output_lines, current = [], ""
@@ -45,22 +55,43 @@ def render_brief_card(brief: dict, output: str, font_path: str = "", detail_hint
             output_lines[-1] = output_lines[-1][:-1] + "…"
         return output_lines
 
-    for index, item in enumerate(items, 1):
-        y = 163 + (index - 1) * 166
-        color = colors.get(item.get("community"), green)
-        draw.line((52, y - 8, 908, y - 8), fill="#e7ebe3", width=2)
-        draw.text((52, y + 14), f"0{index}", font=font(34), fill=color)
-        label = item.get("community_label") or labels.get(item.get("community"), "情报")
-        draw.text((127, y + 7), label, font=font(20), fill=color)
-        if item.get("published_label"):
-            draw.text((907, y + 7), item["published_label"], font=font(18), fill=muted, anchor="ra")
-        for n, line in enumerate(wrapped(item.get("title", "新动态"), 760, font(30), 1)):
-            draw.text((126, y + 42 + n * 36), line, font=font(30), fill=ink)
-        for n, line in enumerate(wrapped(item.get("summary") or "", 760, font(25))):
-            draw.text((127, y + 89 + n * 32), line, font=font(25), fill=muted)
-    if detail_hint:
-        draw.text((54, height - 64), detail_hint, font=font(23), fill=green)
-    draw.text((807, height - 62), "AniSignal", font=font(19), fill=muted)
+    if compact_news:
+        for index, item in enumerate(items, 1):
+            y = 160 + (index - 1) * row_height
+            is_rumor = isinstance(item.get("news"), dict) and item["news"].get("kind") == "rumor"
+            accent = rumor_accent if is_rumor else ai_accent
+            draw.line((52, y - 6, 908, y - 6), fill="#e7ebe3", width=2)
+            draw.text((52, y + 18), f"0{index}", font=font(32), fill=accent)
+            source = str(item.get("source_label") or item.get("source") or "AI 快讯")
+            meta = f"待核实 · {source}" if is_rumor else source
+            draw.text((127, y + 8), meta, font=font(19), fill=rumor_accent if is_rumor else muted)
+            when = str(item.get("published_label") or "").removeprefix("发布：").strip()
+            if when:
+                draw.text((907, y + 8), when, font=font(18), fill=muted, anchor="ra")
+            for n, line in enumerate(wrapped(item.get("title", "AI 快讯"), 760, font(27), 2)):
+                draw.text((126, y + 38 + n * 34), line, font=font(27), fill=ink)
+        omitted = int(brief.get("omitted_count") or 0)
+        footer_left = " · ".join(p for p in (f"另有 {omitted} 条未列出" if omitted > 0 else "", detail_hint) if p)
+        if footer_left:
+            draw.text((54, height - 62), footer_left, font=font(21), fill=ai_accent)
+        draw.text((906, height - 60), "AniSignal", font=font(19), fill=muted, anchor="ra")
+    else:
+        for index, item in enumerate(items, 1):
+            y = 163 + (index - 1) * row_height
+            color = colors.get(item.get("community"), green)
+            draw.line((52, y - 8, 908, y - 8), fill="#e7ebe3", width=2)
+            draw.text((52, y + 14), f"0{index}", font=font(34), fill=color)
+            label = item.get("community_label") or labels.get(item.get("community"), "情报")
+            draw.text((127, y + 7), label, font=font(20), fill=color)
+            if item.get("published_label"):
+                draw.text((907, y + 7), item["published_label"], font=font(18), fill=muted, anchor="ra")
+            for n, line in enumerate(wrapped(item.get("title", "新动态"), 760, font(30), 1)):
+                draw.text((126, y + 42 + n * 36), line, font=font(30), fill=ink)
+            for n, line in enumerate(wrapped(item.get("summary") or "", 760, font(25))):
+                draw.text((127, y + 89 + n * 32), line, font=font(25), fill=muted)
+        if detail_hint:
+            draw.text((54, height - 64), detail_hint, font=font(23), fill=green)
+        draw.text((807, height - 62), "AniSignal", font=font(19), fill=muted)
     Path(output).parent.mkdir(parents=True, exist_ok=True)
     image.save(output, "PNG", optimize=True)
     return output

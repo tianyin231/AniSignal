@@ -265,10 +265,10 @@ def news_item(index, published_at):
 
 
 async def test_quiet_night_keeps_updates_in_buffer_and_morning_sends_latest_batch(session, monkeypatch):
-    # 北京时间 02:00 起产生 6 条：夜里不入队，早上一个名额合并最新的，不各排一小时。
+    # 北京时间 02:00 起产生 9 条：夜里不入队，早上合并精选 6 条成一条紧凑清单，超量旧条目不再 5 分钟连发。
     night = utcnow().replace(hour=18, minute=0, second=0, microsecond=0) - timedelta(days=1)
-    row = await target(session, night - timedelta(hours=1), community="ai")
-    items = [news_item(index, night + timedelta(minutes=index)) for index in range(1, 7)]
+    row = await target(session, night - timedelta(hours=1), community="ai", merge_minutes=60)
+    items = [news_item(index, night + timedelta(minutes=index)) for index in range(1, 10)]
     remaining = list(items)
 
     async def query(*args, **kwargs):
@@ -279,19 +279,47 @@ async def test_quiet_night_keeps_updates_in_buffer_and_morning_sends_latest_batc
     monkeypatch.setattr(bot, "query_target", query)
     await bot.run_bot_notifications(session, night + timedelta(minutes=10))
     assert list(await session.scalars(select(BotDelivery))) == []
-    assert len((await bot.load_merge_buffer(session, row.id))["items"]) == 6
+    assert len((await bot.load_merge_buffer(session, row.id))["items"]) == 9
 
     morning = night + timedelta(hours=6, minutes=5)  # 北京时间 08:05
     await bot.run_bot_notifications(session, morning)
     rows = list(await session.scalars(select(BotDelivery)))
     assert len(rows) == 1 and rows[0].kind == "updates"
-    assert [item["id"] for item in rows[0].brief["items"]] == [6, 5]
-    left = (await bot.load_merge_buffer(session, row.id))["items"]
-    assert sorted(item["id"] for item in left) == [1, 2, 3, 4]
+    assert [item["id"] for item in rows[0].brief["items"]] == [9, 8, 7, 6, 5, 4]
+    assert rows[0].brief["omitted_count"] == 3 and "另有 3 条未列出。" in rows[0].body
+    assert (await bot.load_merge_buffer(session, row.id))["items"] == []
 
-    # 上一批还没发出时不再追加排队，保证下一批取到的仍是当时最新的。
+    # 缓冲已清空，5 分钟后不会再次刷屏吐出剩余隔夜条目。
     await bot.run_bot_notifications(session, morning + timedelta(minutes=6))
     assert len(list(await session.scalars(select(BotDelivery)))) == 1
+
+
+async def test_merge_remaining_respects_merge_minutes_window(session, monkeypatch):
+    """官方动态超过单批上限时，剩余条目须遵守会话配置的 merge_minutes，不再写死 5 分钟连发。"""
+    now = utcnow().replace(hour=4, minute=0, second=0, microsecond=0)
+    row = await target(session, now, merge_minutes=60)
+    items = [await bot.identify_item(session, {
+        'id': index, 'community': 'wuwa', 'identity': 'official', 'title': f'新增活动{index}',
+        'text': f'活动{index}将于10月15日开启。', 'published_at': now - timedelta(minutes=index),
+    }) for index in (1, 2, 3)]
+
+    async def two_items(session, candidates, *args, **kwargs):
+        return {'mode': 'updates', 'items': bot.fallback_items(candidates[:2], limit=2)}
+
+    monkeypatch.setattr(bot, 'build_shared_brief', two_items)
+    buffer = {'items': [{**bot._source(item), 'buffered_at': now.isoformat()} for item in items],
+              'flush_at': now.isoformat()}
+    await bot._flush_merge_buffer(session, row, buffer, now, quiet=False, quiet_critical=False, max_images=1)
+    saved = await bot.load_merge_buffer(session, row.id)
+    assert len(saved['items']) == 1
+    assert saved['flush_at'] == (now + timedelta(minutes=60)).isoformat()
+
+    # 5 分钟后未到下一轮合并窗口，不能提前发；60 分钟后再发。
+    await bot._flush_merge_buffer(session, row, saved, now + timedelta(minutes=5), quiet=False, quiet_critical=False, max_images=1)
+    assert len(list(await session.scalars(select(BotDelivery).where(BotDelivery.target_id == row.id)))) == 1
+    await bot._flush_merge_buffer(session, row, saved, now + timedelta(minutes=60), quiet=False, quiet_critical=False, max_images=1)
+    assert len(list(await session.scalars(select(BotDelivery).where(BotDelivery.target_id == row.id)))) == 2
+    assert (await bot.load_merge_buffer(session, row.id))['items'] == []
 
 
 @pytest.mark.parametrize("gap", [0, 20])

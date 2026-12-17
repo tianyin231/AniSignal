@@ -23,6 +23,7 @@ from app.services.settings import get_setting, set_setting
 logger = logging.getLogger(__name__)
 MAX_ITEMS = 3
 UPDATE_ITEMS = 2
+NEWS_UPDATE_ITEMS = 6
 SUMMARY_LIMIT = 60
 UPDATE_MAX_AGE = timedelta(hours=24)
 _COPY_PREFIX = "bot_copy_v1_"
@@ -609,8 +610,16 @@ def _news_text(item: dict, *, label: bool) -> str:
     return f"[传闻] {text}" if rumor else text
 
 
-def _update_block(item: dict, now: datetime | None, *, label: bool = True) -> str:
+def _update_block(item: dict, now: datetime | None, *, label: bool = True, compact_news: bool = False) -> str:
     if item.get("news"):
+        if compact_news:
+            headline = item.get("title") or item["news"]["headline"]
+            rumor = item["news"].get("kind") == "rumor"
+            if label:
+                head = f"[{'AI 传闻' if rumor else 'AI 快讯'}] {headline}"
+            else:
+                head = f"[传闻] {headline}" if rumor else headline
+            return "\n".join(filter(None, (head, _footer(item, now))))
         if (item.get("share_text") or "").startswith("[AI "):
             # 旧快照的文案已含标签、来源和链接，只补发布时间。
             return "\n".join(filter(None, (item["share_text"], publication_label(item))))
@@ -691,19 +700,39 @@ def products_brief(items: list[dict], now: datetime) -> dict:
             "date": (now + timedelta(hours=8)).strftime("%m/%d"), "items": selected}
 
 
+def _news_priority(item: dict) -> tuple[int, datetime]:
+    """AI 快讯合集超限时优先保留高编辑分，次按最新发布时间排序。"""
+    news = item.get("news") or {}
+    scores = (news.get("selection") or {}).get("scores") or []
+    if scores:
+        score = sum(scores) // len(scores)
+    else:
+        score = int((news.get("imported_publication") or {}).get("score") or 0)
+    return (score, _published(item.get("published_at")) or datetime.min)
+
+
 def format_brief(brief: dict, now: datetime | None = None, *, limit: int | None = None) -> str:
     if brief.get("mode") == "products":
         return format_products(brief.get("items") or [])
-    default_limit = UPDATE_ITEMS if brief.get("mode") == "updates" else MAX_ITEMS
+    raw_items = brief.get("items") or []
+    compact_news = bool(brief.get("compact_news"))
+    all_news_items = bool(raw_items) and all(item.get("news") for item in raw_items)
+    if brief.get("mode") == "updates":
+        default_limit = NEWS_UPDATE_ITEMS if (compact_news and all_news_items) else UPDATE_ITEMS
+    else:
+        default_limit = MAX_ITEMS
     effective_limit = max(1, min(len(_NUMBERS), int(limit or brief.get("limit") or default_limit)))
-    items = brief["items"][:effective_limit]
+    items = raw_items[:effective_limit]
     if brief.get("mode") == "updates":
         # 多条快讯共用一个标题，逐条只标出传闻。
         all_news = len(items) > 1 and all(item.get("news") for item in items)
         blocks = [f"AI 快讯 · {len(items)} 条"] if all_news else []
         for index, item in enumerate(items, 1):
             number = f"{_NUMBERS[index - 1]} " if len(items) > 1 else ""
-            blocks.append(number + _update_block(item, now, label=not all_news))
+            blocks.append(number + _update_block(item, now, label=not all_news, compact_news=compact_news))
+        omitted = int(brief.get("omitted_count") or 0)
+        if compact_news and all_news_items and omitted > 0 and items:
+            blocks.append(f"另有 {omitted} 条未列出。")
         return "\n\n".join(blocks) or "暂时没有值得单独推送的新消息。"
     # 早报日期仅表示刊期，不把生成时刻摆在消息头上冒充内容发布时间。
     lines = [f"{brief['title']} · {brief['date'].split(' ', 1)[0]}"]
@@ -826,9 +855,20 @@ async def _resolve_cached_shared_copy(session, item: dict, source: dict, now: da
 async def build_shared_brief(session, items: list[dict], now=None, *, mode="updates") -> dict:
     """自动推送按事实复用基础文案；会话订阅和已读历史不交给文案模型决定。"""
     now = now or utcnow()
-    limit = MAX_ITEMS if mode == "daily" else UPDATE_ITEMS
+    all_news = bool(items) and all(item.get("news") for item in items)
+    compact_news = mode == "updates" and any(item.get("news") for item in items)
+    if mode == "daily":
+        limit = MAX_ITEMS
+    elif all_news:
+        limit = NEWS_UPDATE_ITEMS
+    else:
+        limit = UPDATE_ITEMS
+    ordered = items
+    if mode == "updates" and all_news and len(items) > limit:
+        top = sorted(items, key=_news_priority, reverse=True)[:limit]
+        ordered = sorted(top, key=lambda item: _published(item.get("published_at")) or datetime.min, reverse=True)
     selected = []
-    for item in items:
+    for item in ordered:
         source = _source(item)
         if source.get("custom_feed"):
             # 定制官号直接保留原文；复用模板和投递限流，不为新增频道调用摘要模型。
@@ -845,13 +885,29 @@ async def build_shared_brief(session, items: list[dict], now=None, *, mode="upda
             edited = await _resolve_cached_shared_copy(session, item, source, now)
         for row in edited:
             row["published_label"] = publication_label(row)
+            if row.get("news"):
+                row["source_label"] = source_label(row)
             if row.get("is_supplement"):
                 row["title"] = "补充 · " + row["title"]
             selected.append(row)
         if len(selected) >= limit:
             break
-    return {"mode": mode, "layout": LAYOUT, "title": "今日速报" if mode == "daily" else "刚刚的重点",
-            "date": (now + timedelta(hours=8)).strftime("%m/%d"), "items": selected}
+    brief = {
+        "mode": mode,
+        "layout": LAYOUT,
+        "title": "今日速报" if mode == "daily" else ("AI 快讯" if all_news else "刚刚的重点"),
+        "date": (now + timedelta(hours=8)).strftime("%m/%d"),
+        "items": selected,
+    }
+    if compact_news:
+        brief["compact_news"] = True
+    if mode == "updates" and all_news:
+        brief["limit"] = limit
+        omitted = max(0, len(items) - len(selected))
+        if omitted:
+            brief["omitted_count"] = omitted
+            brief["truncated"] = True
+    return brief
 
 
 def format_detail(item: dict) -> str:

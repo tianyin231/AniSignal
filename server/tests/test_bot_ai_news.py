@@ -64,9 +64,14 @@ async def test_late_review_pushes_nonofficial_news_once(session, monkeypatch):
     await bot.run_bot_notifications(session, now)
     await bot.run_bot_notifications(session, now + timedelta(minutes=1))
     assert len(calls) == 1
-    assert calls[0][1] == private.umo and raw.url in calls[0][2]
+    assert calls[0][1] == private.umo
+    assert "[AI 快讯] 作者报道 Codex 新功能测试" in calls[0][2]
+    assert raw.url not in calls[0][2]
     row = await session.scalar(select(BotDelivery))
     assert row.kind == "updates" and row.status == "accepted"
+    assert row.brief["compact_news"] is True
+    assert row.brief["items"][0]["url"] == raw.url
+    assert "作者称部分用户已获测试资格" in row.brief["items"][0]["summary"]
 
 
 async def test_ai_merge_keeps_news_metadata_and_source_link(session, monkeypatch):
@@ -86,7 +91,11 @@ async def test_ai_merge_keeps_news_metadata_and_source_link(session, monkeypatch
     assert not calls
     assert (await bot.load_merge_buffer(session, private.id))["items"][0]["news"]["newsworthy"]
     await bot.run_bot_notifications(session, now + timedelta(minutes=31))
-    assert len(calls) == 1 and raw.url in calls[0][2] and "待核实" in calls[0][2]
+    assert len(calls) == 1
+    assert "[AI 快讯] 作者报道 Codex 新功能测试" in calls[0][2]
+    assert "B站 资讯作者" in calls[0][2] and raw.url not in calls[0][2]
+    row = await session.scalar(select(BotDelivery))
+    assert row.brief["items"][0]["url"] == raw.url and "待核实" in row.brief["items"][0]["summary"]
 
 
 async def test_old_group_ai_snapshot_and_changed_review_are_cancelled(session, monkeypatch):

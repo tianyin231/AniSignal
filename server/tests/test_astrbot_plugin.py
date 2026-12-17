@@ -1136,3 +1136,29 @@ async def test_all_scope_query_passes_scope_all_for_interactive_queries_only(plu
     req = SimpleNamespace(system_prompt='base', extra_user_content_parts=[], func_tool=None)
     await plugin.add_instructions(ev, req)
     assert '全站公开情报' in req.system_prompt and '联网核实' in req.system_prompt
+
+
+async def test_compact_ai_news_renders_card_only_for_multi_item_batches(plugin, monkeypatch):
+    card = implementation(plugin, 'card')
+    render = Mock(side_effect=lambda brief, path, font, hint: path)
+    monkeypatch.setattr(card, 'render_brief_card', render)
+    umo = delivery()['umo']
+    plugin.config['targets'] = [{'umo': umo, 'presentation': {'notification_format': 'card'}}]
+    multi_brief = {
+        'mode': 'updates',
+        'compact_news': True,
+        'title': 'AI 快讯',
+        'date': '12/17',
+        'omitted_count': 4,
+        'items': [
+            {'title': 'Meta 发布 Muse 更新', 'community': 'ai', 'source_label': 'TechCrunch · AI', 'published_label': '发布：12/17 09:09', 'news': {'kind': 'report'}},
+            {'title': '某新模型传闻泄露', 'community': 'ai', 'source_label': 'X @test', 'published_label': '发布：12/17 08:30', 'news': {'kind': 'rumor'}},
+        ],
+    }
+    await plugin.send_brief_message(umo, '开场\n\n正文', multi_brief, body='正文')
+    render.assert_called_once()
+
+    render.reset_mock()
+    single_brief = {**multi_brief, 'items': multi_brief['items'][:1]}
+    await plugin.send_brief_message(umo, '开场\n\n单条', single_brief, body='单条')
+    render.assert_not_called()

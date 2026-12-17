@@ -22,7 +22,7 @@ from astrbot.core.message.message_event_result import MessageChain
 
 from .configuration import (apply_subscription, cleanup_legacy_configuration, configuration_revision, live_schema,
     normalize_view_configuration, quota_summary, to_plugin_target, to_server_target, update_catalog, upgrade_subscriptions)
-from .notification_template import details_hint, render_notification
+from .notification_template import details_hint, is_card_brief, render_notification
 
 try:
     from astrbot.api.web import error_response, json_response, request as web_request
@@ -30,7 +30,7 @@ except ImportError:  # 没有插件视图接口的 AstrBot 只保留原生设置
     web_request = None
 
 
-VERSION = "1.18.0"
+VERSION = "1.18.1"
 PLUGIN_NAME = "astrbot_plugin_anisignal"
 # AstrBot 的「更新」下载插件仓库默认分支；从链接安装时卡片不提示新版本，由设置页自己检查。
 LATEST_METADATA_URL = "https://raw.githubusercontent.com/tianyin231/AstrBot_Plugin_AniSignal/HEAD/metadata.yaml"
@@ -190,7 +190,7 @@ def _build_brief_chain(card: str | None, text: str, body: str, images, max_image
 async def _render_optional_brief_card(
     directory: str, brief, message_format: str, card_font_path: str, show_details_hint: bool
 ) -> str | None:
-    if message_format != "card" or not brief or brief.get("mode") != "daily" or not brief.get("items"):
+    if message_format != "card" or not is_card_brief(brief):
         return None
     try:
         from .card import render_brief_card
