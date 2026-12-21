@@ -76,7 +76,6 @@ class Evidence(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     event_id: Mapped[int] = mapped_column(
         ForeignKey("events.id", name="fk_evidences_event_id_events", ondelete="CASCADE"),
-        index=True,
     )
     raw_content_id: Mapped[int] = mapped_column(
         ForeignKey("raw_contents.id", name="fk_evidences_raw_content_id_raw_contents", ondelete="CASCADE"),

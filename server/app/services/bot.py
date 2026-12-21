@@ -1,6 +1,7 @@
 """AstrBot 消息通道、只读查询工具和按会话调度。"""
 
 import hashlib
+import json
 import logging
 from collections import Counter, defaultdict, deque
 from datetime import datetime, timedelta
@@ -727,9 +728,22 @@ async def _with_release_keys(session, items: list[dict]) -> list[dict]:
 
     ids = {item["id"] for item in items if isinstance(item.get("id"), int)
            and item.get("identity") == "official" and not item.get("news") and not item.get("fulfillment_revision")}
-    pairs = list(await session.scalars(select(ContentMatch).where(
-        ContentMatch.is_same_event.is_(True), ContentMatch.confidence >= MATCH_CONFIDENCE,
-        or_(ContentMatch.left_raw_id.in_(ids), ContentMatch.right_raw_id.in_(ids))))) if ids else []
+    if ids:
+        # 拆成左右两侧各自命中索引的查询，避免 OR 跨列条件导致 MySQL 退化为全表扫描。
+        pair_map: dict[int, ContentMatch] = {}
+        for col in (ContentMatch.left_raw_id, ContentMatch.right_raw_id):
+            found = await session.scalars(
+                select(ContentMatch).where(
+                    ContentMatch.is_same_event.is_(True),
+                    ContentMatch.confidence >= MATCH_CONFIDENCE,
+                    col.in_(ids),
+                )
+            )
+            for row in found:
+                pair_map[row.id] = row
+        pairs = list(pair_map.values())
+    else:
+        pairs = []
     linked_ids = {cid for pair in pairs for cid in (pair.left_raw_id, pair.right_raw_id)}
     metadata = {rid: (community, parsed) for rid, community, parsed in (await session.execute(
         select(RawContent.id, RawContent.community, func.max(ContentVersion.parsed_at))
@@ -787,42 +801,91 @@ async def _collapse_releases(session, items: list[dict]) -> list[dict]:
 
 async def known_notification_keys(session, target_id: int, now=None, *, before_delivery_id=None) -> set[str]:
     now = now or utcnow()
-    rows = list(await session.scalars(select(BotDelivery).where(BotDelivery.target_id == target_id,
+    recent_cutoff = now - timedelta(days=7)
+    topic_cutoff = now - timedelta(hours=72)
+    base_filters = [
+        BotDelivery.target_id == target_id,
         BotDelivery.kind.in_(["updates", "critical", "daily"]),
         BotDelivery.status.in_(["pending", "failed", "sending", "accepted", "unknown"]),
         *([or_(BotDelivery.id < before_delivery_id, BotDelivery.status.in_(["sending", "accepted", "unknown"]))]
-          if before_delivery_id is not None else []))))
+          if before_delivery_id is not None else []),
+    ]
+    # 近 7 天按需投影 brief（跳过 body/media/rendered_body/receipt）；更早记录仅取 notification_keys，
+    # 避免每次去重都把 90% 历史大字段整行拉出数据库。
+    recent_rows = (
+        await session.execute(
+            select(BotDelivery.id, BotDelivery.created_at, BotDelivery.dedupe_key, BotDelivery.brief).where(
+                *base_filters, BotDelivery.created_at >= recent_cutoff
+            )
+        )
+    ).all()
+    old_rows = (
+        await session.execute(
+            select(
+                BotDelivery.id,
+                BotDelivery.dedupe_key,
+                BotDelivery.brief["notification_keys"],
+            ).where(*base_filters, BotDelivery.created_at < recent_cutoff)
+        )
+    ).all()
     keys = set()
-    sources = [source for row in rows if row.created_at >= now - timedelta(days=7)
-               for item in (row.brief or {}).get("items", []) for source in (item.get("sources") or [item])]
+    sources = [source for _rid, _created_at, _dkey, brief in recent_rows
+               for item in (brief or {}).get("items", []) for source in (item.get("sources") or [item])]
     for source in await _with_repost_keys(session, sources):
         keys.update(source.get("same_release_keys") or [])
         if source.get("repost_key"):
             keys.add((await identify_item(session, source))["dedupe"])
     legacy_content_ids = set()
     legacy_event_ids = set()
-    for row in rows:
-        brief = row.brief or {}
-        recent = row.created_at >= now - timedelta(hours=72)
-        keys.update(key for key in brief.get("notification_keys", []) if not key.startswith("topic:") or recent)
-        if not brief.get("notification_keys"):
-            for item in brief.get("items", []):
-                # 用来源原始标题，不把 AI 编辑后的短标题当作主题身份。
+
+    def _collect_legacy_brief(brief: dict, *, recent: bool) -> None:
+        for item in brief.get("items", []):
+            # 用来源原始标题，不把 AI 编辑后的短标题当作主题身份。
+            if recent:
+                keys.update(topic for source in (item.get("sources") or [item]) if (topic := notification_topic(source)))
+            for source in [item, *item.get("sources", [])]:
+                if source.get("dedupe"):
+                    keys.add(source["dedupe"])
+                    continue
+                # 旧快照没有结论指纹，按精确事件/内容身份降噪；新快照始终按结论指纹。
+                if source.get("event_id") and recent:
+                    legacy_event_ids.add(source["event_id"])
+                ids = source.get("content_ids") or ([source["id"]] if source.get("id") else [])
                 if recent:
-                    keys.update(topic for source in (item.get("sources") or [item]) if (topic := notification_topic(source)))
-                for source in [item, *item.get("sources", [])]:
-                    if source.get("dedupe"):
-                        keys.add(source["dedupe"])
-                        continue
-                    # 旧快照没有结论指纹，按精确事件/内容身份降噪；新快照始终按结论指纹。
-                    if source.get("event_id") and recent:
-                        legacy_event_ids.add(source["event_id"])
-                    ids = source.get("content_ids") or ([source["id"]] if source.get("id") else [])
-                    if recent:
-                        legacy_content_ids.update(cid for cid in ids if isinstance(cid, int))
-                    keys.update(hashlib.sha256(f"content:{cid}".encode()).hexdigest()[:32] for cid in ids)
-        if row.dedupe_key.startswith((f"updates:{target_id}:", f"critical:{target_id}:")):
-            keys.add(row.dedupe_key.rsplit(":", 1)[-1])
+                    legacy_content_ids.update(cid for cid in ids if isinstance(cid, int))
+                keys.update(hashlib.sha256(f"content:{cid}".encode()).hexdigest()[:32] for cid in ids)
+
+    for _rid, created_at, dedupe_key, brief in recent_rows:
+        brief = brief or {}
+        recent = created_at >= topic_cutoff
+        nkeys = brief.get("notification_keys")
+        if nkeys:
+            keys.update(key for key in nkeys if not key.startswith("topic:") or recent)
+        else:
+            _collect_legacy_brief(brief, recent=recent)
+        if dedupe_key.startswith((f"updates:{target_id}:", f"critical:{target_id}:")):
+            keys.add(dedupe_key.rsplit(":", 1)[-1])
+
+    legacy_old_ids: list[int] = []
+    for rid, dedupe_key, raw_nkeys in old_rows:
+        parsed_nkeys = raw_nkeys
+        if isinstance(raw_nkeys, str):
+            try:
+                parsed_nkeys = json.loads(raw_nkeys)
+            except ValueError:
+                parsed_nkeys = None
+        if isinstance(parsed_nkeys, list) and parsed_nkeys:
+            keys.update(key for key in parsed_nkeys if isinstance(key, str) and not key.startswith("topic:"))
+        else:
+            legacy_old_ids.append(rid)
+        if dedupe_key.startswith((f"updates:{target_id}:", f"critical:{target_id}:")):
+            keys.add(dedupe_key.rsplit(":", 1)[-1])
+
+    if legacy_old_ids:
+        for (brief,) in (
+            await session.execute(select(BotDelivery.brief).where(BotDelivery.id.in_(legacy_old_ids)))
+        ).all():
+            _collect_legacy_brief(brief or {}, recent=False)
     if legacy_content_ids:
         events = await session.scalars(select(Evidence.event_id).join(Event, Event.id == Evidence.event_id).where(
             Evidence.raw_content_id.in_(legacy_content_ids), Evidence.role != "excluded", Event.is_active.is_(True)))
@@ -1422,15 +1485,16 @@ async def _process_target_updates(
 ) -> None:
     payload = await query_target(session, target, now=now, collected_after=target.last_scan_at, notification="updates")
     critical_items, normal_items, product_items = [], [], []
-    already = await known_notification_keys(session, target.id, now)
     candidates = [item for item in payload["items"] if is_recent_item(item, now)]
-    for item in await prepare_update_items(session, target.id, candidates, now, already):
-        if item.get("fulfillment_revision"):
-            product_items.append(item)
-        elif classify_item(item) == "critical":
-            critical_items.append(item)
-        else:
-            normal_items.append(item)
+    if candidates:
+        already = await known_notification_keys(session, target.id, now)
+        for item in await prepare_update_items(session, target.id, candidates, now, already):
+            if item.get("fulfillment_revision"):
+                product_items.append(item)
+            elif classify_item(item) == "critical":
+                critical_items.append(item)
+            else:
+                normal_items.append(item)
 
     if product_items:
         # 同一轮的周边变化合成一条；预售、到货不算急事，按普通动态遵守免打扰。

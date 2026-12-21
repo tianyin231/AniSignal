@@ -17,7 +17,9 @@ from collections.abc import Awaitable, Callable
 import gzip
 import json
 import logging
+import time
 from typing import Any, TypeVar
+from uuid import uuid4
 import weakref
 
 from fastapi.encoders import jsonable_encoder
@@ -27,6 +29,9 @@ logger = logging.getLogger(__name__)
 
 CACHE_PREFIX = "pubcache:v1:"
 SITE_CONFIG_KEY = f"{CACHE_PREFIX}site-config"
+VISIBILITY_VERSION_KEY = f"{CACHE_PREFIX}vis-ver"
+BOT_RUNTIME_PREFIX = "anisignal:bot-runtime:"
+BOT_RUNTIME_PERSIST_PREFIX = "anisignal:bot-runtime-persisted:"
 # 写入以下任一配置时，立即失效公开站点配置缓存，避免管理端修改出现延迟。
 SITE_CONFIG_SETTINGS = frozenset({
     "ai",
@@ -58,9 +63,41 @@ def invalidate_official_links_cache() -> None:
 
 
 def register_cache_redis(redis: Any) -> None:
-    """在 API lifespan 启动/关闭时绑定默认 Redis 客户端，供配置写入后自动失效缓存。"""
+    """在 API/Worker lifespan 启动/关闭时绑定默认 Redis 客户端，供配置与可见性失效复用。"""
     global _default_redis
     _default_redis = redis
+
+
+def get_cache_redis() -> Any:
+    return _default_redis
+
+
+async def get_visibility_version(redis: Any = None) -> str | None:
+    """O(1) 读取内容可见性版本号；Redis 不可用时返回 None 由调用方回退 SQL。"""
+    target = redis if redis is not None else _default_redis
+    if target is None:
+        return None
+    try:
+        stored = await target.get(VISIBILITY_VERSION_KEY)
+        if stored:
+            return stored.decode("utf-8") if isinstance(stored, bytes) else str(stored)
+        seed = f"{time.time_ns()}-{uuid4().hex[:6]}"
+        await target.set(VISIBILITY_VERSION_KEY, seed, nx=True)
+        stored = await target.get(VISIBILITY_VERSION_KEY)
+        return (stored.decode("utf-8") if isinstance(stored, bytes) else str(stored)) if stored else seed
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def bump_visibility_version(redis: Any = None) -> None:
+    """内容隐藏/恢复/删除后切换全局版本号，免去公开请求重复扫描全部隐藏行。"""
+    target = redis if redis is not None else _default_redis
+    if target is None:
+        return
+    try:
+        await target.set(VISIBILITY_VERSION_KEY, f"{time.time_ns()}-{uuid4().hex[:6]}")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _lock_for(key: str) -> asyncio.Lock:

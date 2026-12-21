@@ -291,8 +291,11 @@ async def on_startup(ctx) -> None:
     from app.db import SessionLocal
     from app.services.ai import register_ai_redis
     from app.services.collect import recover_stale_runs
+    from app.services.public_cache import register_cache_redis
 
-    register_ai_redis(ctx.get("redis") if isinstance(ctx, dict) else None)
+    redis_pool = ctx.get("redis") if isinstance(ctx, dict) else None
+    register_ai_redis(redis_pool)
+    register_cache_redis(redis_pool)
     async with SessionLocal() as session:
         await sync_communities(session)
         recovered = await recover_stale_runs(session)
@@ -302,8 +305,10 @@ async def on_startup(ctx) -> None:
 
 async def on_shutdown(ctx) -> None:
     from app.services.ai import close_ai_http_client, register_ai_redis
+    from app.services.public_cache import register_cache_redis
 
     register_ai_redis(None)
+    register_cache_redis(None)
     await close_ai_http_client()
 
 

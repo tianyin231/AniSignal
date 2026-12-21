@@ -1,6 +1,7 @@
 """插件接入密钥只授权本实例的会话，不授予站点管理员权限。"""
 
 import hashlib
+import json
 import secrets
 from datetime import datetime, timedelta
 
@@ -8,6 +9,7 @@ from sqlalchemy import func, select, update
 
 from app.clock import utcnow
 from app.models import BotClient, BotDelivery, BotTarget, User
+from app.services.public_cache import BOT_RUNTIME_PREFIX, get_cache_redis
 from app.services.settings import get_setting, set_setting
 
 LEGACY_CLIENT = "legacy"
@@ -85,13 +87,28 @@ async def identity(session, client_id: str) -> dict:
     return {"client_id": client_id, "name": config.get("name", "现有 AstrBot"), "user": None, "legacy": True}
 
 
+async def _load_runtime(session, client_id: str) -> dict:
+    redis = get_cache_redis()
+    if redis is not None:
+        try:
+            raw = await redis.get(f"{BOT_RUNTIME_PREFIX}{client_id}")
+            if raw:
+                text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+                parsed = json.loads(text)
+                if isinstance(parsed, dict):
+                    return parsed
+        except Exception:  # noqa: BLE001 - Redis 异常时回退数据库快照
+            pass
+    return await get_setting(session, setting_key("bot_runtime", client_id)) or {}
+
+
 async def user_client_views(session, user_id: int) -> list[dict]:
     owned = select(BotClient.id).where(BotClient.user_id == user_id)
     counts = dict((await session.execute(select(BotTarget.client_id, func.count()).where(
         BotTarget.client_id.in_(owned)).group_by(BotTarget.client_id))).all())
     result = []
     for row in await session.scalars(select(BotClient).where(BotClient.user_id == user_id).order_by(BotClient.created_at.desc())):
-        runtime = await get_setting(session, setting_key("bot_runtime", row.id)) or {}
+        runtime = await _load_runtime(session, row.id)
         last_seen = runtime.get("last_seen")
         result.append({"id": row.id, "name": row.name, "enabled": row.enabled, "token_tail": row.token_tail,
             "created_at": row.created_at, "rotated_at": row.rotated_at, "last_seen": last_seen,
@@ -124,7 +141,7 @@ async def client_views(session) -> list[dict]:
     for client_id, config in clients.items():
         if await session.get(BotClient, client_id):
             continue
-        runtime = await get_setting(session, setting_key("bot_runtime", client_id)) or {}
+        runtime = await _load_runtime(session, client_id)
         last_seen = runtime.get("last_seen")
         seen_at = datetime.fromisoformat(last_seen) if last_seen else None
         rows.append({"id": client_id, "name": config["name"], "enabled": config.get("enabled", True),

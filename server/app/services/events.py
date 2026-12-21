@@ -17,7 +17,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -154,7 +154,10 @@ async def load_classified_contents(
     if communities is not None:
         where_clauses.append(RawContent.community.in_(communities))
     if since is not None:
-        time_cond = func.coalesce(RawContent.published_at, RawContent.collected_at) >= since
+        time_cond = or_(
+            RawContent.published_at >= since,
+            and_(RawContent.published_at.is_(None), RawContent.collected_at >= since),
+        )
         if include_raw_ids:
             where_clauses.append(or_(time_cond, RawContent.id.in_(include_raw_ids)))
         else:
@@ -810,10 +813,10 @@ async def _reconcile_official_event(
 async def load_merch_links(session: AsyncSession, contents: list[ContentRow]) -> dict[int, dict[int, int]]:
     """AI 判定过的商品 → {内容 → 判定时的版本}。整轮聚合只查一次，不随商品数重复。"""
     raw_ids = {row.raw_id for row in contents}
+    if not raw_ids:
+        return {}
     links: dict[int, dict[int, int]] = {}
-    for scan in await session.scalars(select(MerchScan)):
-        if scan.raw_content_id not in raw_ids:
-            continue
+    for scan in await session.scalars(select(MerchScan).where(MerchScan.raw_content_id.in_(raw_ids))):
         fulfillment = (scan.result or {}).get("fulfillment") or {}
         for signal in fulfillment.get("signals", []):
             if signal.get("product_id"):

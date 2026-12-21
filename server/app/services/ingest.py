@@ -252,6 +252,10 @@ async def ingest_items(
                 exc,
             )
     await session.commit()
+    if stats.touched_content_ids and get_community(community).domain == "news":
+        from app.services.public_cache import bump_visibility_version
+
+        await bump_visibility_version()
     return stats
 
 
@@ -612,4 +616,8 @@ async def reparse_contents(
         content.content_hash = fingerprint
         updated += 1
     await session.commit()
+    if updated and any(get_community(c.community).domain == "news" for c in rows):
+        from app.services.public_cache import bump_visibility_version
+
+        await bump_visibility_version()
     return {"checked": checked, "updated": updated, "failed": failed}

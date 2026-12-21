@@ -275,12 +275,17 @@ def _build_public_content_item(
     )
 
 
-async def visibility_key(session: AsyncSession) -> str:
+async def visibility_key(session: AsyncSession, redis=None) -> str:
     """隐藏或恢复内容后立即切换缓存，覆盖列表总数及关联证据。"""
+    from app.services.public_cache import get_visibility_version
+
+    version = await get_visibility_version(redis)
+    if version is not None:
+        return version
     if session.get_bind().dialect.name == "mysql":
         from sqlalchemy import text
 
-        # MySQL 的 IS TRUE 会全表扫描。用等值走覆盖索引，每 64 个连续 ID 用一个位图精确表示。
+        # 无 Redis 兜底：等值走覆盖索引，每 64 个连续 ID 用一个位图精确表示。
         rows = await session.execute(text(
             "SELECT id DIV 64 AS bucket, BIT_OR(1 << MOD(id, 64)) AS mask "
             "FROM raw_contents WHERE hidden = TRUE GROUP BY bucket ORDER BY bucket"

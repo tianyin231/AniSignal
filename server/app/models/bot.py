@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.clock import utcnow
@@ -42,9 +42,14 @@ class BotTarget(Base):
 
 class BotDelivery(Base):
     __tablename__ = "bot_deliveries"
+    __table_args__ = (
+        Index("ix_bot_deliveries_status_updated", "status", "updated_at", "id"),
+        Index("ix_bot_deliveries_target_status_kind_created", "target_id", "status", "kind", "created_at"),
+        Index("ix_bot_deliveries_target_status_updated", "target_id", "status", "updated_at", "id"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    target_id: Mapped[int] = mapped_column(ForeignKey("bot_targets.id", ondelete="CASCADE"), index=True)
+    target_id: Mapped[int] = mapped_column(ForeignKey("bot_targets.id", ondelete="CASCADE"))
     dedupe_key: Mapped[str] = mapped_column(String(190), unique=True)
     kind: Mapped[str] = mapped_column(String(20))
     body: Mapped[str] = mapped_column(Text)

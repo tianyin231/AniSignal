@@ -5,6 +5,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 
 from sqlalchemy import select, update
+from sqlalchemy.orm import defer
 
 from app.clock import to_beijing, utcnow
 from app.models import BotClient, BotDelivery, BotTarget, ContentSchedule
@@ -55,6 +56,12 @@ async def expire_pending_deliveries(session, now: datetime) -> None:
     waiting = (BotDelivery.status.in_(["pending", "failed"]), BotDelivery.attempts < 3)
     rows = await session.execute(
         select(BotDelivery, BotTarget.config["daily_time"].as_string())
+        .options(
+            defer(BotDelivery.body),
+            defer(BotDelivery.media),
+            defer(BotDelivery.rendered_body),
+            defer(BotDelivery.receipt),
+        )
         .join(BotTarget, BotTarget.id == BotDelivery.target_id)
         .where(BotDelivery.kind.in_(AUTOMATIC_KINDS | {"chat_push"}), *waiting)
         .order_by(BotDelivery.id)

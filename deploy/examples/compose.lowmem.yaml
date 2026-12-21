@@ -11,6 +11,8 @@ x-logging: &bounded_logs
 services:
   mysql:
     mem_limit: 1536m
+    volumes:
+      - ./deploy/mysql/lowmem.cnf:/etc/mysql/conf.d/lowmem.cnf:ro
     logging: *bounded_logs
   redis:
     mem_limit: 64m

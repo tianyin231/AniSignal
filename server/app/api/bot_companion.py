@@ -1,5 +1,6 @@
 """机器人插件领取播报、回传结果及按真实会话身份操作订阅。"""
 import hashlib
+import json
 import logging
 import secrets
 from datetime import date, datetime, time, timedelta, timezone
@@ -377,7 +378,23 @@ async def report_activity(body: ActivityBody, session: AsyncSession = Depends(ge
 @router.post("/outbox/claim")
 async def claim(body: ClaimBody, session: AsyncSession = Depends(get_session), client_id: str = Depends(require_tools)):
     now = utcnow()
-    await set_setting(session, setting_key("bot_runtime", client_id), {"last_seen": now.isoformat(), "version": body.version})
+    runtime = {"last_seen": now.isoformat(), "version": body.version}
+    from app.services.public_cache import BOT_RUNTIME_PERSIST_PREFIX, BOT_RUNTIME_PREFIX, get_cache_redis
+
+    redis = get_cache_redis()
+    should_persist = redis is None
+    if redis is not None:
+        try:
+            await redis.set(
+                f"{BOT_RUNTIME_PREFIX}{client_id}",
+                json.dumps(runtime, ensure_ascii=False, separators=(",", ":")),
+                ex=600,
+            )
+            should_persist = bool(await redis.set(f"{BOT_RUNTIME_PERSIST_PREFIX}{client_id}", "1", nx=True, ex=120))
+        except Exception:  # noqa: BLE001 - Redis 异常时回退直接写库
+            should_persist = True
+    if should_persist:
+        await set_setting(session, setting_key("bot_runtime", client_id), runtime)
     stmt = (select(BotDelivery, BotTarget).join(BotTarget, BotTarget.id == BotDelivery.target_id)
         .where(or_(BotDelivery.status == "pending", (BotDelivery.status == "failed") & (BotDelivery.updated_at <= now - timedelta(minutes=5))),
             BotDelivery.attempts < 3, BotTarget.client_id == client_id,

@@ -137,7 +137,7 @@ async def sync_product_signals(
     rows = list(
         await session.execute(
             select(Event, RawContent, Source, ContentVersion)
-            .options(defer(RawContent.raw_json))
+            .options(defer(RawContent.raw_json), defer(ContentVersion.normalized_json))
             .join(Evidence, Evidence.event_id == Event.id)
             .join(RawContent, RawContent.id == Evidence.raw_content_id)
             .join(Source, Source.id == RawContent.source_id, isouter=True)

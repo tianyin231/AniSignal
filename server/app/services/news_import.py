@@ -345,6 +345,9 @@ async def import_news(session, path):
     }
     archive("migration", "aihot", result)
     await session.commit()
+    from app.services.public_cache import bump_visibility_version
+
+    await bump_visibility_version()
     return result
 
 

@@ -10,6 +10,7 @@ import logging
 import random
 import re
 import secrets
+import time
 import unicodedata
 from datetime import datetime, timedelta
 
@@ -46,6 +47,29 @@ from app.services.product_matching import matches_product_text
 logger = logging.getLogger(__name__)
 
 AGGREGATION_ATTEMPTS = 2
+_DRAW_BACKFILL_INTERVAL_SECONDS = 900
+_last_draw_backfill_monotonic = 0.0
+
+
+async def _should_run_draw_backfill(redis) -> bool:
+    """空图文/转发自愈回填只扫近 7 天窗口，全局每 15 分钟执行一次即可，避免每轮采集重复扫表。"""
+    global _last_draw_backfill_monotonic
+    if redis is not None:
+        try:
+            acquired = await redis.set(
+                "anisignal:draw-backfill-throttle",
+                "1",
+                nx=True,
+                ex=_DRAW_BACKFILL_INTERVAL_SECONDS,
+            )
+            return bool(acquired)
+        except Exception:  # noqa: BLE001
+            pass
+    now_mono = time.monotonic()
+    if _last_draw_backfill_monotonic and now_mono - _last_draw_backfill_monotonic < _DRAW_BACKFILL_INTERVAL_SECONDS:
+        return False
+    _last_draw_backfill_monotonic = now_mono
+    return True
 
 
 def _is_deadlock(exc: BaseException) -> bool:
@@ -685,7 +709,7 @@ async def _run_game_postprocess(
     postprocess_errors: list[str],
 ) -> tuple[CollectTarget, CollectRun]:
     backfilled_communities: set[str] = set()
-    if fetch_kind == "bilibili_dynamics":
+    if fetch_kind == "bilibili_dynamics" and await _should_run_draw_backfill(redis):
         try:
             repair_collector = collector_factory()
             configure_collector(repair_collector, proxy_url)

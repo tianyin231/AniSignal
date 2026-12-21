@@ -35,6 +35,7 @@ class RawContent(Base):
         Index("ix_raw_contents_published_at", "published_at"),
         Index("ix_raw_contents_comm_hidden_pub", "community", "hidden", "published_at", "id"),
         Index("ix_raw_contents_hidden_pub", "hidden", "published_at", "id"),
+        Index("ix_raw_contents_plat_type_collected", "platform", "content_type", "collected_at"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -42,7 +43,7 @@ class RawContent(Base):
     content_type: Mapped[str] = mapped_column(String(16))
     external_id: Mapped[str] = mapped_column(String(64))
     # 所属游戏分区：首次入库时由采集目标写入，此后不随其他目标的采集翻转
-    community: Mapped[str] = mapped_column(String(16), default=DEFAULT_COMMUNITY, index=True)
+    community: Mapped[str] = mapped_column(String(16), default=DEFAULT_COMMUNITY)
     source_id: Mapped[int | None] = mapped_column(
         ForeignKey("sources.id", name="fk_raw_contents_source_id_sources")
     )
@@ -59,7 +60,7 @@ class RawContent(Base):
     # 命中关键词溯源（采集目标关键词 + 命中的共现词，多个共同命中一起记录）
     matched_keywords: Mapped[list] = mapped_column(JSON, default=list)
     # 内容审核下架：AI 判定违规/不相关自动置位，管理端可随时切换
-    hidden: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    hidden: Mapped[bool] = mapped_column(Boolean, default=False)
     # 官方内容实体抽取（日程/兑换码）完成时间；NULL = 待抽取
     extracted_at: Mapped[datetime | None] = mapped_column(DateTime)
     # 指向最新 ContentVersion.id 的冗余指针（不建反向外键，避免级联删除循环依赖）；
@@ -87,7 +88,6 @@ class ContentVersion(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     raw_content_id: Mapped[int] = mapped_column(
         ForeignKey("raw_contents.id", name="fk_content_versions_raw_content_id_raw_contents", ondelete="CASCADE"),
-        index=True,
     )
     version: Mapped[int] = mapped_column(Integer, default=1)
     parsed_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
@@ -112,7 +112,6 @@ class MetricSnapshot(Base):
     __table_args__ = (
         Index("ix_metric_snapshots_content_time", "raw_content_id", "captured_at"),
         Index("ix_metric_snapshots_time_content", "captured_at", "raw_content_id"),
-        Index("ix_metric_snapshots_content_id", "raw_content_id", "id"),
         Index("ix_metric_snapshots_content_id_view", "raw_content_id", "id", "view_count"),
     )
 
@@ -221,7 +220,6 @@ class ContentMatch(Base):
     __tablename__ = "content_matches"
     __table_args__ = (
         UniqueConstraint("left_raw_id", "right_raw_id", name="uq_content_match_pair"),
-        Index("ix_content_matches_same_confidence", "is_same_event", "confidence"),
         Index(
             "ix_content_matches_same_conf_pair",
             "is_same_event",
@@ -252,6 +250,7 @@ class ContentReview(Base):
     __tablename__ = "content_reviews"
     __table_args__ = (
         Index("ix_content_reviews_eligible_score", "relevant", "promotional", "quality_score"),
+        Index("ix_content_reviews_news_state", "news_newsworthy", "relevant", "promotional", "violation"),
     )
 
     raw_content_id: Mapped[int] = mapped_column(
@@ -273,8 +272,33 @@ class ContentReview(Base):
     fulfillment: Mapped[dict | None] = mapped_column(JSON, default=None)
     # 资讯摘要及候选类型，绑定内容指纹；编辑筛选不代表事实核实。
     news: Mapped[dict | None] = mapped_column(JSON, default=None)
+    # 提升高频查询谓词为原生列，避免 SQL WHERE 中对 JSON 列做 JSON_EXTRACT 全表扫描。
+    news_newsworthy: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
+    news_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+    news_content_version: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
     model: Mapped[str] = mapped_column(String(64))
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+def extract_review_news_fields(news: dict | None) -> tuple[bool | None, str | None, int | None]:
+    """从 ContentReview.news JSON 中提取原生索引列（供 ORM 事件与 Alembic 回填共用）。"""
+    if not isinstance(news, dict):
+        return None, None, None
+    nw = news.get("newsworthy")
+    newsworthy = nw if isinstance(nw, bool) else None
+    ch = news.get("content_hash")
+    content_hash = ch if isinstance(ch, str) and len(ch) <= 64 else None
+    cv = news.get("content_version")
+    content_version = cv if isinstance(cv, int) and not isinstance(cv, bool) else None
+    return newsworthy, content_hash, content_version
+
+
+@event.listens_for(ContentReview, "before_insert")
+@event.listens_for(ContentReview, "before_update")
+def _sync_review_news_fields(_mapper, _connection, target: ContentReview) -> None:
+    target.news_newsworthy, target.news_content_hash, target.news_content_version = (
+        extract_review_news_fields(target.news)
+    )
 
 
 class SubtitleCache(Base):

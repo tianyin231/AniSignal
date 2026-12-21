@@ -30,7 +30,6 @@ class ProductSignal(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     product_id: Mapped[int] = mapped_column(
         ForeignKey("products.id", name="fk_product_signals_product_id_products", ondelete="CASCADE"),
-        index=True,
     )
     # 记录证据所属分区；商品迁移时旧信号失活，不能换标签搬走原始证据。
     community: Mapped[str] = mapped_column(String(16), default=DEFAULT_COMMUNITY)
@@ -64,7 +63,6 @@ class ProductSignalEvidence(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     signal_id: Mapped[int] = mapped_column(
         ForeignKey("product_signals.id", name="fk_signal_evidences_signal_id", ondelete="CASCADE"),
-        index=True,
     )
     raw_content_id: Mapped[int] = mapped_column(
         ForeignKey("raw_contents.id", name="fk_signal_evidences_raw_content_id", ondelete="CASCADE"),

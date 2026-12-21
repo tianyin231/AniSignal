@@ -51,7 +51,7 @@ docker compose ps
 docker compose logs --tail=80 api web collector
 ```
 
-> 若修改了本地前后端源码，执行 `docker compose up -d --build` 重新构建本地镜像即可；如需限制单容器内存上限，可执行 `cp deploy/examples/compose.lowmem.yaml compose.override.yaml`（本地覆盖文件默认不入版本库）。
+> 若修改了本地前后端源码，执行 `docker compose up -d --build` 重新构建本地镜像即可；如需限制单容器内存上限并启用 MySQL 8.4 小内存基线配置（[deploy/mysql/lowmem.cnf](../deploy/mysql/lowmem.cnf)，关闭常驻 `performance_schema` 并收敛临时表/缓冲池上限），可执行 `cp deploy/examples/compose.lowmem.yaml compose.override.yaml`（本地覆盖文件默认不入版本库）。若此前在数据库内执行过 `SET PERSIST`，升级配置前请先执行 `RESET PERSIST` 避免旧 `mysqld-auto.cnf` 覆盖参数。
 
 - `api`、`web` 与 `collector` 共用同一份镜像层（不额外占磁盘），但按单职责独立运行与独立输出日志：
   - `api` 启动时自动通过 MySQL `GET_LOCK` 互斥执行 `alembic upgrade head`（新库通过 `0057_baseline` 一步建齐全部数据表，不写入任何作者私站演示数据），随后以前台单进程运行 FastAPI（内部 `:8000`）；

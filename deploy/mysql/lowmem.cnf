@@ -1,0 +1,24 @@
+# AniSignal 轻量自托管 MySQL 8.4 配置基线（适配 2~4 GB 内存主机）
+# 挂载方式：./deploy/mysql/lowmem.cnf:/etc/mysql/conf.d/lowmem.cnf:ro
+# 若此前执行过 SET PERSIST，请先运行 RESET PERSIST 清理 data/mysql/mysqld-auto.cnf 中的同名旧项。
+
+[mysqld]
+# 关闭默认常驻 ~254 MB 的 performance_schema；排查慢查询时可临时开启 slow_query_log。
+performance_schema = OFF
+
+# InnoDB 缓冲池与日志缓冲：4 GB 主机建议 384M，2 GB 主机可降至 256M。
+innodb_buffer_pool_size = 384M
+innodb_log_buffer_size = 16M
+
+# 限制内存临时表与全文检索缓存上限，防止单条复杂查询触发数百 MB 内存尖峰与 glibc 堆滞留。
+temptable_max_ram = 64M
+innodb_ft_total_cache_size = 64M
+innodb_ft_result_cache_limit = 64M
+
+# 收敛表句柄缓存与连接上限（默认 4000 / 2000 / 151 对单实例远超实际需求）。
+table_open_cache = 1024
+table_definition_cache = 800
+max_connections = 64
+
+# 缩短 binlog 保留期至 3 天（默认 30 天 / 常见 7 天），降低小盘主机占用与写入保留压力。
+binlog_expire_logs_seconds = 259200

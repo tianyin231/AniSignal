@@ -194,6 +194,9 @@ async def request(session, path, *, method, params, body, queue=None):
                 review.relevant, review.promotional, review.violation = True, False, False
                 review.news = {**review.news, "newsworthy": True}
             await session.commit()
+            from app.services.public_cache import bump_visibility_version
+
+            await bump_visibility_version()
             return {"ok": True}
         if method == "POST" and parts[2] == "rerun":
             if body.get("step") == "analyze":

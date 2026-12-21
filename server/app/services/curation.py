@@ -192,11 +192,16 @@ async def _persist_review_outcome(
             )
         if should_hide and not raw.hidden:
             hidden_ids.append(content_id)
+        visibility_changed = bool(raw.hidden) != should_hide
         raw.hidden = should_hide
         if snapshots:
             await refresh_content_fulfillment(session, snapshots, reaggregate=not should_hide)
     # 每条审核与商品刷新完成就释放锁，不让慢模型占着整批商品锁。
     await session.commit()
+    if visibility_changed:
+        from app.services.public_cache import bump_visibility_version
+
+        await bump_visibility_version()
     return True
 
 

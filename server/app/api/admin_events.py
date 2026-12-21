@@ -267,6 +267,9 @@ async def set_content_visibility(
         )
     await refresh_content_fulfillment(session, snapshots, reaggregate=not raw.hidden)
     await session.commit()
+    from app.services.public_cache import bump_visibility_version
+
+    await bump_visibility_version()
     invalidate_official_links_cache()
     return {"id": raw.id, "hidden": raw.hidden}
 
@@ -288,6 +291,9 @@ async def delete_content(
     await session.flush()
     await refresh_content_fulfillment(session, snapshots)
     await session.commit()
+    from app.services.public_cache import bump_visibility_version
+
+    await bump_visibility_version()
     invalidate_official_links_cache()
 
 
@@ -391,6 +397,9 @@ async def edit_content(
     session.add(new_version)
     await run_aggregation(session, product_snapshots=snapshots)
     await session.commit()
+    from app.services.public_cache import bump_visibility_version
+
+    await bump_visibility_version()
     invalidate_official_links_cache()
     return {"id": content_id, "version": new_version.version}
 

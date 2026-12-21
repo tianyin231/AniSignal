@@ -111,6 +111,16 @@ def canonical_target(kind, target):
 
 
 async def insert_ignoring_duplicate(session, model, **values):
+    # 已存在时跳过 INSERT ... ON DUPLICATE KEY，避免 MySQL 高频热键触发无谓间隙/插入意向锁争用。
+    identity_filters = [
+        getattr(model, k) == v
+        for k, v in values.items()
+        if not isinstance(v, (dict, list))
+    ]
+    if identity_filters:
+        pk_col = next(iter(model.__table__.primary_key.columns))
+        if await session.scalar(select(pk_col).where(*identity_filters).limit(1)) is not None:
+            return
     if session.get_bind().dialect.name == "mysql":
         from sqlalchemy.dialects.mysql import insert
         stmt = insert(model).values(**values)

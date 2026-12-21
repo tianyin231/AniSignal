@@ -190,7 +190,7 @@ async def approved_news_query(
 
     news = ContentReview.news
     approved = and_(ContentReview.relevant.is_(True), ContentReview.promotional.is_(False),
-        ContentReview.violation.is_(False), news["newsworthy"].as_boolean().is_(True))
+        ContentReview.violation.is_(False), ContentReview.news_newsworthy.is_(True))
     if include_archived:
         # 旧引擎已公开、但已退出资讯池的文章仍保留详情；不进入列表或机器人候选。
         approved = or_(approved, news["imported_publication"]["visibility"].as_string() == "public")
@@ -212,8 +212,8 @@ async def approved_news_query(
                  approved,
                  ~select(Evidence.raw_content_id).where(Evidence.raw_content_id == RawContent.id,
                      Evidence.role == "excluded").exists(),
-               news["content_hash"].as_string() == RawContent.content_hash,
-               news["content_version"].as_integer() == ContentVersion.version))
+               ContentReview.news_content_hash == RawContent.content_hash,
+               ContentReview.news_content_version == ContentVersion.version))
     hidden = hidden_platforms(await get_media_visibility(session))
     return query.where(RawContent.platform.notin_(hidden)) if hidden else query
 
@@ -245,14 +245,14 @@ async def _raw_news_candidates(
     news = ContentReview.news
     review_current = and_(
         ContentReview.raw_content_id.is_not(None),
-        news["content_hash"].as_string() == RawContent.content_hash,
-        news["content_version"].as_integer() == ContentVersion.version,
+        ContentReview.news_content_hash == RawContent.content_hash,
+        ContentReview.news_content_version == ContentVersion.version,
     )
     approved = and_(
         ContentReview.relevant.is_(True),
         ContentReview.promotional.is_(False),
         ContentReview.violation.is_(False),
-        news["newsworthy"].as_boolean().is_(True),
+        ContentReview.news_newsworthy.is_(True),
     )
     manual_hidden = (
         select(NewsArchive.payload["hidden"].as_boolean())
@@ -562,7 +562,6 @@ async def pending_news_ids(
 ) -> list[int]:
     from app.services.ai import retry_allowed
 
-    fingerprint_col = ContentReview.news["content_hash"].as_string()
     recheck_platforms = ("rss", "vndb", "web_page")
     query = (select(RawContent.id)
         .outerjoin(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
@@ -576,9 +575,10 @@ async def pending_news_ids(
                 and_(RawContent.platform.in_(recheck_platforms), ContentVersion.version > 1,
                     ContentVersion.parsed_at >= utcnow() - timedelta(days=7))),
             retry_allowed("review_content", ContentVersion.parsed_at),
-            (fingerprint_col.is_(None)) | (fingerprint_col != RawContent.content_hash)
-            | (ContentReview.news["content_version"].as_integer().is_(None))
-            | (ContentReview.news["content_version"].as_integer() != ContentVersion.version),
+            (ContentReview.news_content_hash.is_(None))
+            | (ContentReview.news_content_hash != RawContent.content_hash)
+            | (ContentReview.news_content_version.is_(None))
+            | (ContentReview.news_content_version != ContentVersion.version),
         )
         .order_by(publication_column(fallback=True).desc(), RawContent.id.desc())
         .limit(30)

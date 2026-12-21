@@ -7,6 +7,7 @@ import time
 from datetime import datetime, timedelta
 
 from sqlalchemy import select, update
+from sqlalchemy.orm import defer
 
 from app.models import AiUsage, BotDelivery
 from app.services.ai import ai_available, chat, get_ai_config, record_usage
@@ -99,9 +100,28 @@ async def select_novel_news(session, candidates: list[dict], history: list[dict]
 
 async def dedupe_pending_news(session, target_id: int, now) -> dict:
     """在领取锁之外一次处理积压与新消息；发送门禁只放行已处理的快照。"""
-    rows = list(await session.scalars(select(BotDelivery).where(
+    window_start = now - timedelta(hours=72)
+    # 绝大多数巡检周期并无待发消息，先做索引覆盖的轻探测，避免反复拉取 72 小时历史 brief 大字段。
+    has_waiting = await session.scalar(
+        select(BotDelivery.id)
+        .where(
+            BotDelivery.target_id == target_id,
+            BotDelivery.status.in_(("pending", "failed")),
+            BotDelivery.kind.in_(_KINDS),
+            BotDelivery.updated_at >= window_start,
+        )
+        .limit(1)
+    )
+    if not has_waiting:
+        return {"checked": 0, "cancelled": 0}
+    rows = list(await session.scalars(select(BotDelivery).options(
+        defer(BotDelivery.body),
+        defer(BotDelivery.rendered_body),
+        defer(BotDelivery.media),
+        defer(BotDelivery.receipt),
+    ).where(
         BotDelivery.target_id == target_id, BotDelivery.kind.in_(_KINDS),
-        BotDelivery.status.in_(_STATUSES), BotDelivery.updated_at >= now - timedelta(hours=72),
+        BotDelivery.status.in_(_STATUSES), BotDelivery.updated_at >= window_start,
     ).order_by(BotDelivery.id).execution_options(populate_existing=True)))
     history, pending, candidates = [], [], []
     for row in rows:
