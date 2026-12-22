@@ -129,5 +129,6 @@ export interface RawItem {
   community?: string
   revisionCount?: number
   hasSourceRevision?: boolean
+  hasSubtitles?: boolean
   previewMode: 'full' | 'partial' | 'external_only'
 }

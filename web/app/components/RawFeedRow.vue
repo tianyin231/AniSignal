@@ -113,6 +113,7 @@ const excerpt = computed(() => {
           </span>
           <span class="max-w-[14rem] truncate">{{ showCover || account === platform.label ? account : `${platform.label} · ${account}` }}</span>
           <span v-if="!shareUrl" class="mono text-faint">{{ item.publishedAt }}</span>
+          <SubtitleBadge v-if="item.hasSubtitles" />
           <span v-if="isGitRepo && item.metrics?.like" class="num inline-flex items-center gap-1">
             <Star :size="11" class="text-faint" aria-hidden="true" />{{ formatCompactStars(item.metrics.like) }}
           </span>

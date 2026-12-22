@@ -134,6 +134,7 @@ function markFailed(url: string) {
         <div v-else class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
           <span class="grid size-5 shrink-0 place-items-center rounded-full text-[9px] font-bold text-white" :class="platform.badge" aria-hidden="true">{{ platform.short }}</span>
           <span class="max-w-[14rem] truncate font-medium text-ink-2">{{ item.account }}</span>
+          <SubtitleBadge v-if="item.hasSubtitles" />
           <span v-if="typeBadgeLabel" class="rounded-md bg-chip px-1.5 py-0.5 text-[11px] font-medium text-ink-2">{{ typeBadgeLabel }}</span>
           <span v-if="item.identity === 'official'" class="inline-flex h-5 items-center gap-0.5 rounded-md bg-brand-soft px-1.5 text-[11px] font-semibold text-brand-ink">
             <BadgeCheck :size="11" aria-hidden="true" />官方

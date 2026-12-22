@@ -29,7 +29,7 @@ from app.communities import (
 )
 from app.db import get_session
 from app.clock import utcnow
-from app.models import CollectTarget, ContentReview, ContentVersion, Evidence, RawContent, Source
+from app.models import CollectTarget, ContentReview, ContentVersion, Evidence, RawContent, Source, SubtitleCache
 from app.schemas.api import (
     ContentDetailOut,
     ContentVersionHistoryOut,
@@ -38,6 +38,7 @@ from app.schemas.api import (
     PublicSource,
     PublicSourceList,
     PublicStats,
+    PublicSubtitles,
     StatisticsOverview,
 )
 from app.services.hidden_communities import request_blocks
@@ -54,6 +55,7 @@ from app.services.public_cache import (
     sitemap_cache as _SITEMAP_CACHE,  # noqa: F401 - 测试兼容导出
 )
 from app.services.publication import publication_at, publication_column
+from app.services.subtitle_cache import mark_subtitles
 
 router = APIRouter(prefix="/api")
 
@@ -102,6 +104,7 @@ async def list_highlights(
                 where=blocks.platform_conditions(RawContent.platform, RawContent.community),
             )
         ]
+        await mark_subtitles(session, items)
         return PublicContentList(items=items, total=len(items))
 
     return await cached_model(cache, cache_key, HIGHLIGHTS_CACHE_SECONDS, PublicContentList, _load)
@@ -134,6 +137,7 @@ async def list_trending(
                 where=blocks.platform_conditions(RawContent.platform, RawContent.community),
             )
         ]
+        await mark_subtitles(session, items)
         return PublicContentList(items=items, total=len(items))
 
     return await cached_model(cache, cache_key, PUBLIC_CACHE_SECONDS, PublicContentList, _load)
@@ -475,6 +479,7 @@ async def list_contents(
             for raw_id in page_ids
         ]
         metrics_map = await _latest_metrics(session, [item.id for item in items])
+        await mark_subtitles(session, items)
         for item in items:
             item.metrics = metrics_map.get(item.id)
 
@@ -606,6 +611,27 @@ async def content_notification_image(content_id: int, session: AsyncSession = De
     return Response(content=content, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=3600"})
 
 
+@router.get("/contents/{content_id}/subtitles", response_model=PublicSubtitles)
+async def get_cached_subtitles(
+    content_id: int,
+    page: int = Query(1, ge=1),
+    session: AsyncSession = Depends(get_session),
+):
+    """只读公开视频的已缓存分 P，不触发平台采集。"""
+    row = (await session.execute(
+        select(SubtitleCache.payload, RawContent.external_id)
+        .join(RawContent, RawContent.id == SubtitleCache.raw_content_id)
+        .where(
+            RawContent.id == content_id, RawContent.hidden.is_(False),
+            RawContent.platform == "bilibili", RawContent.content_type == "video",
+            SubtitleCache.page == page,
+        )
+    )).first()
+    if not row or row.payload.get("bvid") != row.external_id or row.payload.get("page") != page:
+        raise HTTPException(404, "暂无可用字幕")
+    return row.payload
+
+
 @router.get("/contents/{content_id}", response_model=ContentDetailOut)
 async def get_content_detail(content_id: int, session: AsyncSession = Depends(get_session)):
     """站内内容详情：解析后的正文/媒体/指标历史/关联事件；外链仅作参考出处。"""
@@ -729,8 +755,15 @@ async def get_content_detail(content_id: int, session: AsyncSession = Depends(ge
             "trending_history": trending_history,
         }
 
+    subtitle_pages = []
+    if raw.platform == "bilibili" and raw.content_type == "video":
+        subtitle_pages = list(await session.scalars(
+            select(SubtitleCache.page).where(SubtitleCache.raw_content_id == content_id).order_by(SubtitleCache.page)
+        ))
+
     return ContentDetailOut(
         id=raw.id,
+        subtitle_pages=subtitle_pages,
         community=raw.community,
         column_key=await content_column(session, raw, version, source),
         news={k: v for k, v in news.items() if k not in {"content_hash", "content_version"}} if news else None,

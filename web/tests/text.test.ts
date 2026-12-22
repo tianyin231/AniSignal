@@ -1,6 +1,24 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanPlatformText, cleanPlatformTitle, decodeEntities, isRedundantExcerpt, parseMarkdownBlocks } from '../app/utils/text.ts'
+import { cleanPlatformText, cleanPlatformTitle, decodeEntities, formatSubtitleTime, isRedundantExcerpt, parseMarkdownBlocks, subtitleLabel } from '../app/utils/text.ts'
+
+test('字幕区分自动生成与作者提供的语言，异常语言代码不影响阅读', () => {
+  assert.equal(subtitleLabel('ai-zh'), 'AI 字幕 · 中文')
+  assert.equal(subtitleLabel('zh-CN'), '作者字幕 · 简体中文')
+  assert.equal(subtitleLabel('zh-HK'), '作者字幕 · 繁体中文')
+  assert.equal(subtitleLabel('en'), '作者字幕 · 英语')
+  assert.equal(subtitleLabel('ai-__'), 'AI 字幕')
+  assert.equal(subtitleLabel(''), '字幕')
+})
+
+test('字幕时间戳支持超长视频且异常值安全兜底', () => {
+  assert.equal(formatSubtitleTime(0.3), '00:00:00')
+  assert.equal(formatSubtitleTime(65.9), '00:01:05')
+  assert.equal(formatSubtitleTime(3661), '01:01:01')
+  assert.equal(formatSubtitleTime(90061), '25:01:01')
+  assert.equal(formatSubtitleTime(-5), '00:00:00')
+  assert.equal(formatSubtitleTime(Number.NaN), '00:00:00')
+})
 
 test('还原标题里的 HTML 实体，含二次转义', () => {
   assert.equal(decodeEntities('&quot;赛飞儿想变得可爱&quot;'), '"赛飞儿想变得可爱"')

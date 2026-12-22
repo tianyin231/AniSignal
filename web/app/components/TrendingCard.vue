@@ -52,6 +52,7 @@ const failed = ref<string[]>([])
           <span class="min-w-0">
             <span class="line-clamp-2 text-[13px] font-semibold leading-snug text-ink group-hover:text-brand-ink">{{ row.item.title }}</span>
             <span class="mt-0.5 flex items-center gap-1.5 text-xs text-muted">
+              <SubtitleBadge v-if="row.item.hasSubtitles" />
               <span v-if="row.delta" class="num font-bold text-hot">{{ row.delta }}</span>
               <span v-if="row.game" class="size-[7px] shrink-0 rounded-full" :class="row.dot" aria-hidden="true" />
               <span v-if="row.game" class="truncate">{{ row.game }}</span>

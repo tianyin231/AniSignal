@@ -29,6 +29,7 @@ from app.schemas.api import (
     XiaoheiheShareCreate,
 )
 from app.services.public_cache import invalidate_official_links_cache
+from app.services.subtitle_cache import save_subtitles, subtitle_times
 from app.services.views import events_to_out
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin), COMMUNITY_SYNC_DEP])
@@ -191,9 +192,13 @@ async def list_contents(
             latest_metrics.setdefault(snapshot.raw_content_id, snapshot.metrics)
 
     matched_keyword_map = {raw.id: (raw.matched_keywords or [])[:8] for raw, _, _ in page_items}
+    fetched = await subtitle_times(session, [
+        raw.id for raw, _, _ in page_items if raw.platform == "bilibili" and raw.content_type == "video"
+    ])
     items = [
         ContentItemOut(
             id=raw.id,
+            subtitle_fetched_at=fetched.get(raw.id),
             platform=raw.platform,
             content_type=raw.content_type,
             external_id=raw.external_id,
@@ -326,12 +331,11 @@ async def content_subtitles(
     refresh: bool = False,
     session: AsyncSession = Depends(get_session),
 ):
-    """按需读取已收录视频的指定分 P，字幕不写入原文或公开接口。"""
+    """按需读取已收录视频的指定分 P 并缓存，不修改原文或版本记录；缓存可供公开详情只读展示。"""
     from app.collectors.bilibili_subtitles import BilibiliSubtitles
     from app.services.bilibili_session import load_credentials
     from app.services.collect_errors import CollectorError
     from app.services.collector_proxy import fetch_with_fallback
-    from app.services.subtitle_cache import save_subtitles
 
     raw = await _get_content_or_404(session, content_id)
     if raw.platform != "bilibili" or raw.content_type != "video":
@@ -339,7 +343,7 @@ async def content_subtitles(
     if not refresh:
         cached = await session.get(SubtitleCache, (content_id, page))
         if cached and cached.payload["bvid"] == raw.external_id:
-            return cached.payload
+            return {**cached.payload, "cache_hit": True, "fetched_at": cached.fetched_at}
     _, cookies = await load_credentials(session)
     if not cookies:
         return {"status": "login_required"}
@@ -358,6 +362,11 @@ async def content_subtitles(
     if result["status"] == "ready":
         await save_subtitles(session, content_id, result, refresh=refresh)
         await session.commit()
+        # 提交后在新快照读取，确保 MySQL REPEATABLE READ 下能看到并发先写入的字幕和时间。
+        saved = await session.get(SubtitleCache, (content_id, page), populate_existing=True)
+        if saved is None:
+            return {**result, "cache_hit": False, "fetched_at": utcnow()}
+        return {**saved.payload, "cache_hit": False, "fetched_at": saved.fetched_at}
     return result
 
 

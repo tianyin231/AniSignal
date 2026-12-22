@@ -157,7 +157,7 @@ onBeforeUnmount(() => {
     <div class="pointer-events-none absolute inset-0 z-[2] bg-[linear-gradient(180deg,rgb(6_10_18/0)_30%,rgb(6_10_18/0.6)_62%,rgb(6_10_18/0.94)_100%)]" aria-hidden="true" />
 
     <div class="pointer-events-none absolute inset-x-0 bottom-0 z-[3] flex flex-col gap-2.5 p-5 text-white sm:p-7">
-      <div class="flex flex-wrap gap-2">
+      <div class="flex flex-wrap items-center gap-2">
         <span v-if="current.identity === 'official'" class="inline-flex h-[26px] items-center gap-1 rounded-[7px] bg-white px-2.5 text-xs font-bold text-[#1c45d0]">
           <BadgeCheck :size="14" aria-hidden="true" />官方
         </span>
@@ -168,6 +168,7 @@ onBeforeUnmount(() => {
           <span class="size-[7px] rounded-full" :class="communityClasses(currentCommunity.color).dot" aria-hidden="true" />
           {{ currentCommunity.label }}
         </span>
+        <SubtitleBadge v-if="current.hasSubtitles" variant="hero" />
       </div>
       <h2 class="line-clamp-2 max-w-[44rem] text-xl font-bold leading-snug sm:text-[28px] sm:leading-tight">{{ current.title }}</h2>
       <p v-if="excerptLine" class="hidden max-w-[40rem] truncate text-sm text-white/80 sm:block">{{ excerptLine }}</p>

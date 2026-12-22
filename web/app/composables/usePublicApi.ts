@@ -6,6 +6,7 @@ import type { ContentBrief } from '~/utils/git-trending'
 
 export interface PublicContentItem {
   id: number
+  has_subtitles?: boolean
   platform: string
   content_type: string
   external_id: string
@@ -442,8 +443,14 @@ export interface ContentMetricPoint {
   metrics: Record<string, number>
 }
 
+export interface SubtitleTrack {
+  language: string
+  cues: { start: number, end: number, text: string }[]
+}
+
 export interface ContentDetail {
   id: number
+  subtitle_pages?: number[]
   column_key?: string | null
   community: string
   news: { headline: string; summary: string; kind: 'report' | 'rumor' } | null

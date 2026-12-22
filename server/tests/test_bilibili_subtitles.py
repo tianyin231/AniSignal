@@ -1,10 +1,14 @@
 """后台按需读取视频字幕，覆盖平台响应、凭据隔离与错误降级。"""
 
+from datetime import timedelta
+
 import httpx
 import pytest
 
+from app.clock import utcnow
 from app.collectors import bilibili_subtitles as subs
-from app.models.content import RawContent, SubtitleCache
+from app.models.content import ContentVersion, MetricSnapshot, RawContent, SubtitleCache
+from app.models.source import Source
 from app.services import bilibili_session
 from app.services.collect_errors import CollectorError
 
@@ -60,7 +64,10 @@ async def test_subtitles_admin_only(client, session, admin_headers, platform):
     assert not requests
     response = await client.post(path, headers=admin_headers)
     assert response.status_code == 200
-    assert response.json() == {
+    data = response.json()
+    assert data.pop("fetched_at")
+    assert data.pop("cache_hit") is False
+    assert data == {
         "status": "ready", "bvid": BV, "cid": 2, "page": 2, "pages": 2, "language": "zh-CN",
         "cues": [{"start": 0.3, "end": 3, "text": "示例"}],
     }
@@ -88,7 +95,7 @@ async def test_cache_per_page_refresh_and_delete(client, session, admin_headers,
     first = (await read()).json()
     assert first["language"] == "ai-zh"
     requests.clear()
-    assert (await read()).json() == first
+    assert (await read()).json() == {**first, "cache_hit": True}
     assert not requests
     assert (await client.post(f"{path}/subtitles?page=2")).status_code in (401, 403)
 
@@ -110,12 +117,133 @@ async def test_cache_per_page_refresh_and_delete(client, session, admin_headers,
     monkeypatch.setattr(bilibili_session, "load_credentials", logged_out)
     requests.clear()
     assert (await read(refresh=True)).json()["status"] == "login_required"
-    assert (await read()).json() == refreshed
+    assert (await read()).json() == {**refreshed, "cache_hit": True}
     assert (await read(1)).json()["cid"] == 1
     assert not requests
     assert (await client.delete(path, headers=admin_headers)).status_code == 204
     assert await session.get(SubtitleCache, (raw.id, 1)) is None
     assert await session.get(SubtitleCache, (raw.id, 2)) is None
+
+
+async def test_public_subtitles_cache_only(client, session, admin_headers, platform):
+    _, _, requests = platform
+    raw = RawContent(platform="bilibili", content_type="video", external_id=BV)
+    session.add(raw)
+    await session.flush()
+    session.add(ContentVersion(raw_content_id=raw.id, title="视频测试"))
+    await session.commit()
+    detail = f"/api/contents/{raw.id}"
+    url = f"{detail}/subtitles"
+    feed = "/api/contents?platform=bilibili&community=all"
+    assert (await client.get(detail)).json()["subtitle_pages"] == []
+    assert (await client.get(feed)).json()["items"][0]["has_subtitles"] is False
+    assert (await client.get(url + "?page=2&refresh=true")).status_code == 404
+    assert (await client.post(url)).status_code == 405
+    assert not requests
+
+    data = (await client.post(f"/api/admin/contents/{raw.id}/subtitles?page=2", headers=admin_headers)).json()
+    assert requests and data["fetched_at"] and not data["cache_hit"]
+    requests.clear()
+    admin = (await client.get("/api/admin/contents", headers=admin_headers)).json()["items"][0]
+    assert admin["subtitle_fetched_at"] == data["fetched_at"]
+    assert (await client.get(feed)).json()["items"][0]["has_subtitles"] is True
+    metadata = (await client.get(detail)).json()
+    assert metadata["subtitle_pages"] == [2] and "cues" not in metadata
+    assert (await client.get(url)).status_code == 404
+    assert (await client.get(url + "?page=2")).json() == {"language": "ai-zh", "cues": data["cues"]}
+    raw.hidden = True
+    await session.commit()
+    assert (await client.get(url + "?page=2")).status_code == 404
+    assert (await client.get(detail)).status_code == 404
+    assert not requests
+
+
+async def test_public_subtitles_multipage_and_payload_guard(client, session, admin_headers, platform):
+    responses, _, requests = platform
+    raw = RawContent(platform="bilibili", content_type="video", external_id=BV)
+    session.add(raw)
+    await session.flush()
+    session.add(ContentVersion(raw_content_id=raw.id, title="多分 P 视频"))
+    await session.commit()
+
+    p2 = (await client.post(f"/api/admin/contents/{raw.id}/subtitles?page=2", headers=admin_headers)).json()
+    responses["/x/web-interface/view"]["pages"][0]["duration"] = 30
+    responses["/x/player/wbi/v2"]["cid"] = 1
+    p1 = (await client.post(f"/api/admin/contents/{raw.id}/subtitles?page=1", headers=admin_headers)).json()
+    requests.clear()
+
+    metadata = (await client.get(f"/api/contents/{raw.id}")).json()
+    assert metadata["subtitle_pages"] == [1, 2]
+    admin = (await client.get("/api/admin/contents", headers=admin_headers)).json()["items"][0]
+    assert admin["subtitle_fetched_at"] == max(p1["fetched_at"], p2["fetched_at"])
+
+    row = await session.get(SubtitleCache, (raw.id, 1))
+    assert row is not None
+    row.payload = {**row.payload, "bvid": "BV0000000000"}
+    await session.commit()
+    assert (await client.get(f"/api/contents/{raw.id}/subtitles?page=1")).status_code == 404
+    assert (await client.get(f"/api/contents/{raw.id}/subtitles?page=2")).status_code == 200
+    assert not requests
+
+
+async def test_concurrent_first_fetch_returns_committed_winner(
+    client, session, session_factory, admin_headers, platform, monkeypatch,
+):
+    raw = RawContent(platform="bilibili", content_type="video", external_id=BV)
+    session.add(raw)
+    await session.commit()
+    winner_time = utcnow() - timedelta(seconds=5)
+    winner_payload = {
+        "status": "ready", "bvid": BV, "cid": 2, "page": 2, "pages": 2, "language": "zh-CN",
+        "cues": [{"start": 0.5, "end": 2.0, "text": "先写入的字幕"}],
+    }
+    original_fetch = subs.BilibiliSubtitles.fetch
+
+    async def racing_fetch(self, bvid: str, page: int):
+        result = await original_fetch(self, bvid, page)
+        async with session_factory() as other:
+            other.add(SubtitleCache(raw_content_id=raw.id, page=page, payload=winner_payload, fetched_at=winner_time))
+            await other.commit()
+        return result
+
+    monkeypatch.setattr(subs.BilibiliSubtitles, "fetch", racing_fetch)
+    response = await client.post(f"/api/admin/contents/{raw.id}/subtitles?page=2", headers=admin_headers)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["language"] == "zh-CN"
+    assert data["cues"] == winner_payload["cues"]
+    assert data["fetched_at"] == winner_time.isoformat()
+
+
+async def test_subtitles_marked_on_highlights_and_trending(client, session, admin_headers, platform):
+    now = utcnow()
+    source = Source(platform="bilibili", external_id="1001", name="官方号", identity="official")
+    session.add(source)
+    await session.flush()
+    raw = RawContent(
+        platform="bilibili", content_type="video", external_id=BV,
+        source_id=source.id, published_at=now - timedelta(hours=2),
+    )
+    session.add(raw)
+    await session.flush()
+    session.add(ContentVersion(
+        raw_content_id=raw.id,
+        title="实机演示 PV",
+        text="完整实机演示内容说明",
+        normalized_json={"media": ["https://i0.hdslb.com/cover.jpg"]},
+    ))
+    session.add_all([
+        MetricSnapshot(raw_content_id=raw.id, metrics={"view": 1000}, captured_at=now - timedelta(hours=2)),
+        MetricSnapshot(raw_content_id=raw.id, metrics={"view": 50000}, captured_at=now - timedelta(minutes=5)),
+    ])
+    await session.commit()
+
+    assert (await client.get("/api/highlights?community=all")).json()["items"][0]["has_subtitles"] is False
+    assert (await client.get("/api/trending?community=all")).json()["items"][0]["has_subtitles"] is False
+
+    assert (await client.post(f"/api/admin/contents/{raw.id}/subtitles?page=2", headers=admin_headers)).status_code == 200
+    assert (await client.get("/api/highlights?community=all")).json()["items"][0]["has_subtitles"] is True
+    assert (await client.get("/api/trending?community=all")).json()["items"][0]["has_subtitles"] is True
 
 
 async def test_states(platform):

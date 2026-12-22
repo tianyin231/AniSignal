@@ -105,6 +105,7 @@ export interface Overview {
 
 export interface ContentItem {
   id: number
+  subtitle_fetched_at?: string | null
   platform: string
   content_type: string
   external_id: string

@@ -1,5 +1,53 @@
 /** 文本展示工具 */
 
+const SUBTITLE_ZH_NAMES: Record<string, string> = {
+  'zh-cn': '简体中文',
+  'zh-hans': '简体中文',
+  'zh-hans-cn': '简体中文',
+  'zh-hant': '繁体中文',
+  'zh-tw': '繁体中文',
+  'zh-hk': '繁体中文',
+}
+
+let languageNames: Intl.DisplayNames | null = null
+let languageNamesReady = false
+
+function displayLanguageName(code: string): string | undefined {
+  const normalized = code.trim()
+  if (!normalized) return undefined
+  const preset = SUBTITLE_ZH_NAMES[normalized.toLowerCase()]
+  if (preset) return preset
+  if (!languageNamesReady) {
+    languageNamesReady = true
+    try {
+      languageNames = new Intl.DisplayNames('zh-CN', { type: 'language', fallback: 'none' })
+    } catch {
+      languageNames = null
+    }
+  }
+  try {
+    return languageNames?.of(normalized)
+  } catch {
+    return undefined
+  }
+}
+
+export function subtitleLabel(language = ''): string {
+  const trimmed = language.trim()
+  if (!trimmed) return '字幕'
+  const source = trimmed.startsWith('ai-') ? 'AI 字幕' : '作者字幕'
+  const name = displayLanguageName(trimmed.replace(/^ai-/, ''))
+  return name ? `${source} · ${name}` : source
+}
+
+export function formatSubtitleTime(seconds: number): string {
+  const total = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+}
+
 const HTML_ENTITIES: Record<string, string> = { amp: '&', quot: '"', apos: '\'', lt: '<', gt: '>', nbsp: ' ' }
 
 /** 平台标题 / 摘要里偶有未解码的 HTML 实体（&quot; &amp;amp; 等），展示前还原；可能被重复转义，最多解两层。 */

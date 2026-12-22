@@ -305,6 +305,15 @@ useSeoMeta({
         <p class="px-4 py-2.5 text-xs text-faint">{{ player.note }}</p>
       </section>
 
+      <ContentSubtitles
+        v-if="d.subtitle_pages?.length"
+        :key="d.id"
+        :content-id="d.id"
+        :bvid="d.external_id"
+        :pages="d.subtitle_pages"
+        class="lg:col-span-2"
+      />
+
       <div class="min-w-0 space-y-4">
         <section class="panel p-4 sm:p-6">
           <template v-if="isGitRepo">

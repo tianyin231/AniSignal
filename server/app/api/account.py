@@ -23,6 +23,7 @@ from app.services.hidden_communities import PLATFORM_TOKENS, account_blocks, nor
 from app.services.notifications import beijing_today, create_delivery, enabled_keywords
 from app.services.publication import publication_at
 from app.services.queue import BaseQueue
+from app.services.subtitle_cache import mark_subtitles
 
 router = APIRouter(prefix="/api/account", dependencies=[Depends(get_current_user)])
 
@@ -581,6 +582,7 @@ async def my_feed(
                 community=(getattr(raw, "community", None) or DEFAULT_COMMUNITY),
             )
         )
+    await mark_subtitles(session, items)
     return PublicContentList(items=items, total=total, new_today=new_today)
 
 

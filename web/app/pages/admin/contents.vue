@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ContentList, ContentItem } from '~/utils/admin-types'
 import { contentTypeLabels, fmtTime, platformLabels } from '~/utils/admin-types'
+import { utcTimestamp } from '~/utils/public-utils'
 import { useAdminCommunities } from '~/utils/admin-communities'
 import { Pencil, RotateCw, Trash2 } from 'lucide-vue-next'
 
@@ -28,6 +29,13 @@ const topicPartitions = computed(() => adminCommunities.value.filter(c => c.doma
 const showShareForm = ref(false)
 const addingShare = ref(false)
 const share = reactive({ community: '', url: '', title: '', author: '', like: '', reply: '' })
+
+function updateSubtitleTime(time: string) {
+  const item = subtitleItem.value
+  if (item && (!item.subtitle_fetched_at || utcTimestamp(time) > utcTimestamp(item.subtitle_fetched_at))) {
+    item.subtitle_fetched_at = time
+  }
+}
 
 function toggleShareForm() {
   showShareForm.value = !showShareForm.value
@@ -343,11 +351,17 @@ async function rereview(item: ContentItem) {
               <a v-if="item.url" :href="item.url" target="_blank" rel="noopener" class="link block truncate font-medium">{{ item.title || item.external_id }}</a>
               <span v-else class="block truncate">{{ item.title || item.external_id }}</span>
               <span class="mono text-xs text-faint">v{{ item.version ?? '?' }} · {{ item.external_id }}</span>
-              <button
+              <div
                 v-if="item.platform === 'bilibili' && item.content_type === 'video' && /^BV[\da-zA-Z]{10}$/.test(item.external_id)"
-                class="link ml-2 whitespace-nowrap text-xs"
-                @click="subtitleItem = item"
-              >查看字幕</button>
+                class="mt-1 flex flex-wrap items-center gap-1.5 text-xs"
+              >
+                <button type="button" class="link whitespace-nowrap" @click="subtitleItem = item">查看字幕</button>
+                <span
+                  v-if="item.subtitle_fetched_at"
+                  class="chip bg-ok/10 text-ok"
+                  :title="`最后获取 ${fmtTime(item.subtitle_fetched_at)}`"
+                >已缓存</span>
+              </div>
               <p v-if="item.review?.reason" class="mt-0.5 truncate text-xs text-faint" :title="item.review.reason">AI：{{ item.review.reason }}</p>
             </td>
             <td class="whitespace-nowrap px-4 py-2.5 text-ink-2">
@@ -447,7 +461,7 @@ async function rereview(item: ContentItem) {
     </div>
 
     <!-- 编辑弹层 -->
-    <AdminVideoSubtitles v-if="subtitleItem" :item="subtitleItem" @close="subtitleItem = null" />
+    <AdminVideoSubtitles v-if="subtitleItem" :item="subtitleItem" @cached="updateSubtitleTime" @close="subtitleItem = null" />
     <div v-if="editing" class="fixed inset-0 z-50 grid place-items-center bg-slate-900/40 p-4" @click.self="editing = null">
       <div class="panel w-full max-w-2xl p-5">
         <h2 class="text-sm font-semibold">修订内容 #{{ editing.id }}（保存后产生新版本，历史保留）</h2>

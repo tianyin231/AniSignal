@@ -298,6 +298,7 @@ class XiaoheiheShareCreate(BaseModel):
 
 class ContentItemOut(BaseModel):
     id: int
+    subtitle_fetched_at: datetime | None = None
     platform: str
     content_type: str
     external_id: str
@@ -334,6 +335,7 @@ class ContentBriefOut(BaseModel):
 
 class PublicContentItem(BaseModel):
     id: int
+    has_subtitles: bool = False
     platform: str
     content_type: str
     external_id: str
@@ -378,8 +380,20 @@ class ContentMetricPoint(BaseModel):
     metrics: dict
 
 
+class SubtitleCueOut(BaseModel):
+    start: float
+    end: float
+    text: str
+
+
+class PublicSubtitles(BaseModel):
+    language: str
+    cues: list[SubtitleCueOut]
+
+
 class ContentDetailOut(BaseModel):
     id: int
+    subtitle_pages: list[int] = []
     community: str = _DEFAULT_COMMUNITY
     column_key: str | None = None
     news: dict | None = None
