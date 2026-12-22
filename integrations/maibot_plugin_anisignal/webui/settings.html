@@ -450,6 +450,7 @@ body {
         reply_mode: "bot",
         notification_style: "persona",
         notification_format: "card",
+        link_mode: "default",
         instructions: "",
         notification_provider_id: "",
         notification_template: "{intro}\n\n{body}",
@@ -1085,6 +1086,13 @@ body {
           h("select", { class: "as-select", value: p.notification_format, onChange: (e) => { p.notification_format = e.target.value; updateHeader(); } },
             h("option", { value: "card" }, "早报卡片，其余使用文字正文"),
             h("option", { value: "text" }, "文字正文，可附图")
+          )
+        ),
+        h("div", { class: "as-field" },
+          h("label", { class: "as-label" }, "链接发送模式"),
+          h("select", { class: "as-select", "data-k": "pres-link-mode", value: p.link_mode || "default", onChange: (e) => { p.link_mode = e.target.value; updateHeader(); } },
+            h("option", { value: "default" }, "默认模式（按模板与查询需求保留链接）"),
+            h("option", { value: "no_links" }, "不发链接模式（禁止发出任何网址链接）")
           )
         ),
         h("div", { class: "as-field" },

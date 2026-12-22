@@ -2,6 +2,12 @@
 
 本文件记录 **AniSignal 情报助手（DeepSeek Harness 插件）** 的版本变更。源码在 [AniSignal 主仓库](https://github.com/tianyin231/AniSignal) 的 `integrations/dsh_plugin_anisignal` 中维护，发版后同步至本仓库。
 
+## v1.19.0 (2026-12-22)
+
+- 与 AstrBot、MaiBot 插件版本号统一为 `v1.19.0`。
+- 新增会话级「链接发送模式」（`presentation.link_mode`）：支持「默认模式（`default`）」与「不发链接模式（`no_links`）」。
+- 统一推送渲染与工具返回链路：开启不发链接模式后，早报、即时动态、官方公告修订、活动日历、定时提醒、自定义模板字段、情报卡以及对话工具与近期通知索引均自动移除完整网址、Markdown 链接与可点击裸域名，不影响实际图片与情报笺卡片发送。
+
 ## v1.18.2 (2026-12-17)
 
 - 与 AstrBot、MaiBot 插件版本号统一为 `v1.18.2`。

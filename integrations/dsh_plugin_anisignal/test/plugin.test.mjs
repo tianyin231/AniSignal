@@ -22,7 +22,7 @@ import {
 import { AniSignalService } from '../lib/index.js';
 import { imageSendTimeoutMs, OutboundDispatcher } from '../lib/senders.js';
 import { SessionResolver } from '../lib/session-resolver.js';
-import { isCardBrief, renderNotification, sanitizeShortIntro } from '../lib/template.js';
+import { isCardBrief, renderNotification, sanitizeDataLinks, sanitizeShortIntro, stripLinks } from '../lib/template.js';
 
 function withTempDir(fn) {
   const dir = mkdtempSync(join(tmpdir(), 'anisignal-dsh-test-'));
@@ -683,4 +683,105 @@ test('v1.18.1 parity: calendar {items} fallback, newline trim, and compact AI ne
   const galSvg = buildBriefCardSvg(galBrief);
   assert.ok(galSvg.includes('Galgame 快讯 · 2 条'));
   assert.ok(galSvg.includes('#7c5cbf'));
+});
+
+test('v1.19.0 parity: link_mode config, stripLinks, and unified no_links delivery/tools', async () => {
+  assert.equal(VERSION, '1.19.0');
+  const def = defaultTarget({ name: '测试群', umo: 'dsh_onebot:GroupMessage:888', enabled: true });
+  assert.equal(def.presentation.link_mode, 'default');
+  assert.equal('link_mode' in toServerTarget(def), false);
+
+  const subRes = normalizeViewSubmission(
+    {
+      base_url: 'https://anisignal.xyz',
+      targets: [{ name: '测试群', umo: 'dsh_onebot:GroupMessage:888', enabled: true, presentation: { link_mode: 'no_links' } }],
+    },
+    defaultConfig(),
+  );
+  assert.deepEqual(subRes.errors, []);
+  assert.equal(subRes.config.targets[0].presentation.link_mode, 'no_links');
+
+  const cleaned = stripLinks(
+    '新：3.8版本周边专题页：https://b23.tv/ZWBQeTo\n查看完整对比：https://anisignal.xyz/contents/58743#revisions\n保留 v4.0 与 settings.json 与 ops@example.com 与 78ai.me',
+  );
+  assert.ok(!cleaned.includes('http') && !cleaned.includes('b23.tv') && !cleaned.includes('anisignal.xyz') && !cleaned.includes('78ai.me'));
+  assert.ok(cleaned.includes('新：3.8版本周边专题页'));
+  assert.ok(cleaned.includes('v4.0') && cleaned.includes('settings.json') && cleaned.includes('ops@example.com'));
+
+  const revRow = {
+    id: 77,
+    receipt: 'r-77',
+    umo: 'dsh_onebot:GroupMessage:888',
+    kind: 'revisions',
+    body: '【官方公告修订】星穹铁道\n新：专题页：https://b23.tv/ZWBQeTo\n查看完整对比：https://anisignal.xyz/contents/58743#revisions',
+    images: ['https://img.example/rev.jpg'],
+    max_images: 1,
+    brief: { mode: 'revisions', items: [{ title: '修订', url: 'https://b23.tv/ZWBQeTo' }] },
+  };
+  const rendered = renderNotification(revRow, { link_mode: 'no_links', notification_template: '{intro}\n\n{items}\n{images}' }, '发现暗改 https://b23.tv/intro');
+  assert.ok(!rendered.text.includes('http') && !rendered.text.includes('b23.tv') && !rendered.text.includes('img.example'));
+  assert.ok(rendered.parts.some((p) => p.type === 'image' && p.url === 'https://img.example/rev.jpg'));
+  assert.ok(!JSON.stringify(sanitizeDataLinks(revRow.brief)).includes('b23.tv'));
+
+  await withTempDir(async (dir) => {
+    const deliveredBatches = [];
+    const ackPayloads = [];
+    const service = new AniSignalService(
+      null,
+      {
+        tools_key: 'tok_test_1234',
+        targets: [{
+          name: '测试群',
+          umo: 'dsh_onebot:GroupMessage:888',
+          enabled: true,
+          presentation: { link_mode: 'no_links', notification_style: 'original' },
+        }],
+      },
+      {
+        configPath: join(dir, 'config.json'),
+        fetchImpl: async (url, init) => {
+          if (url.endsWith('/complete')) {
+            ackPayloads.push(JSON.parse(init.body));
+            return new Response('{}', { status: 200 });
+          }
+          if (url.endsWith('/api/bot/query')) {
+            return new Response(JSON.stringify({
+              text: '修订详情 https://b23.tv/ZWBQeTo',
+              items: [{ title: '修订', url: 'https://b23.tv/ZWBQeTo', image: 'https://img.example/1.jpg' }],
+            }), { status: 200 });
+          }
+          if (url.endsWith('/api/bot/context')) {
+            return new Response(JSON.stringify({
+              recent_notifications: [{ id: 77, kind: 'revisions', sent_at: '2026-12-22', text: '对比 https://anisignal.xyz/contents/77#revisions' }],
+            }), { status: 200 });
+          }
+          return new Response('{}', { status: 200 });
+        },
+        dispatcher: {
+          inspectTransports: async () => ({ qqbot: { ready: false }, onebot: { ready: true, kind: 'http' } }),
+          deliver: async (_umo, parts) => {
+            deliveredBatches.push(parts);
+            return { status: 'accepted', error: '' };
+          },
+        },
+      },
+    );
+    service.targets = { 'dsh_onebot:GroupMessage:888': { enabled: true, tools: ['digest', 'news', 'revisions'] } };
+
+    await service.sendDelivery(revRow);
+    const sentText = deliveredBatches[0].find((p) => p.type === 'text').text;
+    assert.ok(!sentText.includes('http') && !sentText.includes('b23.tv') && !sentText.includes('anisignal.xyz'));
+    assert.ok(deliveredBatches[0].some((p) => p.type === 'image' && p.url === 'https://img.example/rev.jpg'));
+    assert.ok(!ackPayloads[0].rendered_body.includes('http'));
+
+    const peer = { umo: 'dsh_onebot:GroupMessage:888', actorId: '10086' };
+    const qRes = await service.executeQueryTool(peer, 'revisions', '');
+    assert.equal(qRes.link_mode, 'no_links');
+    assert.ok(!JSON.stringify(qRes).includes('b23.tv') && !JSON.stringify(qRes).includes('http'));
+
+    service.sessionResolver = { resolve: () => peer };
+    const prompt = await service.buildPromptSection({});
+    assert.ok(prompt.includes('不发链接模式'));
+    assert.ok(!prompt.includes('anisignal.xyz') && !prompt.includes('http'));
+  });
 });

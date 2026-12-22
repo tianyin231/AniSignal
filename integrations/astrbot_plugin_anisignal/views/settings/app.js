@@ -1041,6 +1041,9 @@ function renderPresentation(t) {
 
   return [
     h("div", { class: "section" },
+      h("h3", null, "链接发送"),
+      fieldRow(meta("presentation", "link_mode"), segmented(meta("presentation", "link_mode"), p.link_mode || "default", (v) => set("link_mode", v), "link_mode"))),
+    h("div", { class: "section" },
       h("h3", null, "主动查询"),
       fieldRow(meta("presentation", "reply_mode"), segmented(meta("presentation", "reply_mode"), p.reply_mode, (v) => set("reply_mode", v), "reply_mode", { wide: true }))),
     h("div", { class: "section" },

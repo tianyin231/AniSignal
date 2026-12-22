@@ -104,6 +104,7 @@
       presentation: {
         notification_style: 'persona',
         notification_format: 'card',
+        link_mode: 'default',
         instructions: '',
         notification_provider_id: '',
         notification_template: '{intro}\n\n{body}',
@@ -577,6 +578,17 @@
             ),
 
             h('div', { className: 'anisg-grid', style: { marginTop: '6px' } },
+              h('div', { className: 'anisg-field' },
+                h('label', { className: 'anisg-label' }, '链接发送模式'),
+                h('select', {
+                  className: 'anisg-select',
+                  value: pres.link_mode || 'default',
+                  onChange: (e) => patch('presentation', { link_mode: e.target.value }),
+                },
+                  h('option', { value: 'default' }, '默认模式（按模板与查询需求保留链接）'),
+                  h('option', { value: 'no_links' }, '不发链接模式（禁止发出任何网址链接）'),
+                ),
+              ),
               h('div', { className: 'anisg-field' },
                 h('label', { className: 'anisg-label' }, '通知播报风格'),
                 h('select', {

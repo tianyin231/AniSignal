@@ -1700,3 +1700,193 @@ def test_maibot_calendar_items_fallback_and_compact_ai_news_card(maibot_pkg):
         p.ctx.send.hybrid.assert_awaited_once()
         segs = p.ctx.send.hybrid.await_args.args[0]
         assert any(seg.get("type") == "image" for seg in segs)
+
+
+def test_maibot_link_mode_config_and_unified_no_links_enforcement(maibot_pkg):
+    """不发链接模式应统一拦住修订/动态/汇总/卡片/命令/工具与上下文索引中的全部网址，同时不影响实际图片与卡片发送。"""
+    cfg = maibot_pkg.cfg
+    p = maibot_pkg.plugin
+    umo = "maibot_qq:GroupMessage:875802534"
+    stream_id = "stream-no-links"
+
+    # 1. 配置归一化、默认值与设置页选项校验（link_mode 留在本插件，不下发服务端）。
+    base_target = cfg.default_target({"name": "测试群", "umo": umo, "enabled": True})
+    assert base_target["presentation"]["link_mode"] == "default"
+    norm, errs = cfg.normalize_view_target(
+        {**base_target, "presentation": {**base_target["presentation"], "link_mode": "no_links"}}, 0
+    )
+    assert errs == [] and norm["presentation"]["link_mode"] == "no_links"
+    assert "link_mode" not in cfg.to_server_target(norm)
+    _, bad_errs = cfg.normalize_view_target(
+        {**base_target, "presentation": {**base_target["presentation"], "link_mode": "block_all"}}, 0
+    )
+    assert any("链接发送模式" in e for e in bad_errs)
+    html_src = (PLUGIN_DIR / "webui" / "settings.html").read_text(encoding="utf-8")
+    assert "pres-link-mode" in html_src and "no_links" in html_src
+
+    p.configuration_ready = True
+    p.catalog = {"features": {"search": True, "all_scope_query": True, "query_limit": True}}
+    p._umo_to_stream[umo] = stream_id
+    p._stream_to_info[stream_id] = {
+        "umo": umo, "platform": "qq", "group_id": "875802534", "user_id": "", "name": "测试群",
+    }
+    p.targets = {
+        umo: {
+            "umo": umo, "name": "测试群", "enabled": True,
+            "tools": ["digest", "news", "products", "revisions"], "reminders_enabled": True,
+        }
+    }
+    p.settings["targets"] = [norm]
+
+    # 2. 官方公告修订推送（带 b23.tv 与 anisignal.xyz 对比链接）：文本与回执均不含链接，但附图仍正常发送。
+    p.ctx.llm.generate.return_value = "暗改提醒，点 https://b23.tv/intro 看"
+    p.ctx.send.hybrid.reset_mock()
+    p.ctx.send.hybrid.return_value = {"success": True, "sent": True, "message_id": "msg-rev-1"}
+    p.client.api.reset_mock()
+    revision_delivery = {
+        "id": 5001,
+        "receipt": "rcpt-5001",
+        "umo": umo,
+        "kind": "revisions",
+        "body": (
+            "【官方公告修订】崩坏星穹铁道\n"
+            "新：3.8版本周边专题页：https://b23.tv/ZWBQeTo\n"
+            "查看完整对比：https://anisignal.xyz/contents/58743#revisions"
+        ),
+        "images": ["https://img.example/rev.jpg"],
+        "max_images": 1,
+        "brief": {"mode": "revisions", "items": [{"title": "3.8周边修订"}]},
+    }
+    asyncio.run(p.send_delivery(revision_delivery))
+    p.ctx.send.hybrid.assert_awaited_once()
+    rev_segs = p.ctx.send.hybrid.await_args.args[0]
+    rev_text = rev_segs[0]["content"]
+    assert "http" not in rev_text and "b23.tv" not in rev_text and "anisignal.xyz" not in rev_text
+    assert "新：3.8版本周边专题页" in rev_text
+    assert rev_segs[1]["type"] == "image"
+    assert "http" not in p.ctx.send.hybrid.await_args.kwargs["processed_plain_text"]
+    ack_payload = p.client.api.await_args.args[3]
+    assert "http" not in ack_payload["rendered_body"] and "anisignal.xyz" not in ack_payload["rendered_body"]
+
+    # 3. 检索汇总推送（mode=search, summarize=True）在 no_links 模式下不输出引用 URL。
+    p.ctx.llm.generate.return_value = '[{"text": "已确认补偿方案 https://evil.test/x", "refs": [1]}]'
+    p.ctx.send.text.reset_mock()
+    p.ctx.send.text.return_value = {"success": True, "sent": True, "message_id": "msg-search-sum"}
+    search_delivery = {
+        "id": 5002,
+        "receipt": "rcpt-5002",
+        "umo": umo,
+        "kind": "manual",
+        "body": "原检索正文 https://anisignal.xyz/search",
+        "images": [],
+        "brief": {
+            "mode": "search",
+            "summarize": True,
+            "query": "补偿",
+            "range": "近7天",
+            "total": 1,
+            "items": [{"title": "维护补偿公告 https://b23.tv/x", "summary": "补偿300星琼", "url": "https://t.bilibili.com/123"}],
+        },
+    }
+    asyncio.run(p.send_delivery(search_delivery))
+    sum_text = p.ctx.send.text.await_args.args[0]
+    assert "已确认补偿方案" in sum_text
+    assert "http" not in sum_text and "b23.tv" not in sum_text and "bilibili.com" not in sum_text
+
+    # 4. 卡片模式：卡片 brief 经脱链处理，且卡外 lead 仅保留开场语，不会把脱链后的正文重复发一遍。
+    captured_brief = {}
+    orig_render = maibot_pkg.mod.render_brief_card_base64
+
+    def fake_render(brief, *args, **kwargs):
+        captured_brief["brief"] = brief
+        return base64.b64encode(b"\x89PNGfake").decode("ascii")
+
+    maibot_pkg.mod.render_brief_card_base64 = fake_render
+    try:
+        p.ctx.send.hybrid.reset_mock()
+        daily_body = "1. 鸣潮前瞻 https://b23.tv/wuwa\n详情见 anisignal.xyz/events/1"
+        daily_brief = {
+            "mode": "daily",
+            "title": "今日速报",
+            "date": "2026-12-22 08:30",
+            "items": [{"title": "鸣潮前瞻 https://b23.tv/wuwa", "summary": "前瞻摘要 78ai.me", "url": "https://b23.tv/wuwa"}],
+        }
+        msg = p.notification_message({"umo": umo, "kind": "daily", "body": daily_body, "brief": daily_brief}, intro="早安")
+        asyncio.run(p.send_brief_message(umo, msg.text, stream_id=stream_id, brief=daily_brief, body=daily_body, notification=msg))
+    finally:
+        maibot_pkg.mod.render_brief_card_base64 = orig_render
+    assert "http" not in str(captured_brief["brief"]) and "78ai.me" not in str(captured_brief["brief"])
+    card_segs = p.ctx.send.hybrid.await_args.args[0]
+    assert card_segs[0] == {"type": "text", "content": "早安"}
+    assert card_segs[1]["type"] == "image"
+
+    # 5. 指令链路（/修订、/展开、/情报订阅）：即便 Replyer 或服务端返回链接也全部剥离。
+    host = {"platform": "qq", "group_id": "875802534", "user_id": "20001", "stream_id": stream_id}
+    p.client.query.return_value = ({"text": "修订记录：新链接 https://b23.tv/rev", "items": [{"title": "修订"}]}, True)
+    p.ctx.maisaka.reply.generate.return_value = "这里改了文案，原帖在 https://t.bilibili.com/777"
+    p.ctx.send.text.reset_mock()
+    ok, ret_rev, _ = asyncio.run(p.cmd_revisions(**host))
+    assert ok is True
+    assert "http" not in ret_rev and "b23.tv" not in ret_rev
+    sent_rev_cmd = p.ctx.send.text.await_args.args[0]
+    assert "http" not in sent_rev_cmd and "bilibili.com" not in sent_rev_cmd
+
+    p.client.api.return_value = {
+        "name": "测试群", "community": "all", "keywords": [], "exclude_keywords": [],
+        "daily_enabled": True, "daily_time": "08:30", "updates_enabled": True, "revisions_enabled": True,
+    }
+    p.ctx.send.text.reset_mock()
+    _, sub_msg, _ = asyncio.run(p.cmd_subscriptions(**host))
+    assert "链接模式：不发链接模式" in sub_msg
+
+    # 6. LLM 工具与 Planner Hook：强制忽略 include_links=True、剥离工具返回 JSON 链接与上下文索引链接。
+    p.client.query.return_value = (
+        {
+            "text": "星铁公告\nhttps://t.bilibili.com/999\n详情见 anisignal.xyz/contents/1",
+            "items": [{"id": 1, "title": "星铁公告", "url": "https://t.bilibili.com/999", "image": "https://img.example/a.jpg"}],
+            "images": ["https://img.example/a.jpg"],
+            "brief": {"mode": "updates", "items": [{"id": 1, "title": "星铁公告"}]},
+        },
+        True,
+    )
+    p.ctx.send.hybrid.reset_mock()
+    q_out = json.loads(asyncio.run(p.tool_query(query_type="news", search="星铁", include_links=True, **host))["content"])
+    assert q_out["delivered"] is True and q_out["include_links"] is False and q_out["delivered_images"] == 1
+    assert q_out["link_mode"] == "no_links"
+    assert "http" not in json.dumps(q_out, ensure_ascii=False)
+    assert "anisignal.xyz" not in json.dumps(q_out, ensure_ascii=False)
+    q_segs = p.ctx.send.hybrid.await_args.args[0]
+    assert "http" not in q_segs[0]["content"] and "anisignal.xyz" not in q_segs[0]["content"]
+    assert q_segs[1]["type"] == "image"
+
+    p.client.api.return_value = {
+        "text": "展开正文 https://b23.tv/exp",
+        "item": {"title": "展开", "url": "https://b23.tv/exp", "image": "https://img.example/exp.jpg"},
+    }
+    p.ctx.send.hybrid.reset_mock()
+    e_out = json.loads(asyncio.run(p.tool_expand(number=1, delivery_id=5001, include_links=True, **host))["content"])
+    assert e_out["delivered"] is True and e_out["include_links"] is False and e_out["link_mode"] == "no_links"
+    assert "http" not in json.dumps(e_out, ensure_ascii=False)
+    assert "http" not in p.ctx.send.hybrid.await_args.args[0][0]["content"]
+
+    # Planner 显式上下文与最近通知索引在 no_links 模式下不含 URL 且声明不发链接规则。
+    now = datetime.now()
+    asyncio.run(p.hook_track_activity({
+        "session_id": stream_id, "platform": "qq", "timestamp": str(now.timestamp()), "message_id": "m-nl",
+        "message_info": {"group_info": {"group_id": "875802534"}, "user_info": {"user_id": "20001"}},
+        "raw_message": [{"type": "text", "data": "用 AniSignal 查一下修订"}],
+    }))
+    p.client.api.return_value = {
+        "recent_notifications": [
+            {"id": 5001, "kind": "revisions", "sent_at": "2026-12-22", "text": "修订对比 https://anisignal.xyz/contents/58743#revisions"}
+        ]
+    }
+    items = [
+        {"item_type": "SystemMessageItem", "meta": {"item_id": "sys"}, "parts": [{"type": "text", "text": "base"}]},
+        {"item_type": "UserMessageItem", "meta": {"timestamp": now.isoformat()}, "parts": [{"type": "text", "text": "用 AniSignal 查一下修订"}]},
+    ]
+    tool_defs = [{"type": "function", "function": {"name": n}} for n in ("web_search", "anisignal_query", "anisignal_expand")]
+    plan = asyncio.run(p.hook_planner_before_request(session_id=stream_id, items=items, tool_definitions=tool_defs))
+    sys_txt = "\n".join(part["text"] for part in plan["modified_kwargs"]["items"][0]["parts"])
+    assert "不发链接模式" in sys_txt
+    assert "anisignal.xyz" not in sys_txt and "http" not in sys_txt

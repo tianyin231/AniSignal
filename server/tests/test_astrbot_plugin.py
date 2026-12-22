@@ -1162,3 +1162,73 @@ async def test_compact_ai_news_renders_card_only_for_multi_item_batches(plugin, 
     single_brief = {**multi_brief, 'items': multi_brief['items'][:1]}
     await plugin.send_brief_message(umo, '开场\n\n单条', single_brief, body='单条')
     render.assert_not_called()
+
+
+async def test_astrbot_link_mode_validation_and_no_links_pipeline(plugin, monkeypatch):
+    mod = view_ready(plugin)
+    state = plugin.view_state()
+    target = copy.deepcopy(state['targets'][0])
+    assert target['presentation']['link_mode'] == 'default'
+
+    # 校验拒绝非法 link_mode，接受 no_links 且不向服务端下发。
+    bad_target = copy.deepcopy(target)
+    bad_target['presentation']['link_mode'] = 'never'
+    status, error = await plugin.save_view_configuration({'revision': state['revision'], 'config': {
+        'base_url': 'https://anisignal.xyz', 'targets': [bad_target]}})
+    assert status == 400 and '不是可选值' in error
+
+    target['presentation']['link_mode'] = 'no_links'
+    status, error = await plugin.save_view_configuration({'revision': state['revision'], 'config': {
+        'base_url': 'https://anisignal.xyz', 'targets': [target]}})
+    assert (status, error) == (200, None)
+    assert plugin.config.saved['targets'][0]['presentation']['link_mode'] == 'no_links'
+    assert 'link_mode' not in plugin.api.call_args.args[1]['targets'][0]
+
+    umo = target['umo']
+    plugin.targets[umo] = {'enabled': True, 'name': '鸣潮群', 'tools': ['digest', 'news', 'revisions']}
+    plugin.render_delivery = mod.AniSignalPlugin.render_delivery.__get__(plugin, mod.AniSignalPlugin)
+    plugin._resolve_persona = AsyncMock(return_value=('provider-1', '你是助手', 'persona-1'))
+    plugin.context.llm_generate = AsyncMock(return_value=SimpleNamespace(completion_text='发现暗改 https://b23.tv/intro'))
+
+    # 官方修订推送：正文与开场链接均被清除，实际图片组件保留。
+    rev_row = {
+        **delivery(),
+        'umo': umo,
+        'kind': 'revisions',
+        'body': '【官方公告修订】鸣潮\n新：专题页：https://b23.tv/ZWBQeTo\n查看完整对比：https://anisignal.xyz/contents/58743#revisions',
+        'images': ['https://img.example/rev.jpg'],
+        'max_images': 1,
+        'brief': {'mode': 'revisions', 'items': [{'title': '修订测试'}]},
+    }
+    await plugin.send_delivery(rev_row)
+    sent_chain = plugin.context.send_message.call_args.args[1]
+    assert 'http' not in sent_chain.text and 'b23.tv' not in sent_chain.text and 'anisignal.xyz' not in sent_chain.text
+    assert '新：专题页' in sent_chain.text
+    assert sent_chain.images == ['https://img.example/rev.jpg']
+    ack_body = plugin.api.call_args.args[1]['rendered_body']
+    assert 'http' not in ack_body and 'anisignal.xyz' not in ack_body
+
+    # 查询工具、展开工具、上下文索引与 on_decorating_result 统一拦截链接。
+    ev = event(umo)
+    plugin._query = AsyncMock(return_value={
+        'text': '星铁修订 https://b23.tv/abc',
+        'items': [{'title': '星铁修订', 'url': 'https://b23.tv/abc', 'image': 'https://img.example/1.jpg'}],
+    })
+    q_json = json.loads(await plugin.query_tool(ev, query_type='revisions', search='星铁'))
+    assert q_json['link_mode'] == 'no_links'
+    assert 'http' not in json.dumps(q_json, ensure_ascii=False) and 'b23.tv' not in json.dumps(q_json, ensure_ascii=False)
+
+    plugin.actor_api = AsyncMock(return_value={
+        'recent_notifications': [{'id': 9, 'kind': 'revisions', 'sent_at': '2026-12-22', 'text': '对比 https://anisignal.xyz/contents/9#revisions'}],
+    })
+    req = SimpleNamespace(system_prompt='base', extra_user_content_parts=[], func_tool=None)
+    await plugin.add_instructions(ev, req)
+    assert '不发链接模式' in req.system_prompt
+    assert 'anisignal.xyz' not in req.extra_user_content_parts[0].text
+
+    plain_comp = mod.Plain(text='总结完毕，原文在 https://b23.tv/ZWBQeTo 与 78ai.me')
+    ev.set_extra('anisignal_reply', True)
+    ev.get_result = lambda: SimpleNamespace(is_llm_result=lambda: True, chain=[plain_comp])
+    await plugin.strip_residual_emotion_markup(ev)
+    assert 'http' not in plain_comp.text and 'b23.tv' not in plain_comp.text and '78ai.me' not in plain_comp.text
+    assert '总结完毕' in plain_comp.text

@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 
-VERSION = "1.18.2"
+VERSION = "1.19.0"
 PLUGIN_ID = "tianyin231.anisignal"
 UMO_PATTERN = re.compile(r"^[^:\s]+:(FriendMessage|GroupMessage):[^:\s]+$")
 TIME_PATTERN = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
@@ -75,6 +75,7 @@ DAILY_STYLES = {"compact", "split"}
 REPLY_MODES = {"bot", "text", "card"}
 NOTIFY_STYLES = {"persona", "original"}
 NOTIFY_FORMATS = {"card", "text"}
+LINK_MODES = {"default", "no_links"}
 
 DEFAULT_NOTIFICATION_TEMPLATE = "{intro}\n\n{body}"
 DEFAULT_ITEM_TEMPLATE = "{index}. {title}\n{summary}\n发布时间：{time}\n来源：{source}\n{url}\n{images}"
@@ -183,6 +184,7 @@ def default_target(overrides: dict[str, Any] | None = None) -> dict[str, Any]:
             "reply_mode": "bot",
             "notification_style": "persona",
             "notification_format": "card",
+            "link_mode": "default",
             "instructions": "",
             "notification_provider_id": "",
             "notification_template": DEFAULT_NOTIFICATION_TEMPLATE,
@@ -459,6 +461,9 @@ def normalize_view_target(raw: Any, index: int) -> tuple[dict[str, Any], list[st
     )
     pres["notification_format"] = _coerce_choice(
         raw_pres.get("notification_format"), NOTIFY_FORMATS, "card", f"{label}·通知展示格式", errors
+    )
+    pres["link_mode"] = _coerce_choice(
+        raw_pres.get("link_mode"), LINK_MODES, "default", f"{label}·链接发送模式", errors
     )
     pres["instructions"] = str(raw_pres.get("instructions") or "")[:1000]
     pres["notification_provider_id"] = str(raw_pres.get("notification_provider_id") or "").strip()[:200]

@@ -186,3 +186,92 @@ def test_is_card_brief_covers_daily_and_multi_item_compact_ai_news(template_modu
     assert template_module.is_card_brief(compact_two) is True
     assert template_module.is_card_brief({**compact_two, 'items': compact_two['items'][:1]}) is False
     assert template_module.is_card_brief({'mode': 'updates', 'items': [{'title': '游戏动态'}]}) is False
+
+
+def test_strip_links_handles_revisions_bare_domains_and_preserves_non_links(template_module):
+    raw = (
+        '【官方公告修订】崩坏星穹铁道 · B站动态\n'
+        '新：3.8版本周边专题页：https://b23.tv/ZWBQeTo\n'
+        '旧：3.8版本周边预告 [查看详情](https://anisignal.xyz/contents/58743)\n'
+        '另见 b23.tv/AbCd123 与 www.mihoyo.com/news 和 78ai.me\n'
+        '保留版本 v4.0 / 1.19.0、文件 settings.json / plugin.py 与邮箱 ops@example.com\n'
+        '查看完整对比：https://anisignal.xyz/contents/58743#revisions\n'
+        '原文链接：\n'
+        'https://t.bilibili.com/123456'
+    )
+    cleaned = template_module.strip_links(raw)
+    assert 'http' not in cleaned
+    assert 'b23.tv' not in cleaned
+    assert 'anisignal.xyz' not in cleaned
+    assert 'mihoyo.com' not in cleaned
+    assert '78ai.me' not in cleaned
+    assert '查看完整对比' not in cleaned
+    assert '原文链接' not in cleaned
+    assert '新：3.8版本周边专题页' in cleaned
+    assert '旧：3.8版本周边预告 查看详情' in cleaned
+    assert 'v4.0 / 1.19.0' in cleaned
+    assert 'settings.json / plugin.py' in cleaned
+    assert 'ops@example.com' in cleaned
+
+
+def test_render_notification_no_links_mode_strips_all_text_urls_and_keeps_image_parts(template_module):
+    revision_row = {
+        'umo': 'qq:GroupMessage:g',
+        'kind': 'revisions',
+        'body': (
+            '【官方公告修订】星穹铁道\n'
+            '新：周边专题页：https://b23.tv/ZWBQeTo\n'
+            '查看完整对比：https://anisignal.xyz/contents/58743#revisions'
+        ),
+        'images': ['https://example.test/rev.jpg'],
+        'max_images': 1,
+        'brief': {
+            'mode': 'revisions',
+            'items': [{
+                'title': '3.8版本周边专题 https://b23.tv/title',
+                'summary': '摘要见 https://example.test/sum',
+                'image': 'https://example.test/rev.jpg',
+                'sources': [{
+                    'text': '正文附链接 https://example.test/full',
+                    'source': 'B站官号',
+                    'url': 'https://t.bilibili.com/999',
+                    'published_at': '2026-12-21T04:00:00Z',
+                    'image': 'https://example.test/rev.jpg',
+                }],
+            }],
+        },
+    }
+    default_msg = template_module.render_notification(revision_row, {'link_mode': 'default'})
+    assert 'https://anisignal.xyz/contents/58743#revisions' in default_msg.text
+    assert 'https://b23.tv/ZWBQeTo' in default_msg.text
+
+    no_links_default_tpl = template_module.render_notification(
+        revision_row,
+        {'link_mode': 'no_links'},
+        intro='抓到一处暗改，详见 https://b23.tv/intro',
+    )
+    assert 'http' not in no_links_default_tpl.text
+    assert 'b23.tv' not in no_links_default_tpl.text
+    assert 'anisignal.xyz' not in no_links_default_tpl.text
+    assert '抓到一处暗改' in no_links_default_tpl.text
+    assert '新：周边专题页' in no_links_default_tpl.text
+
+    custom_msg = template_module.render_notification(
+        revision_row,
+        {
+            'link_mode': 'no_links',
+            'notification_template': '{intro}\n\n{items}\n{image_urls}',
+            'notification_item_template': '{index}. {title}\n{summary}\n{content}\n原文链接：{url}\n{images}',
+        },
+        intro='开场',
+    )
+    assert custom_msg.customized is True
+    assert [p.url for p in custom_msg.parts if not isinstance(p, str)] == ['https://example.test/rev.jpg']
+    assert 'http' not in custom_msg.text
+    assert 'b23.tv' not in custom_msg.text
+    assert 'example.test' not in custom_msg.text
+    assert '[图片]' in custom_msg.text
+
+    sanitized = template_module.sanitize_data_links(revision_row['brief'])
+    dumped = str(sanitized)
+    assert 'http' not in dumped and 'b23.tv' not in dumped and 'example.test' not in dumped

@@ -1720,6 +1720,20 @@
             "description": "回复与通知呈现",
             "type": "object",
             "items": {
+              "link_mode": {
+                "description": "链接发送模式",
+                "type": "string",
+                "default": "default",
+                "options": [
+                  "default",
+                  "no_links"
+                ],
+                "labels": [
+                  "默认模式",
+                  "不发链接模式"
+                ],
+                "hint": "不发链接模式会拦截本会话所有推送、指令回复、模板字段与工具返回中的网址和域名，不影响实际图片与早报卡片发送。"
+              },
               "reply_mode": {
                 "description": "主动查询回复方式",
                 "type": "string",

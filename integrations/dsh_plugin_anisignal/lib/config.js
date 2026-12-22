@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-export const VERSION = '1.18.2';
+export const VERSION = '1.19.0';
 export const UMO_PATTERN = /^[^:]+:(FriendMessage|GroupMessage):[^:]+$/;
 export const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -57,6 +57,7 @@ const SCOPE_MODES = new Set(['channels', 'legacy', 'custom']);
 const DAILY_STYLES = new Set(['compact', 'split']);
 const NOTIFY_STYLES = new Set(['persona', 'original']);
 const NOTIFY_FORMATS = new Set(['card', 'text']);
+const LINK_MODES = new Set(['default', 'no_links']);
 
 export function defaultChannelsCatalog() {
   const out = {};
@@ -128,6 +129,7 @@ export function defaultTarget(overrides = {}) {
     presentation: {
       notification_style: 'persona',
       notification_format: 'card',
+      link_mode: 'default',
       instructions: '',
       notification_provider_id: '',
       notification_template: '{intro}\n\n{body}',
@@ -286,6 +288,7 @@ export function normalizeStoredTarget(raw) {
     presentation: {
       notification_style: NOTIFY_STYLES.has(pres.notification_style) ? pres.notification_style : 'persona',
       notification_format: NOTIFY_FORMATS.has(pres.notification_format) ? pres.notification_format : 'card',
+      link_mode: LINK_MODES.has(pres.link_mode) ? pres.link_mode : 'default',
       instructions: typeof pres.instructions === 'string' ? pres.instructions : '',
       notification_provider_id: typeof pres.notification_provider_id === 'string' ? pres.notification_provider_id.trim() : '',
       notification_template: typeof pres.notification_template === 'string' && pres.notification_template.trim()
