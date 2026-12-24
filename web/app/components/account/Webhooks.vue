@@ -254,7 +254,8 @@ async function removeRow(row: WebhookRow) {
       <input v-model="form.url" type="url" required maxlength="512" :placeholder="currentProviderMeta.urlHint" class="input mono h-9 w-full text-xs">
       <div class="grid gap-2 sm:grid-cols-2">
         <select v-model="form.events_mode" aria-label="触发范围" class="select h-9 text-xs">
-          <option value="keywords">命中关注词的重要事件</option>
+          <option value="keywords">命中关注词与语义意图</option>
+          <option value="intents">仅语义意图命中</option>
           <option value="all">偏好分区全部重要事件</option>
           <option value="revisions">仅官方原文修订</option>
           <option value="reports">仅接收周期报告（日报 / 周报）</option>

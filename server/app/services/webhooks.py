@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 MAX_WEBHOOKS = 3
 WEBHOOK_TIMEOUT_SECONDS = 10.0
 WEBHOOK_PROVIDERS = ("generic", "bark", "feishu", "dingtalk", "wecom", "discord", "ntfy")
-WEBHOOK_MODES = ("keywords", "all", "revisions", "reports")
+WEBHOOK_MODES = ("keywords", "all", "revisions", "reports", "intents")
 _TEST_COOLDOWN_SECONDS = 10.0
 _TEST_LAST_AT: dict[int, float] = {}
 
@@ -376,7 +376,8 @@ def _build_standard_event_request(
         )
     if provider == "feishu":
         md_lines = [*lines, f"[查看详情]({detail_url})"]
-        template = "orange" if payload.get("type") == "content_revision" else "blue"
+        payload_type = payload.get("type")
+        template = "orange" if payload_type == "content_revision" else ("turquoise" if payload_type == "intent_match" else "blue")
         return _build_feishu_request(
             target_url, headers, title=title, content="\n".join(md_lines)[:3000], template=template, secret=secret, ts=ts
         )
@@ -390,13 +391,17 @@ def _build_standard_event_request(
         fields = []
         if community_label:
             fields.append({"name": "分区", "value": community_label, "inline": True})
+        if payload.get("intent_name"):
+            fields.append({"name": "语义意图", "value": _plain(str(payload.get("intent_name")))[:128], "inline": True})
         if keywords:
             fields.append({"name": "命中关注词", "value": "、".join(keywords)[:256], "inline": True})
+        payload_type = payload.get("type")
+        embed_color = 15105570 if payload_type == "content_revision" else (1752220 if payload_type == "intent_match" else 3447003)
         embed: dict = {
             "title": title[:256],
             "url": detail_url,
             "description": (summary or plain_body)[:2000],
-            "color": 15105570 if payload.get("type") == "content_revision" else 3447003,
+            "color": embed_color,
             "footer": {"text": "AniSignal"},
         }
         if fields:
@@ -430,6 +435,14 @@ def _build_standard_event_request(
             "to_version": payload.get("to_version"),
             "change_label": payload.get("change_label"),
             "change_lines": payload.get("change_lines") or [],
+        }
+    elif payload.get("type") == "intent_match":
+        body_obj["intent"] = {
+            "id": payload.get("intent_id"),
+            "name": payload.get("intent_name"),
+            "reason": payload.get("intent_reason"),
+            "confidence": payload.get("confidence"),
+            "content_id": payload.get("content_id"),
         }
     target_url, headers, raw_bytes = _json_response(target_url, headers, body_obj, compact=True)
     _apply_webhook_signature(headers, raw_bytes, secret, ts)
@@ -465,8 +478,12 @@ def build_webhook_request(
     lines: list[str] = []
     if community_label:
         lines.append(f"分区：{community_label}")
+    if payload.get("intent_name"):
+        lines.append(f"语义意图：{_plain(str(payload.get('intent_name')))[:80]}")
     if keywords:
         lines.append(f"命中词：{'、'.join(keywords)}")
+    if payload.get("intent_reason"):
+        lines.append(f"命中理由：{_plain(str(payload.get('intent_reason')))[:160]}")
     if summary:
         lines.append(summary)
     if sources:

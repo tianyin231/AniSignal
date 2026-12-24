@@ -15,7 +15,7 @@ provide(ACCOUNT_CENTER, center)
 const TAB_KEYS = new Set<string>(ACCOUNT_TABS.map(t => t.key))
 // 旧版单页的锚点 → 对应标签页（站内旧链接与书签仍然有效）
 const LEGACY_HASH: Record<string, AccountTab> = {
-  '#keyword-monitor': 'feed', '#email-notifications': 'notify', '#bot-access': 'notify', '#periodic-reports': 'notify', '#custom-monitors': 'custom',
+  '#semantic-intents': 'feed', '#keyword-monitor': 'feed', '#email-notifications': 'notify', '#bot-access': 'notify', '#periodic-reports': 'notify', '#custom-monitors': 'custom',
 }
 const tab = computed<AccountTab>(() => {
   const value = String(route.query.tab ?? '')
@@ -37,14 +37,21 @@ async function openWebhooks() {
 }
 
 const keywordsPanel = ref<{ focus: () => void } | null>(null)
+const intentsPanel = ref<{ openCreate: () => void } | null>(null)
 async function focusKeywords() {
   if (tab.value !== 'feed') await selectTab('feed')
   await nextTick()
   document.getElementById('keyword-monitor')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   keywordsPanel.value?.focus()
 }
+async function openIntentCreate() {
+  if (tab.value !== 'feed') await selectTab('feed')
+  await nextTick()
+  intentsPanel.value?.openCreate()
+}
 function onPreferencesSaved() {
-  center.filterFeed(center.feedKeywordId.value)
+  center.fetchFeed()
+  center.fetchIntentMatches()
   center.fetchOverview()
 }
 
@@ -64,6 +71,7 @@ onMounted(() => {
       if (key === 'feed' && !feedLoaded) {
         feedLoaded = true
         center.fetchFeed()
+        center.fetchIntentMatches()
       }
     }, { immediate: true })
   }, { immediate: true })
@@ -97,10 +105,13 @@ onBeforeUnmount(center.dispose)
       </NuxtLink>
     </nav>
 
-    <div v-if="tab === 'feed'" class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px] lg:grid-rows-[auto_1fr]">
-      <AccountKeywords ref="keywordsPanel" class="lg:col-start-2 lg:row-start-1" />
-      <AccountFeed class="lg:col-start-1 lg:row-span-2 lg:row-start-1" @add-keyword="focusKeywords" />
-      <AccountPreferences class="lg:col-start-2 lg:row-start-2" @saved="onPreferencesSaved" />
+    <div v-if="tab === 'feed'" class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_350px]">
+      <AccountFeed class="min-w-0" @add-keyword="focusKeywords" @add-intent="openIntentCreate" />
+      <div class="space-y-5">
+        <AccountIntents ref="intentsPanel" />
+        <AccountKeywords ref="keywordsPanel" />
+        <AccountPreferences @saved="onPreferencesSaved" />
+      </div>
     </div>
     <div v-else-if="tab === 'notify'" class="space-y-6">
       <section aria-label="常用通知" class="space-y-5">

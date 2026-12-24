@@ -28,6 +28,7 @@ interface AiConfig {
 }
 const TASK_MODEL_FIELDS: Array<{ key: string; label: string; hint: string }> = [
   { key: 'review_content', label: '内容初审', hint: '调用量最高，可指派轻量便宜模型' },
+  { key: 'intent_filter', label: '语义意图过滤', hint: '用户自然语言订阅的意图编译与微批精判，建议指派轻量高速模型' },
   { key: 'brief_content', label: '内容解读', hint: '开源项目与主题流中文一句话定位与摘要' },
   { key: 'periodic_report', label: '周期报告', hint: '日报与周报主题聚类与总览' },
   { key: 'translate_content', label: '内容翻译', hint: '外语公告/YouTube 机翻' },
@@ -95,6 +96,7 @@ onMounted(() => refresh())
 
 const TASK_LABELS: Record<string, string> = {
   review_content: '内容初审',
+  intent_filter: '语义意图过滤',
   brief_content: '内容解读',
   periodic_report: '周期报告',
   summarize_event: '事件摘要',

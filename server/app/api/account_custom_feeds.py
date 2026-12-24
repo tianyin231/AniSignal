@@ -169,11 +169,11 @@ def _validate_custom_filters(filters, effective_kind: str) -> dict | None:
     is_web = effective_kind in {"page_watch", "list_watch"}
     is_git_rel = effective_kind == "gh_releases"
     if is_web:
-        allowed_keys = {"include", "exclude", "selector", "exclude_selector", "link_pattern", "ignore_patterns"}
+        allowed_keys = {"include", "exclude", "intent_prompt", "selector", "exclude_selector", "link_pattern", "ignore_patterns"}
     elif is_git_rel:
-        allowed_keys = {"include", "exclude", "include_prerelease"}
+        allowed_keys = {"include", "exclude", "intent_prompt", "include_prerelease"}
     else:
-        allowed_keys = {"include", "exclude"}
+        allowed_keys = {"include", "exclude", "intent_prompt"}
     if not isinstance(filters, dict) or (set(filters) - allowed_keys):
         raise HTTPException(400, "筛选规则包含不支持的配置项")
     cleaned_filters: dict = {}
@@ -187,6 +187,15 @@ def _validate_custom_filters(filters, effective_kind: str) -> dict | None:
             ):
                 raise HTTPException(400, "包含词、排除词各最多 10 个，每个 1 至 64 字")
             cleaned_filters[kw_key] = list(dict.fromkeys(term.strip() for term in values))
+    if "intent_prompt" in filters and filters["intent_prompt"] is not None:
+        raw_prompt = filters["intent_prompt"]
+        if not isinstance(raw_prompt, str):
+            raise HTTPException(400, "语义过滤条件必须是文本")
+        trimmed_prompt = raw_prompt.strip()
+        if trimmed_prompt:
+            if not 4 <= len(trimmed_prompt) <= 300:
+                raise HTTPException(400, "语义过滤条件需为 4 至 300 字")
+            cleaned_filters["intent_prompt"] = trimmed_prompt
     if is_web:
         from app.services.web_parser import WebParseError, normalize_web_config
 
@@ -286,7 +295,7 @@ async def my_custom_feeds(
             # 只给友好文案，不回显上游 URL 或服务端配置项。
             "last_error": user_facing_error(f.platform, errors.get(f.source_id)),
             "interval_minutes": f.interval_minutes,
-            "filters": f.filters,
+            "filters": {k: v for k, v in (f.filters or {}).items() if not str(k).startswith("_")},
             "created_at": f.created_at,
         }
         for f in feeds
@@ -424,7 +433,16 @@ async def update_custom_feed(
         feed.enabled = bool(payload["enabled"])
         feed.next_run_at = None  # 重新启用立即调度
     if payload["filters"] is not None:
-        feed.filters = payload["filters"]
+        next_filters = dict(payload["filters"])
+        old_filters = feed.filters or {}
+        if (
+            next_filters.get("intent_prompt")
+            and next_filters.get("intent_prompt") == old_filters.get("_compiled_prompt")
+            and isinstance(old_filters.get("_compiled_intent"), dict)
+        ):
+            next_filters["_compiled_prompt"] = old_filters["_compiled_prompt"]
+            next_filters["_compiled_intent"] = old_filters["_compiled_intent"]
+        feed.filters = next_filters
         feed.next_run_at = None
         if feed.platform in {"web_page", "github"}:
             await _reset_source_schedule_if_healthy(session, feed.source_id)

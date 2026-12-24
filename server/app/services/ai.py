@@ -53,6 +53,7 @@ TASK_MODEL_KEYS = (
     "bot_brief",
     "bot_news_dedupe",
     "periodic_report",
+    "intent_filter",
 )
 
 

@@ -68,7 +68,7 @@ const groupedKinds = computed(() =>
 
 const blank = () => ({
   name: '', kind: 'feed' as MonitorKind, target_value: '', min_views: 0, interval_minutes: 60,
-  includeText: '', excludeText: '', selector: '', excludeSelector: '', linkPattern: '', ignoreText: '',
+  includeText: '', excludeText: '', intentPrompt: '', selector: '', excludeSelector: '', linkPattern: '', ignoreText: '',
   includePrerelease: true,
   push_enabled: false, is_public: false,
 })
@@ -76,7 +76,7 @@ const form = reactive(blank())
 const editing = ref<number | null>(null)
 const draft = reactive({
   name: '', target_value: '', min_views: 0, interval_minutes: 30,
-  includeText: '', excludeText: '', selector: '', excludeSelector: '', linkPattern: '', ignoreText: '',
+  includeText: '', excludeText: '', intentPrompt: '', selector: '', excludeSelector: '', linkPattern: '', ignoreText: '',
   includePrerelease: true,
 })
 const webPreview = ref<WebPreviewResult | null>(null)
@@ -101,6 +101,7 @@ const advancedConfiguredCount = computed(() => {
   let count = 0
   if (form.includeText.trim()) count++
   if (form.excludeText.trim()) count++
+  if (form.intentPrompt.trim()) count++
   if (isKeywordKind(form.kind) && form.min_views > 0) count++
   if (isWebKind(form.kind)) {
     if (form.selector.trim()) count++
@@ -152,8 +153,11 @@ watch(() => route.query.template, (key) => {
   }
 }, { immediate: true })
 
-function buildFilters(kind: string, src: { includeText: string, excludeText: string, selector: string, excludeSelector: string, linkPattern: string, ignoreText: string, includePrerelease: boolean }) {
+function buildFilters(kind: string, src: { includeText: string, excludeText: string, intentPrompt: string, selector: string, excludeSelector: string, linkPattern: string, ignoreText: string, includePrerelease: boolean }) {
   const filters: Record<string, unknown> = { include: words(src.includeText), exclude: words(src.excludeText) }
+  if (src.intentPrompt.trim()) {
+    filters.intent_prompt = src.intentPrompt.trim()
+  }
   if (isWebKind(kind)) {
     if (src.selector.trim()) filters.selector = src.selector.trim()
     if (src.excludeSelector.trim()) filters.exclude_selector = src.excludeSelector.trim()
@@ -207,7 +211,7 @@ watch(() => [customQuota.value.xiaoheihe_hot_enabled, customQuota.value.xiaoheih
 }, { immediate: true })
 
 async function create() {
-  const { includeText, excludeText, selector, excludeSelector, linkPattern, ignoreText, includePrerelease, ...rest } = form
+  const { includeText, excludeText, intentPrompt, selector, excludeSelector, linkPattern, ignoreText, includePrerelease, ...rest } = form
   const ok = await center.createCustom({
     ...rest,
     platform: activeKindMeta.value.platform,
@@ -215,7 +219,7 @@ async function create() {
     target_value: isHotPosts.value ? XIAOHEIHE_MONITOR.target : rest.target_value.trim(),
     interval_minutes: isHotPosts.value ? undefined : rest.interval_minutes,
     min_views: isKeywordKind(rest.kind) ? Number(rest.min_views) || 0 : 0,
-    filters: isHotPosts.value ? {} : buildFilters(rest.kind, { includeText, excludeText, selector, excludeSelector, linkPattern, ignoreText, includePrerelease }),
+    filters: isHotPosts.value ? {} : buildFilters(rest.kind, { includeText, excludeText, intentPrompt, selector, excludeSelector, linkPattern, ignoreText, includePrerelease }),
   })
   if (ok) {
     Object.assign(form, blank(), { interval_minutes: customQuota.value.min_interval_minutes })
@@ -231,6 +235,7 @@ function startEdit(row: CustomFeedRow) {
   Object.assign(draft, {
     name: row.name, target_value: row.target_value, min_views: row.min_views, interval_minutes: row.interval_minutes,
     includeText: (row.filters?.include ?? []).join('，'), excludeText: (row.filters?.exclude ?? []).join('，'),
+    intentPrompt: row.filters?.intent_prompt ?? '',
     selector: row.filters?.selector ?? '',
     excludeSelector: row.filters?.exclude_selector ?? '',
     linkPattern: row.filters?.link_pattern ?? '',
@@ -241,6 +246,7 @@ function startEdit(row: CustomFeedRow) {
     row.min_views
     || row.filters?.include?.length
     || row.filters?.exclude?.length
+    || row.filters?.intent_prompt
     || row.filters?.selector
     || row.filters?.exclude_selector
     || row.filters?.link_pattern
@@ -250,13 +256,13 @@ function startEdit(row: CustomFeedRow) {
   customError.value = customMessage.value = ''
 }
 async function saveEdit(row: CustomFeedRow) {
-  const { includeText, excludeText, selector, excludeSelector, linkPattern, ignoreText, includePrerelease, ...rest } = draft
+  const { includeText, excludeText, intentPrompt, selector, excludeSelector, linkPattern, ignoreText, includePrerelease, ...rest } = draft
   const changes: Record<string, unknown> = { name: rest.name.trim() }
   if (row.kind !== XIAOHEIHE_MONITOR.kind) {
     changes.target_value = rest.target_value.trim()
     changes.interval_minutes = rest.interval_minutes
     changes.min_views = isKeywordKind(row.kind) ? rest.min_views : 0
-    changes.filters = buildFilters(row.kind, { includeText, excludeText, selector, excludeSelector, linkPattern, ignoreText, includePrerelease })
+    changes.filters = buildFilters(row.kind, { includeText, excludeText, intentPrompt, selector, excludeSelector, linkPattern, ignoreText, includePrerelease })
   }
   const ok = await center.patchCustom(row, changes, '监控配置已保存')
   if (ok) editing.value = null
@@ -431,6 +437,9 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
             <label class="text-xs font-medium text-ink-2">标题排除词
               <input v-model="form.excludeText" placeholder="逗号分隔，命中任一即过滤" class="input mt-1.5 h-9 w-full font-normal">
             </label>
+            <label class="text-xs font-medium text-ink-2 sm:col-span-2">语义过滤（选填，自然语言）
+              <input v-model="form.intentPrompt" maxlength="300" placeholder="例如：只收录重大版本发布或价格变动，忽略常规说明" class="input mt-1.5 h-9 w-full font-normal">
+            </label>
             <template v-if="isWebKind(form.kind)">
               <label class="text-xs font-medium text-ink-2">内容区域
                 <input v-model="form.selector" maxlength="200" placeholder="留空自动提取正文，支持 CSS / XPath（如 main、#pricing）" class="input mono mt-1.5 h-9 w-full text-xs font-normal">
@@ -495,13 +504,14 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
             <span>· {{ lastCollected(row) }}</span>
           </p>
           <p v-if="row.enabled && row.last_error" class="mt-1 text-xs text-hot">上次采集异常：{{ row.last_error }}</p>
-          <p v-if="row.min_views || row.filters?.include?.length || row.filters?.exclude?.length || row.filters?.selector || row.filters?.link_pattern || row.filters?.include_prerelease === false" class="mt-1 text-xs text-faint">
+          <p v-if="row.min_views || row.filters?.include?.length || row.filters?.exclude?.length || row.filters?.intent_prompt || row.filters?.selector || row.filters?.link_pattern || row.filters?.include_prerelease === false" class="mt-1 text-xs text-faint">
             <template v-if="row.min_views">{{ row.kind === XIAOHEIHE_KEYWORD_MONITOR.kind ? '阅读' : '播放' }} ≥ {{ row.min_views.toLocaleString('zh-CN') }}　</template>
             <template v-if="row.filters?.include_prerelease === false">仅正式版　</template>
             <template v-if="row.filters?.selector">内容区域：{{ row.filters.selector }}　</template>
             <template v-if="row.filters?.link_pattern">链接规则：{{ row.filters.link_pattern }}　</template>
             <template v-if="row.filters?.include?.length">包含：{{ row.filters.include.join('、') }}　</template>
-            <template v-if="row.filters?.exclude?.length">排除：{{ row.filters.exclude.join('、') }}</template>
+            <template v-if="row.filters?.exclude?.length">排除：{{ row.filters.exclude.join('、') }}　</template>
+            <template v-if="row.filters?.intent_prompt">语义过滤：{{ row.filters.intent_prompt }}</template>
           </p>
           <div class="min-h-3 flex-1" aria-hidden="true" />
           <div class="flex items-center gap-1 border-t border-line-soft pt-2.5">
@@ -600,6 +610,7 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
                 </div>
                 <label class="text-xs font-medium text-ink-2">标题包含词<input v-model="draft.includeText" placeholder="逗号分隔" class="input mt-1.5 h-9 w-full font-normal"></label>
                 <label class="text-xs font-medium text-ink-2">标题排除词<input v-model="draft.excludeText" placeholder="逗号分隔" class="input mt-1.5 h-9 w-full font-normal"></label>
+                <label class="text-xs font-medium text-ink-2">语义过滤（选填）<input v-model="draft.intentPrompt" maxlength="300" placeholder="自然语言描述，留空不启用" class="input mt-1.5 h-9 w-full font-normal"></label>
                 <template v-if="isWebKind(row.kind)">
                   <label class="text-xs font-medium text-ink-2">内容区域<input v-model="draft.selector" maxlength="200" placeholder="CSS / XPath，留空自动提取" class="input mono mt-1.5 h-9 w-full text-xs font-normal"></label>
                   <label class="text-xs font-medium text-ink-2">排除区域<input v-model="draft.excludeSelector" maxlength="200" placeholder="如 .ads, footer" class="input mono mt-1.5 h-9 w-full text-xs font-normal"></label>

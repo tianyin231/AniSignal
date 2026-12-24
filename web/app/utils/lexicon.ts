@@ -351,11 +351,59 @@ export const WEBHOOK_PROVIDER_LABELS: Record<string, string> = {
 }
 
 export const WEBHOOK_MODE_LABELS: Record<string, string> = {
-  keywords: '命中关注词',
+  keywords: '命中关注词与语义意图',
+  intents: '仅语义意图命中',
   all: '偏好分区重要事件',
   revisions: '仅官方原文修订',
   reports: '仅接收周期报告',
 }
+
+export const INTENT_SENSITIVITY_META = {
+  strict: { label: '严格', desc: '仅推高置信核心命中' },
+  balanced: { label: '平衡', desc: '兼顾准确度与召回面' },
+  broad: { label: '宽松', desc: '宁可多看几条也不漏' },
+} as const
+
+export type IntentSensitivityKey = keyof typeof INTENT_SENSITIVITY_META
+
+export const INTENT_SCOPE_LABELS = {
+  all: '全站信源',
+  official: '仅官方',
+} as const
+
+export type IntentScopeKey = keyof typeof INTENT_SCOPE_LABELS
+
+export interface IntentPreset {
+  title: string
+  prompt: string
+  communities: readonly string[]
+  identity_scope: IntentScopeKey
+  sensitivity: IntentSensitivityKey
+}
+
+export const INTENT_PRESETS: readonly IntentPreset[] = [
+  {
+    title: '大模型降价与开源权重',
+    prompt: '关注 AI 大模型降价、新开源权重发布或重要 API 变更，忽略入门教程和常规体验帖',
+    communities: ['ai'],
+    identity_scope: 'all',
+    sensitivity: 'balanced',
+  },
+  {
+    title: '官方周边预售与延期',
+    prompt: '追踪游戏官方周边、手办、联名礼盒开启预售、补款、发售或延期通知，忽略玩家日常晒图',
+    communities: [],
+    identity_scope: 'official',
+    sensitivity: 'balanced',
+  },
+  {
+    title: '热门开源框架大版本',
+    prompt: '关注热门 AI Agent、推理引擎与开发工具的大版本发布或破坏性变更，排除小修补丁和入门介绍',
+    communities: ['ai', 'git'],
+    identity_scope: 'all',
+    sensitivity: 'balanced',
+  },
+] as const
 
 export const EDITION_STATUS = { active: '进行中', upcoming: '前瞻预热', archived: '已归档' }
 export const EDITION_HIGHLIGHTS = { update: '更新公告', preview: '版本前瞻', trailer: '版本 PV', events: '活动一览' }

@@ -4,6 +4,9 @@ import {
   ADMIN_NAV_GROUPS,
   ADMIN_PLATFORM_LABELS,
   CUSTOM_KIND_LABELS,
+  INTENT_PRESETS,
+  INTENT_SCOPE_LABELS,
+  INTENT_SENSITIVITY_META,
   MONITOR_GROUPS,
   MONITOR_KINDS,
   PLATFORM_META,
@@ -68,10 +71,17 @@ test('后台分组导航包含 4 组且路径无重复', () => {
   assert.equal(new Set(paths).size, 13)
 })
 
-test('周期报告与 Webhook 术语映射完整', () => {
+test('周期报告、语义意图与 Webhook 术语映射完整', () => {
   assert.equal(REPORT_PERIOD_LABELS.daily, '日报')
   assert.equal(REPORT_PERIOD_LABELS.weekly, '周报')
   assert.equal(WEBHOOK_MODE_LABELS.reports, '仅接收周期报告')
+  assert.equal(WEBHOOK_MODE_LABELS.intents, '仅语义意图命中')
   assert.equal(WEBHOOK_PROVIDER_LABELS.feishu, '飞书')
   assert.equal(WEBHOOK_PROVIDER_LABELS.generic, '通用 JSON')
+  assert.equal(INTENT_SENSITIVITY_META.balanced.label, '平衡')
+  assert.equal(INTENT_SCOPE_LABELS.official, '仅官方')
+  assert.ok(INTENT_PRESETS.length >= 3)
+  for (const preset of INTENT_PRESETS) {
+    assert.ok(preset.title.length > 0 && preset.prompt.length >= 10)
+  }
 })

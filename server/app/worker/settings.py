@@ -302,6 +302,22 @@ async def send_periodic_reports(ctx) -> dict:
     return result
 
 
+async def evaluate_user_intents_sweep(ctx) -> dict:
+    """用户自然语言语义意图增量评估与推送轮询（走慢 AI 队列）。"""
+    from app.services.intent_filter import run_intent_evaluation_sweep
+
+    async def _run(session) -> dict:
+        result = await run_intent_evaluation_sweep(session)
+        if result.get("strong") or result.get("emails") or result.get("webhooks"):
+            logger.info("evaluate_user_intents_sweep -> %s", result)
+        return result
+
+    result = await _run_locked_scheduled_job(ctx, "anisignal:intent-sweep-lock", 1900, _run)
+    if result.get("status") != "busy":
+        trim_process_memory()
+    return result
+
+
 async def on_startup(ctx) -> None:
     logging.basicConfig(
         level=logging.INFO,
@@ -371,6 +387,7 @@ _AI_FUNCTIONS = [
     extract_entities_sweep,
     product_monitor_sweep,
     send_periodic_reports,
+    func(evaluate_user_intents_sweep, keep_result=0),
 ]
 
 

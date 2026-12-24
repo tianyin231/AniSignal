@@ -15,6 +15,7 @@ from app.db import get_session
 from app.models.content import ContentVersion, RawContent
 from app.models.event import EventRevision
 from app.models.fulfillment_revision import ProductFulfillmentRevision
+from app.models.intent import UserIntent, UserIntentMatch
 from app.models.source import Source
 from app.models.user import NotificationDelivery, User, UserKeyword
 from app.schemas.api import PublicContentItem, PublicContentList
@@ -86,6 +87,27 @@ async def overview(
             )
             or 0
         )
+    intents = list(
+        (
+            await session.execute(
+                select(UserIntent).where(UserIntent.user_id == user.id)
+            )
+        ).scalars()
+    )
+    intent_matches_7d = (
+        await session.scalar(
+            select(func.count(UserIntentMatch.id))
+            .join(RawContent, RawContent.id == UserIntentMatch.raw_content_id)
+            .where(
+                UserIntentMatch.user_id == user.id,
+                UserIntentMatch.dismissed.is_(False),
+                UserIntentMatch.verdict == "strong",
+                UserIntentMatch.created_at >= utcnow() - timedelta(days=7),
+                RawContent.hidden.is_(False),
+            )
+        )
+        or 0
+    )
     return {
         "id": user.id,
         "email": user.email,
@@ -96,6 +118,9 @@ async def overview(
         "last_login_at": user.last_login_at,
         "keywords_total": len(keywords),
         "keywords_enabled": sum(1 for k in keywords if k.enabled),
+        "intents_total": len(intents),
+        "intents_enabled": sum(1 for item in intents if item.enabled),
+        "intent_matches_7d": intent_matches_7d,
         "feed_total": feed_total,
     }
 

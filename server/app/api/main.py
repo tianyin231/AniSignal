@@ -14,6 +14,7 @@ from redis.asyncio import Redis
 from app.api.account import router as account_router
 from app.api.account_bot import router as account_bot_router
 from app.api.account_custom_feeds import router as account_custom_feeds_router
+from app.api.account_intents import router as account_intents_router
 from app.api.account_webhooks import router as account_webhooks_router
 from app.api.admin import router as admin_router
 from app.api.admin_targets import router as admin_targets_router
@@ -137,6 +138,7 @@ for _router in (
     auth_router,
     account_router,
     account_custom_feeds_router,
+    account_intents_router,
     account_webhooks_router,
     account_bot_router,
     account_reports_router,

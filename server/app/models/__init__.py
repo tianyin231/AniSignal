@@ -39,6 +39,7 @@ from app.models.source import Source
 from app.models.statistics import CollectionDailyStat, ContentDailyStat
 from app.models.steam import SteamAppSnapshot
 from app.models.git_trending import GitTrendingEdition
+from app.models.intent import UserIntent, UserIntentMatch
 from app.models.report import PeriodicReport, ReportSubscription
 from app.models.user import EmailCode, NotificationDelivery, User, UserKeyword, UserSession, UserWebhook
 
@@ -61,6 +62,8 @@ __all__ = [
     "UserSession",
     "UserKeyword",
     "UserWebhook",
+    "UserIntent",
+    "UserIntentMatch",
     "NotificationDelivery",
     "Source",
     "ContentDailyStat",

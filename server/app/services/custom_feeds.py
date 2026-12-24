@@ -474,7 +474,7 @@ async def distribute_custom_feed(session: AsyncSession, feed: CustomFeed) -> int
         current_ids = {item.external_id for item in normalized_list}
         for external_id in existing.keys() - current_ids:
             await session.delete(existing.pop(external_id))
-    new_count = 0
+    pending_new: list[tuple[NormalizedContent, str, dict]] = []
     for n in normalized_list:
         view = int(n.metrics.get("view") or 0)
         ext_id = n.external_id[:64]
@@ -508,6 +508,17 @@ async def distribute_custom_feed(session: AsyncSession, feed: CustomFeed) -> int
             continue
         if any(term.casefold() in text for term in filters.get("exclude", [])):
             continue
+        pending_new.append((n, ext_id, values))
+
+    if pending_new and (feed.filters or {}).get("intent_prompt"):
+        from app.services.intent_filter import evaluate_custom_feed_intent
+
+        kept_norms = await evaluate_custom_feed_intent(session, feed, [row[0] for row in pending_new])
+        kept_ids = {id(n) for n in kept_norms}
+        pending_new = [row for row in pending_new if id(row[0]) in kept_ids]
+
+    new_count = 0
+    for _n, ext_id, values in pending_new:
         item = CustomFeedItem(feed_id=feed.id, external_id=ext_id, **values)
         session.add(item)
         existing[ext_id] = item

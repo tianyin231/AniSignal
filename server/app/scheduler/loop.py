@@ -25,6 +25,7 @@ _local_editorial_sweep_at = None
 _local_product_monitor_at = None
 _local_news_review_at = None
 _local_extract_sweep_at = None
+_local_intent_sweep_at = None
 _CUSTOM_SWEEP_INTERVAL = timedelta(minutes=5)
 
 
@@ -117,6 +118,12 @@ async def local_loop(queue) -> None:
                     await sweep_extractions(session)
                     await sweep_community_codes(session)
                     _local_extract_sweep_at = now + _CUSTOM_SWEEP_INTERVAL
+                global _local_intent_sweep_at
+                if _local_intent_sweep_at is None or now >= _local_intent_sweep_at:
+                    from app.services.intent_filter import run_intent_evaluation_sweep
+
+                    await run_intent_evaluation_sweep(session)
+                    _local_intent_sweep_at = now + _CUSTOM_SWEEP_INTERVAL
         except Exception:  # noqa: BLE001 - 调度循环不能因单轮失败退出
             logger.exception("local scheduler tick failed")
         await asyncio.sleep(settings.scheduler_poll_seconds)
@@ -287,6 +294,7 @@ async def main() -> None:
                         ("collect_custom_feeds", f"custom-sweep:{bucket}", "custom-sweep", None, "custom sweep"),
                         ("extract_entities_sweep", f"extract-sweep:{bucket}", "extract-sweep", AI_QUEUE_NAME, "extract sweep"),
                         ("product_monitor_sweep", f"product-monitor:{bucket}", "product-monitor", AI_QUEUE_NAME, "product monitor"),
+                        ("evaluate_user_intents_sweep", f"intent-sweep:{bucket}", "intent-sweep", AI_QUEUE_NAME, "intent sweep"),
                     ):
                         await _enqueue_bucket_job(
                             redis,
