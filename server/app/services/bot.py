@@ -1279,6 +1279,11 @@ async def _flush_merge_buffer(session, target, buffer: dict, now: datetime, *, q
                               max_images: int, congested: bool = False) -> None:
     original_items = list(buffer.get("items", []))
     original_flush_at = buffer.get("flush_at")
+    if not original_items:
+        # 绝大多数分钟巡检合并缓冲为空，直接早退避免每分钟拉取近 7 天 BotDelivery.brief 大字段。
+        if original_flush_at is not None:
+            await save_merge_buffer(session, target.id, {"items": [], "flush_at": None})
+        return
     target = await resolve_target(session, target, "updates")
     known = await known_notification_keys(session, target.id, now)
     previously_known = set(known)
@@ -1571,6 +1576,9 @@ async def _deliver_pending_target_rows(
     session: AsyncSession, target: BotTarget, now: datetime, *, quiet: bool, quiet_critical: bool
 ) -> int:
     config = target.config
+    # 插件领取模式不由服务端直推，避免离线会话有积压早报时每分钟空查整行 brief。
+    if config.get("delivery_mode") == "astrbot":
+        return 0
     pending = list(await session.scalars(select(BotDelivery).where(
         BotDelivery.target_id == target.id,
         BotDelivery.kind.in_(["daily", "updates", "critical", "reminder", "calendar", "revisions"]),

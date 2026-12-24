@@ -7,10 +7,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import defer
 
 from app.clock import utcnow
+from app.communities import news_community_keys
 from app.models import ContentReview, ContentVersion, Event, EventRevision, Evidence, NewsGrouping, RawContent, Source
 from app.services.ai_news import GROUP_PROMPT, GROUP_VERSION, approved_news_query, news_review_identity
 from app.services.editorial_calls import EditorialDeferred, blocked_ref_ids, call_json, fingerprint, get_policy
@@ -68,6 +69,7 @@ async def load_news_records(
     content_ids=None,
     include_archived=False,
     load_body=True,
+    load_source_raw=True,
     community: str | Sequence[str] | None = "ai",
 ) -> list[NewsRecord]:
     id_query = await approved_news_query(
@@ -87,7 +89,14 @@ async def load_news_records(
     if not ordered_ids:
         return []
     query = (
-        (await approved_news_query(session, include_archived=include_archived, community=community))
+        (
+            await approved_news_query(
+                session,
+                include_archived=include_archived,
+                load_source_raw=load_source_raw,
+                community=community,
+            )
+        )
         .add_columns(NewsGrouping, Event)
         .outerjoin(NewsGrouping, NewsGrouping.raw_content_id == RawContent.id)
         .outerjoin(Event, Event.id == NewsGrouping.event_id)
@@ -250,33 +259,175 @@ async def _apply_grouping(session, record: NewsRecord, choice: dict, candidates:
     return True
 
 
+async def _probe_pending_group_ids(
+    session, *, since, until, community: str | Sequence[str] | None
+) -> list[int]:
+    """轻量探测待归组条目：在 SQL 层跳过已稳定归组的历史记录，空闲轮次零正文拉取。"""
+    base = await approved_news_query(session, only_ids=True, community=community)
+    stmt = (
+        base.with_only_columns(
+            RawContent.id,
+            RawContent.content_hash,
+            ContentVersion.version,
+            ContentReview.news,
+            NewsGrouping.content_hash,
+            NewsGrouping.content_version,
+            NewsGrouping.prompt_version,
+            NewsGrouping.review_key,
+        )
+        .outerjoin(NewsGrouping, NewsGrouping.raw_content_id == RawContent.id)
+        .where(
+            publication_column(fallback=True) >= since,
+            publication_column(fallback=True) < until,
+            or_(
+                NewsGrouping.raw_content_id.is_(None),
+                NewsGrouping.content_hash != RawContent.content_hash,
+                NewsGrouping.content_version != ContentVersion.version,
+                NewsGrouping.prompt_version.is_(None),
+                NewsGrouping.prompt_version.notin_((GROUP_VERSION, "aihot-import-v1")),
+                ContentReview.updated_at >= NewsGrouping.updated_at,
+            ),
+        )
+        .order_by(publication_column(fallback=True), RawContent.id)
+    )
+    pending_ids: list[int] = []
+    for rid, raw_hash, ver, news, grp_hash, grp_ver, grp_prompt, grp_review_key in (
+        await session.execute(stmt)
+    ).all():
+        current = bool(
+            grp_hash == raw_hash
+            and grp_ver == ver
+            and grp_prompt in {GROUP_VERSION, "aihot-import-v1"}
+            and grp_review_key == fingerprint(news_review_identity(news))
+        )
+        if not current:
+            pending_ids.append(rid)
+    return pending_ids
+
+
+async def _probe_pending_score_ids(
+    session, *, since, until, community: str | Sequence[str] | None
+) -> list[int]:
+    """轻量探测待评分条目：在 SQL 层过滤已完成当前版本双轮评分的记录，空闲轮次零正文拉取。"""
+    if isinstance(community, str):
+        comm_keys: tuple[str, ...] = (community,)
+    elif community is None:
+        comm_keys = news_community_keys() or ("ai",)
+    else:
+        comm_keys = tuple(dict.fromkeys(community))
+    expected_versions = tuple({get_news_profile(key).score_version for key in comm_keys})
+    base = await approved_news_query(session, only_ids=True, community=community)
+    score_ver_col = ContentReview.news["selection"]["prompt_version"].as_string()
+    stmt = (
+        base.with_only_columns(
+            RawContent.id,
+            RawContent.community,
+            RawContent.content_hash,
+            ContentVersion.version,
+            ContentReview.news,
+            NewsGrouping.content_hash,
+            NewsGrouping.content_version,
+            NewsGrouping.prompt_version,
+            NewsGrouping.review_key,
+        )
+        .join(NewsGrouping, NewsGrouping.raw_content_id == RawContent.id)
+        .where(
+            publication_column(fallback=True) >= since,
+            publication_column(fallback=True) < until,
+            NewsGrouping.relation != "ROUNDUP",
+            NewsGrouping.content_hash == RawContent.content_hash,
+            NewsGrouping.content_version == ContentVersion.version,
+            NewsGrouping.prompt_version.in_((GROUP_VERSION, "aihot-import-v1")),
+            or_(score_ver_col.is_(None), score_ver_col.notin_(expected_versions)),
+        )
+        .order_by(publication_column(fallback=True), RawContent.id)
+    )
+    pending_ids: list[int] = []
+    for rid, comm, raw_hash, ver, news, grp_hash, grp_ver, grp_prompt, grp_review_key in (
+        await session.execute(stmt)
+    ).all():
+        if not isinstance(news, dict) or news.get("imported_publication"):
+            continue
+        if (news.get("selection") or {}).get("prompt_version") == get_news_profile(comm).score_version:
+            continue
+        if (
+            grp_hash == raw_hash
+            and grp_ver == ver
+            and grp_prompt in {GROUP_VERSION, "aihot-import-v1"}
+            and grp_review_key == fingerprint(news_review_identity(news))
+        ):
+            pending_ids.append(rid)
+    return pending_ids
+
+
 async def group_pending_news(session, *, limit=20, now=None, community: str | Sequence[str] | None = None) -> dict:
     now = now or utcnow()
     stats = {"grouped": 0, "deferred": 0}
     if not (await get_policy(session))["enabled"]:
         return stats
+    since, until = now - timedelta(days=30), now + timedelta(seconds=1)
+    pending_ids = await _probe_pending_group_ids(session, since=since, until=until, community=community)
+    if not pending_ids:
+        return stats
+    # 召回池只需标题/摘要/归组元数据，禁止拉取 30 天全文（~7 MB/次）；仅对真正待送审与召回到的少量条目按需水合正文。
     records = await load_news_records(
-        session, since=now - timedelta(days=30), until=now + timedelta(seconds=1), community=community
+        session, since=since, until=until, load_body=False, load_source_raw=False, community=community
     )
-    # 积压回填不阻塞新资讯；跳过当前载荷已标记 invalid/unknown 等待人工核对的条目。
-    pending = [row for row in records if not row.current]
-    candidate_payloads: list[tuple[int, dict, int]] = []
+    record_index = {row.raw.id: idx for idx, row in enumerate(records)}
+    pending = [records[record_index[rid]] for rid in pending_ids if rid in record_index and not records[record_index[rid]].current]
+    if not pending:
+        return stats
+    recalled_by_id: dict[int, list[NewsRecord]] = {}
+    body_ids: set[int] = set()
     for row in pending:
         candidates = [] if row.event and row.event.manual_locked else recall(row, records)
+        recalled_by_id[row.raw.id] = candidates
         if candidates:
-            candidate_payloads.append(
-                (row.raw.id, {"current": row.material(), "candidates": [c.material() for c in candidates]}, 0)
+            body_ids.add(row.raw.id)
+            body_ids.update(c.raw.id for c in candidates)
+    hydrated_map = {
+        row.raw.id: row
+        for row in (
+            await load_news_records(
+                session, content_ids=sorted(body_ids), load_body=True, load_source_raw=False, community=community
             )
+        )
+    } if body_ids else {}
+    candidate_payloads: list[tuple[int, dict, int]] = []
+    for row in pending:
+        candidates = recalled_by_id.get(row.raw.id) or []
+        if candidates and row.raw.id in hydrated_map:
+            hydrated_cands = [hydrated_map[c.raw.id] for c in candidates if c.raw.id in hydrated_map]
+            if hydrated_cands:
+                candidate_payloads.append(
+                    (
+                        row.raw.id,
+                        {
+                            "current": hydrated_map[row.raw.id].material(),
+                            "candidates": [c.material() for c in hydrated_cands],
+                        },
+                        0,
+                    )
+                )
     blocked = await blocked_ref_ids(session, task="news_group", system=GROUP_PROMPT, items=candidate_payloads)
     ids = [row.raw.id for row in pending if row.raw.id not in blocked][-limit:]
     for content_id in ids:
-        records = await load_news_records(
-            session, since=now - timedelta(days=30), until=now + timedelta(seconds=1), community=community
-        )
-        record = next((row for row in records if row.raw.id == content_id), None)
+        idx = record_index.get(content_id)
+        if idx is None or records[idx].current:
+            continue
+        meta_record = records[idx]
+        meta_candidates = [] if meta_record.event and meta_record.event.manual_locked else recall(meta_record, records)
+        needed = [content_id, *(c.raw.id for c in meta_candidates)]
+        fresh_map = {
+            row.raw.id: row
+            for row in await load_news_records(
+                session, content_ids=needed, load_body=True, load_source_raw=False, community=community
+            )
+        }
+        record = fresh_map.get(content_id)
         if record is None or record.current:
             continue
-        candidates = [] if record.event and record.event.manual_locked else recall(record, records)
+        candidates = [fresh_map[c.raw.id] for c in meta_candidates if c.raw.id in fresh_map]
         choice = {"relation": "UNRELATED", "candidate_id": None, "related_ids": [], "reason": "没有近期相似事件"}
         try:
             if candidates:
@@ -285,6 +436,12 @@ async def group_pending_news(session, *, limit=20, now=None, community: str | Se
                     validate=lambda value: parse_relation(value, candidates))
             if await _apply_grouping(session, record, choice, candidates):
                 stats["grouped"] += 1
+                # 只刷新本条在内存召回池中的元数据，不再整轮重载 30 天全量记录。
+                updated = await load_news_records(
+                    session, content_ids=[content_id], load_body=False, load_source_raw=False, community=community
+                )
+                if updated:
+                    records[idx] = updated[0]
             else:
                 stats["deferred"] += 1
         except (EditorialDeferred, ValueError, TypeError) as exc:
@@ -299,14 +456,22 @@ async def score_pending_news(session, *, limit=20, now=None, community: str | Se
     stats = {"scored": 0, "deferred": 0}
     if not policy["enabled"] or not policy["score_enabled"]:
         return stats
-    records = await load_news_records(
-        session, since=(now or utcnow()) - timedelta(days=30), until=now or utcnow(), community=community
+    now = now or utcnow()
+    pending_ids = await _probe_pending_score_ids(
+        session, since=now - timedelta(days=30), until=now, community=community
+    )
+    if not pending_ids:
+        return stats
+    pending = await load_news_records(
+        session, content_ids=pending_ids, load_body=True, load_source_raw=False, community=community
     )
     pending = [
-        r for r in records if r.current and r.grouping.relation != "ROUNDUP"
+        r for r in pending if r.current and r.grouping.relation != "ROUNDUP"
         and not r.news.get("imported_publication")
         and (r.news.get("selection") or {}).get("prompt_version") != get_news_profile(r.raw.community).score_version
     ]
+    if not pending:
+        return stats
     by_prompt: dict[str, list[tuple[int, dict, int]]] = {}
     for record in pending:
         prompt = get_news_profile(record.raw.community).score_prompt
@@ -316,7 +481,9 @@ async def score_pending_news(session, *, limit=20, now=None, community: str | Se
         blocked.update(await blocked_ref_ids(session, task="news_score", system=prompt, items=items))
     ids = [r.raw.id for r in pending if r.raw.id not in blocked][-limit:]
     for content_id in ids:
-        fresh = await load_news_records(session, content_ids=[content_id], community=community)
+        fresh = await load_news_records(
+            session, content_ids=[content_id], load_body=True, load_source_raw=False, community=community
+        )
         if not fresh or not fresh[0].current:
             continue
         record = fresh[0]

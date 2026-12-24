@@ -21,7 +21,7 @@ async def get_queue(request: Request) -> BaseQueue:
         if get_settings().local_mode:
             queue = LocalQueue()
         else:
-            from app.services.collect import get_redis_pool
+            from app.services.scheduler_support import get_redis_pool
 
             queue = ArqQueue(await get_redis_pool())
         request.app.state.queue = queue

@@ -1,0 +1,383 @@
+"""内存与数据库大流量根因治理回归测试。"""
+
+from __future__ import annotations
+
+import ast
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import AsyncMock
+
+from sqlalchemy import func, select
+
+from app.api import main as api_main
+from app.clock import utcnow
+from app.models import (
+    BotDelivery,
+    BotTarget,
+    ContentReview,
+    ContentVersion,
+    MetricSnapshot,
+    NewsGrouping,
+    Product,
+    ProductSignal,
+    ProductSignalEvidence,
+    RawContent,
+    Source,
+)
+from app.parsers.vndb import parse_release
+from app.services import bot, bot_news, columns, fulfillment_review_sweep as sweep, news_editorial, retention
+from app.services.ai_news import pending_news_ids
+from app.services.ingest import ingest_items
+from app.services.memory import trim_process_memory
+from app.services.queue import LocalRedis
+from tests.factories import DYNAMIC_RAW
+from tests.test_news_editorial import add_news, configure, model
+from tests.test_notifications import _content
+from tests.test_vndb import _sample_release
+
+
+async def test_vndb_overlapping_targets_produce_stable_hash_and_no_re_review(session) -> None:
+    """VNDB 多预设目标（cn_original / zh_official）扫到同一发售时，author 与 content_hash 必须一致，不引发反复审核。"""
+    cn_item = _sample_release("r990001", olang="zh-Hans", lang="zh-Hans", released="2026-12-20")
+    cn_item["_target_mode"] = "cn_original"
+    cn_item["_source_name"] = "VNDB · 国产原创"
+    cn_item["_source_external_id"] = "vndb:cn_original"
+
+    zh_item = _sample_release("r990001", olang="zh-Hans", lang="zh-Hans", released="2026-12-20")
+    zh_item["_target_mode"] = "zh_official"
+    zh_item["_source_name"] = "VNDB · 官方中文发售"
+    zh_item["_source_external_id"] = "vndb:zh_official"
+
+    assert parse_release(cn_item).author == parse_release(zh_item).author
+
+    s1 = await ingest_items(session, "vndb_releases", [cn_item], community="galgame")
+    assert s1.items_new == 1
+    raw = await session.scalar(select(RawContent).where(RawContent.external_id == "vndb:r990001"))
+    assert raw is not None
+    initial_hash = raw.content_hash
+    session.add(
+        ContentReview(
+            raw_content_id=raw.id,
+            relevant=True,
+            promotional=False,
+            violation=False,
+            quality_score=80,
+            model="test",
+            news={
+                "newsworthy": True,
+                "headline": "示例发售",
+                "summary": "示例发售摘要",
+                "kind": "release",
+                "topics": ["VisualNovel"],
+                "content_hash": initial_hash,
+                "content_version": 1,
+            },
+        )
+    )
+    raw.hidden = False
+    await session.commit()
+
+    s2 = await ingest_items(session, "vndb_releases", [zh_item], community="galgame")
+    assert s2.items_new == 0 and s2.items_updated == 0
+    await session.refresh(raw)
+    assert raw.content_hash == initial_hash
+    assert await pending_news_ids(session, community="galgame") == []
+
+
+async def test_non_content_hash_drift_syncs_review_and_grouping_without_requeue(session) -> None:
+    """仅 CDN 分片或非正文元数据变化更新 content_hash 时，同步推进审核与分组哈希，避免死循环重审。"""
+    first = dict(
+        DYNAMIC_RAW,
+        id="dyn-hash-sync-1",
+        text="AI 模型正式开源，附完整评测报告。",
+        pics=["https://i0.hdslb.com/bfs/new_dyn/demo.jpg"],
+    )
+    await ingest_items(session, "bilibili_dynamics", [first], community="ai")
+    raw = await session.scalar(select(RawContent).where(RawContent.external_id == "dyn-hash-sync-1"))
+    assert raw is not None
+    old_hash = raw.content_hash
+    raw.hidden = False
+    session.add(
+        ContentReview(
+            raw_content_id=raw.id,
+            relevant=True,
+            promotional=False,
+            violation=False,
+            quality_score=85,
+            model="test",
+            news={
+                "newsworthy": True,
+                "headline": "AI 模型正式开源",
+                "summary": "官方开源模型并附完整评测报告。",
+                "kind": "report",
+                "topics": ["AI"],
+                "content_hash": old_hash,
+                "content_version": 1,
+            },
+        )
+    )
+    session.add(
+        NewsGrouping(
+            raw_content_id=raw.id,
+            content_version=1,
+            content_hash=old_hash,
+            review_key="rk-1",
+            relation="new",
+            prompt_version="p1",
+        )
+    )
+    await session.commit()
+
+    second = dict(first, pics=["https://i2.hdslb.com/bfs/new_dyn/demo.jpg"])
+    stats = await ingest_items(session, "bilibili_dynamics", [second], community="ai")
+    assert stats.items_new == 0 and stats.items_updated == 0
+    await session.refresh(raw)
+    assert raw.content_hash != old_hash
+
+    review = await session.get(ContentReview, raw.id)
+    grouping = await session.get(NewsGrouping, raw.id)
+    assert review is not None and review.news["content_hash"] == raw.content_hash
+    assert grouping is not None and grouping.content_hash == raw.content_hash
+    assert await pending_news_ids(session, community="ai") == []
+
+
+async def test_pending_news_ids_sargable_probes_cover_published_null_and_recheck(session) -> None:
+    """pending_news_ids 三路索引探测需准确覆盖近期发布、无发布时间近期入库及可重审平台新版修订。"""
+    now = utcnow()
+    source = Source(platform="x", external_id="probe-src", name="Probe", identity="official")
+    session.add(source)
+    await session.flush()
+
+    async def _make(ext: str, *, platform: str, pub_at, col_at, versions: list[tuple[int, object]]):
+        raw = RawContent(
+            platform=platform,
+            content_type="post",
+            external_id=ext,
+            community="ai",
+            source_id=source.id,
+            published_at=pub_at,
+            collected_at=col_at,
+            content_hash=f"h-{ext}",
+            hidden=True,
+        )
+        session.add(raw)
+        await session.flush()
+        for ver, parsed_at in versions:
+            session.add(
+                ContentVersion(
+                    raw_content_id=raw.id,
+                    version=ver,
+                    title=ext,
+                    text="AI news body",
+                    parsed_at=parsed_at,
+                )
+            )
+        await session.flush()
+        return raw
+
+    recent_pub = await _make("recent-pub", platform="x", pub_at=now - timedelta(days=1), col_at=now - timedelta(days=10), versions=[(1, now - timedelta(days=10))])
+    null_pub = await _make("null-pub", platform="x", pub_at=None, col_at=now - timedelta(hours=6), versions=[(1, now - timedelta(hours=6))])
+    revised_web = await _make(
+        "revised-web",
+        platform="web_page",
+        pub_at=now - timedelta(days=20),
+        col_at=now - timedelta(days=20),
+        versions=[(1, now - timedelta(days=20)), (2, now - timedelta(hours=2))],
+    )
+    old_x = await _make("old-x", platform="x", pub_at=now - timedelta(days=20), col_at=now - timedelta(days=20), versions=[(1, now - timedelta(days=20))])
+    await session.commit()
+
+    ids = await pending_news_ids(session, community="ai")
+    assert set(ids) == {recent_pub.id, null_pub.id, revised_web.id}
+    assert old_x.id not in ids
+
+
+async def test_news_editorial_idle_fast_path_skips_full_body_load_but_catches_review_edits(
+    session, monkeypatch
+) -> None:
+    """空闲 5 分钟巡检不得全量加载 30 天正文；人工或重审改动 review.news 时仍须准确触发重分组。"""
+    await configure(session)
+    await add_news(session, "idle-1", "Codex 进展 A", hours=4, official=True)
+    second = await add_news(session, "idle-2", "Codex 进展 B", hours=3)
+    model(monkeypatch, "UNRELATED", score=78)
+    assert (await news_editorial.group_pending_news(session))["grouped"] == 2
+    assert (await news_editorial.score_pending_news(session))["scored"] == 2
+
+    loader_spy = AsyncMock(wraps=news_editorial.load_news_records)
+    monkeypatch.setattr(news_editorial, "load_news_records", loader_spy)
+    assert (await news_editorial.group_pending_news(session)) == {"grouped": 0, "deferred": 0}
+    assert (await news_editorial.score_pending_news(session)) == {"scored": 0, "deferred": 0}
+    assert loader_spy.await_count == 0
+
+    review = await session.get(ContentReview, second.id)
+    assert review is not None
+    review.news = {**review.news, "headline": "Codex 进展 B（修订版）"}
+    review.updated_at = utcnow() + timedelta(seconds=2)
+    await session.commit()
+
+    assert (await news_editorial.group_pending_news(session))["grouped"] == 1
+    assert loader_spy.await_count >= 1
+
+
+async def test_bot_empty_buffer_astrbot_and_non_news_dedupe_fast_paths(session, monkeypatch) -> None:
+    """空合并缓冲不查历史去重键；astrbot 目标不直推；无未去重资讯的待发行跳过历史扫表。"""
+    now = utcnow()
+    target = BotTarget(
+        name="astr-offline",
+        umo="qq:group:999001",
+        enabled=True,
+        config={"delivery_mode": "astrbot", "communities": ["ai"]},
+    )
+    session.add(target)
+    await session.flush()
+    session.add(
+        BotDelivery(
+            target_id=target.id,
+            kind="daily",
+            dedupe_key="daily:test",
+            status="pending",
+            body="早报正文",
+            brief={"items": [{"id": 1, "title": "非资讯通知"}]},
+            created_at=now,
+            updated_at=now,
+        )
+    )
+    await session.commit()
+
+    known_spy = AsyncMock(wraps=bot.known_notification_keys)
+    monkeypatch.setattr(bot, "known_notification_keys", known_spy)
+    await bot._flush_merge_buffer(
+        session, target, {"items": [], "flush_at": None}, now, quiet=False, quiet_critical=False, max_images=3
+    )
+    known_spy.assert_not_awaited()
+
+    assert await bot._deliver_pending_target_rows(session, target, now, quiet=False, quiet_critical=False) == 0
+
+    dedupe_spy = AsyncMock(wraps=bot_news.select_novel_news)
+    monkeypatch.setattr(bot_news, "select_novel_news", dedupe_spy)
+    assert await bot_news.dedupe_pending_news(session, target.id, now) == {"checked": 0, "cancelled": 0}
+    dedupe_spy.assert_not_awaited()
+
+
+async def test_fulfillment_sweep_skips_unmatched_watch_terms_zombie_evidence(session, monkeypatch) -> None:
+    """历史证据对应商品的 watch_terms 不再命中正文时，履约补偿必须跳过而非每 30 分钟死循环。"""
+    monkeypatch.setattr(
+        sweep,
+        "get_ai_config",
+        AsyncMock(return_value={"base_url": "https://test.invalid", "api_key": "test", "model": "test"}),
+    )
+    product = Product(slug="limited-fig", name="限定手办", watch_terms=["全新限定联名手办"], community="wuwa")
+    session.add(product)
+    await session.flush()
+    raw = await _content(session, "普通开箱分享视频", identity="user")
+    signal = ProductSignal(product_id=product.id, community="wuwa", signal_type="consumer_received", summary="到货")
+    session.add(signal)
+    await session.flush()
+    session.add(ProductSignalEvidence(signal_id=signal.id, raw_content_id=raw.id, independent_source_key="u-zombie"))
+    await session.commit()
+
+    queue = AsyncMock(return_value="job")
+    result = await sweep.enqueue_pending_fulfillment_reviews(session, LocalRedis(), queue)
+    assert result == {"candidates": 0, "queued": 0, "skipped_reason": None}
+    queue.assert_not_awaited()
+
+
+async def test_chunked_thin_metric_snapshots_across_multiple_batches(session, monkeypatch) -> None:
+    """分块抽稀指标快照须跨多个内容分块准确删除旧日重复点并保留单点与近期全量点。"""
+    monkeypatch.setattr(retention, "_METRIC_CONTENT_CHUNK", 2)
+    now = utcnow()
+    old_day = (now - timedelta(days=retention.METRIC_FULL_DAYS + 5)).replace(hour=0, minute=0, second=0, microsecond=0)
+    recent_day = now - timedelta(days=2)
+
+    raws = []
+    for idx in range(5):
+        raw = RawContent(platform="bilibili", content_type="dynamic", external_id=f"chunk-{idx}", community="wuwa")
+        session.add(raw)
+        await session.flush()
+        raws.append(raw)
+
+    # 0 与 3 有同日多条旧快照（各删 2 留 1）；1 与 2 仅有单条旧快照（全留）；4 仅有近期快照（全留）。
+    for idx in (0, 3):
+        for hour in (1, 6, 12):
+            session.add(MetricSnapshot(raw_content_id=raws[idx].id, metrics={"view": hour}, captured_at=old_day.replace(hour=hour)))
+    for idx in (1, 2):
+        session.add(MetricSnapshot(raw_content_id=raws[idx].id, metrics={"view": 1}, captured_at=old_day.replace(hour=8)))
+    for hour in (2, 10):
+        session.add(MetricSnapshot(raw_content_id=raws[4].id, metrics={"view": hour}, captured_at=recent_day.replace(hour=hour)))
+    await session.commit()
+
+    assert await retention.thin_metric_snapshots(session, now=now) == 4
+    counts = dict(
+        (
+            await session.execute(
+                select(MetricSnapshot.raw_content_id, func.count()).group_by(MetricSnapshot.raw_content_id)
+            )
+        ).all()
+    )
+    assert counts == {raws[0].id: 1, raws[1].id: 1, raws[2].id: 1, raws[3].id: 1, raws[4].id: 2}
+    kept_hours = list(
+        await session.scalars(
+            select(MetricSnapshot.captured_at).where(MetricSnapshot.raw_content_id.in_([raws[0].id, raws[3].id]))
+        )
+    )
+    assert [ts.hour for ts in kept_hours] == [12, 12]
+
+
+def test_memory_trim_safe_and_scheduler_avoids_collector_import() -> None:
+    """进程堆回收原语跨平台安全执行，且调度器顶层不再拖入重型采集编排模块。"""
+    assert isinstance(trim_process_memory(), bool)
+
+    loop_path = Path(__file__).resolve().parents[1] / "app" / "scheduler" / "loop.py"
+    tree = ast.parse(loop_path.read_text(encoding="utf-8"), filename=str(loop_path))
+    top_imports = {
+        node.module
+        for node in tree.body
+        if isinstance(node, ast.ImportFrom) and node.module
+    }
+    assert "app.services.collect" not in top_imports
+    assert "app.services.scheduler_support" in top_imports
+
+
+async def test_columns_catalog_cache_reuses_across_filters_and_robots_blocks_column_queries(
+    client, session, monkeypatch
+) -> None:
+    """专栏目录短时缓存须跨筛选参数复用并在隐藏变更时立即失效，robots.txt 同步拦截 /columns?*。"""
+    source = Source(platform="bilibili", name="官方账号", external_id="col-cache-1", identity="official")
+    session.add(source)
+    await session.flush()
+    item = RawContent(
+        community="wuwa",
+        source_id=source.id,
+        external_id="col-item-1",
+        platform="bilibili",
+        content_type="post",
+        hidden=False,
+        published_at=utcnow() - timedelta(days=1),
+    )
+    session.add(item)
+    await session.flush()
+    session.add(ContentVersion(raw_content_id=item.id, title="4.8版本更新公告", version=1))
+    await session.commit()
+
+    columns.clear_catalog_cache()
+    stored: dict[str, str] = {}
+    redis = AsyncMock()
+    redis.get.side_effect = stored.get
+    redis.set.side_effect = lambda key, value, ex: stored.update({key: value})
+    monkeypatch.setattr(api_main.app.state, "redis", redis, raising=False)
+    catalog_spy = AsyncMock(wraps=columns._catalog)
+    monkeypatch.setattr(columns, "_catalog", catalog_spy)
+
+    assert (await client.get("/api/columns?community=wuwa")).json()["total"] == 1
+    assert (await client.get("/api/columns?community=wuwa&q=公告")).json()["total"] == 1
+    assert (await client.get("/api/columns?community=wuwa&limit=1")).json()["total"] == 1
+    assert catalog_spy.await_count == 1
+
+    item.hidden = True
+    await session.commit()
+    assert (await client.get("/api/columns?community=wuwa")).json()["columns"] == []
+    assert catalog_spy.await_count == 2
+
+    robots = await client.get("/api/robots.txt")
+    assert robots.status_code == 200
+    assert "Disallow: /columns?*" in robots.text

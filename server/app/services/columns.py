@@ -1,6 +1,7 @@
 """专栏只索引当前可见内容；相同版本中的公告、事件和各自的修订仍独立。"""
 
 import re
+import time
 from bisect import bisect_right
 from collections import defaultdict
 from datetime import timedelta
@@ -497,11 +498,43 @@ def _matching_ids(rows, channel, topic, quiet, revised):
     return matches
 
 
+_CATALOG_CACHE: dict[tuple[int, str], tuple[float, list[dict]]] = {}
+_CATALOG_CACHE_TTL_SECONDS = 60.0
+_CATALOG_CACHE_MAX_ENTRIES = 32
+
+
+def clear_catalog_cache() -> None:
+    """清空进程内专栏目录缓存（供单测或维护脚本调用）。"""
+    _CATALOG_CACHE.clear()
+
+
+async def _cached_catalog(
+    session: AsyncSession, community: str, blocks: Blocks, *, cache_key: str | None = None
+) -> list[dict]:
+    if not cache_key or blocks:
+        return await _catalog(session, community, blocks)
+    bind_key = (id(session.get_bind()), cache_key)
+    now_mono = time.monotonic()
+    hit = _CATALOG_CACHE.get(bind_key)
+    if hit is not None and hit[0] > now_mono:
+        return [dict(entry) for entry in hit[1]]
+    catalog = await _catalog(session, community, blocks)
+    if len(_CATALOG_CACHE) >= _CATALOG_CACHE_MAX_ENTRIES:
+        stale = [k for k, (expires, _) in _CATALOG_CACHE.items() if expires <= now_mono]
+        for key in stale:
+            _CATALOG_CACHE.pop(key, None)
+        if len(_CATALOG_CACHE) >= _CATALOG_CACHE_MAX_ENTRIES:
+            _CATALOG_CACHE.pop(next(iter(_CATALOG_CACHE)), None)
+    _CATALOG_CACHE[bind_key] = (now_mono + _CATALOG_CACHE_TTL_SECONDS, [dict(entry) for entry in catalog])
+    return catalog
+
+
 async def column_archive(
     session: AsyncSession, community: str, blocks: Blocks, *, column: str | None,
     channel: str, order: str, offset: int, limit: int, q: str, topic: str = "all", quiet: bool = False,
+    catalog_cache_key: str | None = None,
 ) -> dict | None:
-    catalog = await _catalog(session, community, blocks)
+    catalog = await _cached_catalog(session, community, blocks, cache_key=catalog_cache_key)
     current = next((item for item in catalog if not column or item["key"] == column), None)
     result = dict(columns=catalog, current=None, items=[], total=0, schedules=[], codes=[], highlights=[], events=[])
     if not current:

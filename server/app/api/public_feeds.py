@@ -49,18 +49,22 @@ async def columns(
     blocks = request_blocks(request)
     cache = getattr(request.app.state, "redis", None)
     cache_key = None
-    if cache is not None and not blocks and not q.strip() and limit in (30, 60) and offset in range(0, limit * 5, limit):
+    catalog_cache_key = None
+    if cache is not None and not blocks:
         # 隐藏记录有独立索引。可见范围变化时立即绕开旧缓存，包括目录及关联公告。
         visibility = await visibility_key(session)
-        cache_key = (
-            f"{CACHE_PREFIX}columns:{visibility}:{community}:{column or ''}:"
-            f"{channel}:{topic}:{quiet}:{order}:{limit}:{offset}"
-        )
+        catalog_cache_key = f"{visibility}:{community}"
+        if not q.strip() and limit in (30, 60) and offset in range(0, limit * 5, limit):
+            cache_key = (
+                f"{CACHE_PREFIX}columns:{visibility}:{community}:{column or ''}:"
+                f"{channel}:{topic}:{quiet}:{order}:{limit}:{offset}"
+            )
 
     async def _load():
         archive = await column_archive(
             session, community, blocks.scoped(community), column=column,
             channel=channel, topic=topic, quiet=quiet, order=order, offset=offset, limit=limit, q=q.strip(),
+            catalog_cache_key=catalog_cache_key,
         )
         if archive is None:
             raise HTTPException(404, "专栏不存在或当前不可见")

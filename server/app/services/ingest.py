@@ -14,10 +14,11 @@ from datetime import timedelta
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.clock import to_naive_utc, utcnow
 from app.communities import COMMUNITIES, DEFAULT_COMMUNITY, get_community, official_merch_bilibili_sources
-from app.models import CollectTarget, ContentVersion, MetricSnapshot, RawContent, Source
+from app.models import CollectTarget, ContentReview, ContentVersion, MetricSnapshot, NewsGrouping, RawContent, Source
 from app.models.enums import Identity
 from app.parsers.bilibili import PARSER_VERSION as BILIBILI_PARSER_VERSION
 from app.parsers.bilibili import official_account_communities, parse_dynamic, parse_video
@@ -278,7 +279,9 @@ async def _ingest_one(
     from app.services.statistics import record_content_stat
 
     existing = await session.scalar(
-        select(RawContent).where(
+        select(RawContent)
+        .options(defer(RawContent.raw_json))
+        .where(
             RawContent.platform == normalized.platform,
             RawContent.external_id == normalized.external_id,
         )
@@ -323,13 +326,14 @@ async def _ingest_one(
     adopted = existing.community not in COMMUNITIES and community in COMMUNITIES
     if adopted:
         existing.community = community
-    if source_id is not None:
+    if source_id is not None and existing.source_id != source_id:
         existing.source_id = source_id
     if normalized.url and not existing.url:
         existing.url = normalized.url
     previous_keywords = set(existing.matched_keywords or [])
     merged = sorted({*previous_keywords, *_matched_keywords(raw)})
-    existing.matched_keywords = merged
+    if merged != list(existing.matched_keywords or []):
+        existing.matched_keywords = merged
     added_keywords = sorted(set(merged) - previous_keywords)
     if added_keywords:
         await record_content_stat(
@@ -354,8 +358,12 @@ async def _ingest_one(
         if _would_drop_dynamic_content(normalized, latest) or _is_flapping(incoming, recent):
             changed = False
         elif recent and incoming == recent[0]:
-            # 昵称、链接、CDN 分片这类字段变了，内容本身没变：记下新指纹，不算内容更新。
+            # 昵称、链接、CDN 分片这类字段变了，内容本身没变：记下新指纹，不算内容更新；
+            # 同步推进对齐旧指纹的资讯审核与归组快照，避免误触发整套 LLM 重审与重算。
+            previous_hash = existing.content_hash
             existing.content_hash = fingerprint
+            if previous_hash and latest is not None:
+                await _sync_non_content_hash(session, existing.id, previous_hash, fingerprint, latest.version)
             changed = False
         else:
             _add_version(
@@ -365,6 +373,30 @@ async def _ingest_one(
             existing.content_hash = fingerprint
     await _add_changed_snapshot(session, existing, normalized)
     return adopted, changed, existing.id, str(identity)
+
+
+async def _sync_non_content_hash(
+    session: AsyncSession,
+    raw_content_id: int,
+    previous_hash: str,
+    new_hash: str,
+    version: int,
+) -> None:
+    review = await session.get(ContentReview, raw_content_id)
+    if (
+        review is not None
+        and isinstance(review.news, dict)
+        and review.news.get("content_hash") == previous_hash
+        and review.news.get("content_version") == version
+    ):
+        review.news = {**review.news, "content_hash": new_hash}
+    grouping = await session.get(NewsGrouping, raw_content_id)
+    if (
+        grouping is not None
+        and grouping.content_hash == previous_hash
+        and grouping.content_version == version
+    ):
+        grouping.content_hash = new_hash
 
 
 async def _recent_bodies(session: AsyncSession, content_id: int) -> list[tuple]:

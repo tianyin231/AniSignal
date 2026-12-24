@@ -1,24 +1,27 @@
 # AniSignal 轻量自托管 MySQL 8.4 配置基线（适配 2~4 GB 内存主机）
 # 挂载方式：./deploy/mysql/lowmem.cnf:/etc/mysql/conf.d/lowmem.cnf:ro
+# 配合 compose 中 GLIBC_TUNABLES 抑制 glibc 64M arena 滞留与动态 mmap 阈值上浮；
 # 若此前执行过 SET PERSIST，请先运行 RESET PERSIST 清理 data/mysql/mysqld-auto.cnf 中的同名旧项。
 
 [mysqld]
-# 关闭默认常驻 ~254 MB 的 performance_schema；排查慢查询时可临时开启 slow_query_log。
+# 关闭默认常驻 ~254 MB 的 performance_schema 与未使用的 X Plugin（33060 端口及后台线程）。
 performance_schema = OFF
+mysqlx = OFF
 
-# InnoDB 缓冲池与日志缓冲：4 GB 主机建议 384M，2 GB 主机可降至 256M。
-innodb_buffer_pool_size = 384M
+# InnoDB 缓冲池与日志缓冲：4 GB 合部署主机推荐 256M（留足宿主机、collector 与页缓存空间）。
+innodb_buffer_pool_size = 256M
 innodb_log_buffer_size = 16M
 
-# 限制内存临时表与全文检索缓存上限，防止单条复杂查询触发数百 MB 内存尖峰与 glibc 堆滞留。
-temptable_max_ram = 64M
-innodb_ft_total_cache_size = 64M
-innodb_ft_result_cache_limit = 64M
+# 限制内存临时表与全文检索缓存上限，防止单条复杂查询触发数百 MB 内存尖峰与堆滞留。
+temptable_max_ram = 32M
+innodb_ft_total_cache_size = 32M
+innodb_ft_result_cache_limit = 32M
 
 # 收敛表句柄缓存与连接上限（默认 4000 / 2000 / 151 对单实例远超实际需求）。
-table_open_cache = 1024
-table_definition_cache = 800
-max_connections = 64
+table_open_cache = 400
+table_definition_cache = 400
+innodb_open_files = 400
+max_connections = 50
 
 # 缩短 binlog 保留期至 3 天（默认 30 天 / 常见 7 天），降低小盘主机占用与写入保留压力。
 binlog_expire_logs_seconds = 259200

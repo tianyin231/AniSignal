@@ -164,6 +164,25 @@ def _release_kind_tag(raw: dict, *, has_mtl: bool, olangs: list[str]) -> str:
     return "官方补丁" if patch else "官方发售"
 
 
+def _canonical_source(raw: dict, *, olangs: list[str]) -> tuple[str, str]:
+    """按条目自身属性派生稳定的规范来源，避免多预设目标重叠抓取同一条目时 author 与内容指纹来回翻转。"""
+    official = bool(raw.get("official"))
+    langs = {str(e.get("lang") or "") for e in (raw.get("languages") or []) if isinstance(e, dict)}
+    has_zh = bool(langs & {"zh-Hans", "zh-Hant"})
+    is_cn_orig = bool(set(olangs) & {"zh-Hans", "zh-Hant"})
+    if not official and has_zh:
+        return "vndb:zh_patch", "VNDB 民间汉化补丁"
+    if not official:
+        return "vndb:unofficial", "VNDB 非官方发布"
+    if is_cn_orig:
+        return "vndb:cn_original", "VNDB 国产视觉小说"
+    if has_zh:
+        return "vndb:zh_official", "VNDB 官方中文发售"
+    if "ja" in langs:
+        return "vndb:ja_official", "VNDB 日厂官方发售"
+    return "vndb:official", "VNDB 官方发售"
+
+
 def _format_extlinks(raw: dict) -> list[tuple[str, str]]:
     links: list[tuple[str, str]] = []
     seen: set[str] = set()
@@ -241,8 +260,7 @@ def parse_release(raw: dict) -> NormalizedContent:
         for label, url in extlinks:
             lines.append(f"- {label}: {url}")
 
-    source_ext_id = str(raw.get("_source_external_id") or f"vndb:{raw.get('_target_mode') or 'releases'}")
-    source_name = str(raw.get("_source_name") or "VNDB").strip()
+    source_ext_id, source_name = _canonical_source(raw, olangs=olangs)
     identity = Identity.OFFICIAL if raw.get("_target_official") else Identity.MEDIA
 
     return NormalizedContent(

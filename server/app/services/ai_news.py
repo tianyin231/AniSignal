@@ -183,6 +183,7 @@ async def approved_news_query(
     *,
     include_archived=False,
     only_ids: bool = False,
+    load_source_raw: bool = True,
     community: str | Sequence[str] | None = "ai",
 ):
     """网页和机器人共用准入条件，不能拿旧版本的审核结果推送新正文。"""
@@ -194,15 +195,18 @@ async def approved_news_query(
     if include_archived:
         # 旧引擎已公开、但已退出资讯池的文章仍保留详情；不进入列表或机器人候选。
         approved = or_(approved, news["imported_publication"]["visibility"].as_string() == "public")
+    defer_opts = [
+        defer(RawContent.raw_json),
+        defer(ContentVersion.normalized_json),
+        defer(ContentReview.links),
+        defer(ContentReview.fulfillment),
+    ]
+    if not load_source_raw:
+        defer_opts.append(defer(Source.raw_json))
     base = (
         select(RawContent.id)
         if only_ids
-        else select(RawContent, ContentVersion, Source, ContentReview).options(
-            defer(RawContent.raw_json),
-            defer(ContentVersion.normalized_json),
-            defer(ContentReview.links),
-            defer(ContentReview.fulfillment),
-        )
+        else select(RawContent, ContentVersion, Source, ContentReview).options(*defer_opts)
     )
     query = (base
         .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
@@ -563,26 +567,77 @@ async def pending_news_ids(
     from app.services.ai import retry_allowed
 
     recheck_platforms = ("rss", "vndb", "web_page")
-    query = (select(RawContent.id)
+    cutoff = utcnow() - timedelta(days=7)
+    comm_clause = _community_filter_clause(community)
+    needs_review = (
+        ContentReview.news_content_hash.is_(None)
+        | (ContentReview.news_content_hash != RawContent.content_hash)
+        | ContentReview.news_content_version.is_(None)
+        | (ContentReview.news_content_version != ContentVersion.version)
+    )
+
+    def _base_probe():
+        stmt = (
+            select(RawContent.id)
+            .outerjoin(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
+            .outerjoin(ContentReview, ContentReview.raw_content_id == RawContent.id)
+            .where(comm_clause, needs_review)
+        )
+        if external_ids is not None:
+            stmt = stmt.where(RawContent.external_id.in_(external_ids))
+        return stmt
+
+    # 拆成三条可走复合索引（ix_raw_contents_comm_hidden_pub / ix_content_versions_parsed_at）的范围探针，
+    # 避免 COALESCE(published_at, collected_at) 导致 MySQL 每 5 分钟对 raw_contents 做全表扫描。
+    candidate_ids: set[int] = set()
+    candidate_ids.update(
+        await session.scalars(
+            _base_probe().where(
+                RawContent.hidden.in_((False, True)),
+                RawContent.published_at >= cutoff,
+            )
+        )
+    )
+    candidate_ids.update(
+        await session.scalars(
+            _base_probe().where(
+                RawContent.hidden.in_((False, True)),
+                RawContent.published_at.is_(None),
+                RawContent.collected_at >= cutoff,
+            )
+        )
+    )
+    candidate_ids.update(
+        await session.scalars(
+            select(RawContent.id)
+            .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
+            .outerjoin(ContentReview, ContentReview.raw_content_id == RawContent.id)
+            .where(
+                ContentVersion.parsed_at >= cutoff,
+                ContentVersion.version > 1,
+                RawContent.platform.in_(recheck_platforms),
+                comm_clause,
+                needs_review,
+                *([RawContent.external_id.in_(external_ids)] if external_ids is not None else []),
+            )
+        )
+    )
+    if not candidate_ids:
+        return []
+
+    query = (
+        select(RawContent.id)
         .outerjoin(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
-        .outerjoin(ContentReview, ContentReview.raw_content_id == RawContent.id)
         .outerjoin(Source, Source.id == RawContent.source_id)
         .where(
-            _community_filter_clause(community),
-            or_(Source.raw_json["participation_mode"].as_string().is_(None),
-                Source.raw_json["participation_mode"].as_string() == "editorial"),
-            or_(publication_column(fallback=True) >= utcnow() - timedelta(days=7),
-                and_(RawContent.platform.in_(recheck_platforms), ContentVersion.version > 1,
-                    ContentVersion.parsed_at >= utcnow() - timedelta(days=7))),
+            RawContent.id.in_(candidate_ids),
+            or_(
+                Source.raw_json["participation_mode"].as_string().is_(None),
+                Source.raw_json["participation_mode"].as_string() == "editorial",
+            ),
             retry_allowed("review_content", ContentVersion.parsed_at),
-            (ContentReview.news_content_hash.is_(None))
-            | (ContentReview.news_content_hash != RawContent.content_hash)
-            | (ContentReview.news_content_version.is_(None))
-            | (ContentReview.news_content_version != ContentVersion.version),
         )
         .order_by(publication_column(fallback=True).desc(), RawContent.id.desc())
         .limit(30)
     )
-    if external_ids is not None:
-        query = query.where(RawContent.external_id.in_(external_ids))
     return list(await session.scalars(query))

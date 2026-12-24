@@ -10,6 +10,7 @@ from arq.worker import Retry, func
 
 from app.config import get_settings
 from app.services.collect import run_collection
+from app.services.memory import trim_process_memory
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,12 @@ async def collect_target(ctx, target_id: int) -> dict:
     """采集一个目标并入库。ctx["redis"] 是 arq 注入的 Redis 池。"""
     result = await run_collection(ctx["redis"], target_id)
     logger.info("collect_target %s -> %s", target_id, result)
+    if (
+        result.get("items_new")
+        or result.get("items_updated")
+        or (result.get("items_fetched") or 0) >= 20
+    ):
+        trim_process_memory()
     return result
 
 
@@ -98,12 +105,15 @@ async def review_contents(ctx, content_ids: list[int]) -> dict:
     from app.db import SessionLocal
     from app.services.curation import review_contents as run
 
-    async with SessionLocal() as session:
-        stats = await run(session, content_ids)
-        if stats.failed_batches:
-            # 交还 worker 槽位，游戏审核和快讯都允许有限的延迟重试。
-            raise Retry(defer=600)
-        return stats.__dict__
+    try:
+        async with SessionLocal() as session:
+            stats = await run(session, content_ids)
+            if stats.failed_batches:
+                # 交还 worker 槽位，游戏审核和快讯都允许有限的延迟重试。
+                raise Retry(defer=600)
+            return stats.__dict__
+    finally:
+        trim_process_memory()
 
 
 async def send_user_notification(ctx, delivery_id: int) -> dict:
@@ -146,7 +156,10 @@ async def news_editorial_sweep(ctx) -> dict:
         editions = await compose_all_news_editions(session)
         return {"grouping": grouped, "scoring": scored, "edition": editions.get("ai"), "editions": editions}
 
-    return await _run_locked_scheduled_job(ctx, "anisignal:news-editorial-lock", 1900, _run)
+    result = await _run_locked_scheduled_job(ctx, "anisignal:news-editorial-lock", 1900, _run)
+    if result.get("status") != "busy":
+        trim_process_memory()
+    return result
 
 
 async def review_pending_fulfillment(ctx) -> dict:
@@ -183,7 +196,10 @@ async def product_monitor_sweep(ctx) -> dict:
             logger.info("product_monitor_sweep -> %s", result)
         return result
 
-    return await _run_locked_scheduled_job(ctx, "anisignal:product-monitor-lock", 1900, _run)
+    result = await _run_locked_scheduled_job(ctx, "anisignal:product-monitor-lock", 1900, _run)
+    if result.get("status") != "busy":
+        trim_process_memory()
+    return result
 
 
 async def retention_sweep(ctx) -> dict:
@@ -191,10 +207,13 @@ async def retention_sweep(ctx) -> dict:
     from app.db import SessionLocal
     from app.services.retention import run_retention
 
-    async with SessionLocal() as session:
-        result = await run_retention(session)
-    logger.info("retention_sweep -> %s", result)
-    return result
+    try:
+        async with SessionLocal() as session:
+            result = await run_retention(session)
+        logger.info("retention_sweep -> %s", result)
+        return result
+    finally:
+        trim_process_memory()
 
 
 async def extract_entities_sweep(ctx) -> dict:
@@ -261,7 +280,10 @@ async def send_morning_notifications(ctx) -> dict:
         logger.info("morning notifications -> %s", result)
         return result
 
-    return await _run_locked_scheduled_job(ctx, "anisignal:morning-notifications-lock", 1900, _run)
+    result = await _run_locked_scheduled_job(ctx, "anisignal:morning-notifications-lock", 1900, _run)
+    if result.get("status") != "busy":
+        trim_process_memory()
+    return result
 
 
 async def send_periodic_reports(ctx) -> dict:
@@ -274,7 +296,10 @@ async def send_periodic_reports(ctx) -> dict:
             logger.info("periodic reports -> %s", result)
         return result
 
-    return await _run_locked_scheduled_job(ctx, "anisignal:periodic-reports-lock", 1900, _run)
+    result = await _run_locked_scheduled_job(ctx, "anisignal:periodic-reports-lock", 1900, _run)
+    if result.get("status") != "busy":
+        trim_process_memory()
+    return result
 
 
 async def on_startup(ctx) -> None:

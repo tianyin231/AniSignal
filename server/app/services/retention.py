@@ -35,6 +35,7 @@ DELIVERY_RETENTION_DAYS = 90
 BATCH_SIZE = 1000
 MAX_PRUNE_BATCHES = 50
 _ITEMS_PER_TRANSACTION = 50
+_METRIC_CONTENT_CHUNK = 500
 
 
 def removable_versions(rows: list[tuple[int, tuple]], referenced: set[int]) -> list[int]:
@@ -111,30 +112,72 @@ async def compact_versions(session: AsyncSession) -> int:
 
 
 async def thin_metric_snapshots(session: AsyncSession, *, now: datetime | None = None) -> int:
-    """超过保留期的快照每条内容每天只留最后一条，返回删除行数。"""
+    """超过保留期的快照每条内容每天只留最后一条，按内容 ID 分块扫描以控制峰值内存。"""
     cutoff = (now or utcnow()) - timedelta(days=METRIC_FULL_DAYS)
-    keep = set(await session.scalars(
-        select(func.max(MetricSnapshot.id))
-        .where(MetricSnapshot.captured_at < cutoff)
-        .group_by(MetricSnapshot.raw_content_id, func.date(MetricSnapshot.captured_at))
-    ))
     removed = 0
-    cursor = 0
+    content_cursor = 0
     while True:
-        ids = list(await session.scalars(
-            select(MetricSnapshot.id)
-            .where(MetricSnapshot.id > cursor, MetricSnapshot.captured_at < cutoff)
-            .order_by(MetricSnapshot.id)
-            .limit(BATCH_SIZE)
-        ))
-        if not ids:
+        content_ids = list(
+            await session.scalars(
+                select(MetricSnapshot.raw_content_id)
+                .where(
+                    MetricSnapshot.raw_content_id > content_cursor,
+                    MetricSnapshot.captured_at < cutoff,
+                )
+                .distinct()
+                .order_by(MetricSnapshot.raw_content_id)
+                .limit(_METRIC_CONTENT_CHUNK)
+            )
+        )
+        if not content_ids:
             return removed
-        cursor = ids[-1]
-        stale = [snapshot_id for snapshot_id in ids if snapshot_id not in keep]
-        if stale:
-            await session.execute(delete(MetricSnapshot).where(MetricSnapshot.id.in_(stale)))
-        await session.commit()
-        removed += len(stale)
+        content_cursor = content_ids[-1]
+        dup_contents = list(
+            await session.scalars(
+                select(MetricSnapshot.raw_content_id)
+                .where(
+                    MetricSnapshot.raw_content_id.in_(content_ids),
+                    MetricSnapshot.captured_at < cutoff,
+                )
+                .group_by(MetricSnapshot.raw_content_id, func.date(MetricSnapshot.captured_at))
+                .having(func.count() > 1)
+                .distinct()
+            )
+        )
+        if not dup_contents:
+            continue
+        keep = set(
+            await session.scalars(
+                select(func.max(MetricSnapshot.id))
+                .where(
+                    MetricSnapshot.raw_content_id.in_(dup_contents),
+                    MetricSnapshot.captured_at < cutoff,
+                )
+                .group_by(MetricSnapshot.raw_content_id, func.date(MetricSnapshot.captured_at))
+            )
+        )
+        snapshot_cursor = 0
+        while True:
+            ids = list(
+                await session.scalars(
+                    select(MetricSnapshot.id)
+                    .where(
+                        MetricSnapshot.id > snapshot_cursor,
+                        MetricSnapshot.raw_content_id.in_(dup_contents),
+                        MetricSnapshot.captured_at < cutoff,
+                    )
+                    .order_by(MetricSnapshot.id)
+                    .limit(BATCH_SIZE)
+                )
+            )
+            if not ids:
+                break
+            snapshot_cursor = ids[-1]
+            stale = [snapshot_id for snapshot_id in ids if snapshot_id not in keep]
+            if stale:
+                await session.execute(delete(MetricSnapshot).where(MetricSnapshot.id.in_(stale)))
+                await session.commit()
+                removed += len(stale)
 
 
 async def _prune_by_cutoff(

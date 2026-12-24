@@ -47,6 +47,7 @@ async def robots_txt(request: Request):
             "Disallow: /login",
             "Disallow: /register",
             "Disallow: /forgot",
+            "Disallow: /columns?*",
             "Crawl-delay: 10",
             f"Sitemap: {base}/sitemap.xml",
             "",

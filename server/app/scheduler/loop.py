@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from app.clock import BJ_TZ as _SHANGHAI, utcnow
 from app.config import get_settings
 from app.db import SessionLocal
-from app.services.collect import get_redis_pool, load_due_targets, next_run_with_jitter
+from app.services.scheduler_support import get_redis_pool, load_due_targets, next_run_with_jitter
 
 logger = logging.getLogger(__name__)
 

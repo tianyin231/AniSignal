@@ -10,6 +10,8 @@ services:
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请在 .env 中设置随机数据库密码}
       MYSQL_DATABASE: anisignal
+      # 限制 glibc 线程 arena 数量并禁用 32 MB 动态 mmap 阈值上浮，防止查询释放后的大缓冲长期滞留在 64 MB 堆段内。
+      GLIBC_TUNABLES: "glibc.malloc.arena_max=2:glibc.malloc.mmap_threshold=131072:glibc.malloc.trim_threshold=131072"
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci

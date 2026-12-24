@@ -21,6 +21,7 @@ Disallow: /api/
 Disallow: /login
 Disallow: /register
 Disallow: /forgot
+Disallow: /columns?*
 
 Crawl-delay: 10
 
