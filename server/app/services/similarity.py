@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import utcnow
@@ -66,7 +66,34 @@ async def match_official_contents(
         stats.skipped_reason = "ai_not_configured"
         return stats
 
-    rows = await _load_recent_official(session)
+    now = utcnow()
+    cutoff = now - _LOOKBACK
+    communities: set[str] | None = None
+    since = cutoff
+    until: datetime | None = None
+    if content_ids:
+        seed_rows = (
+            await session.execute(
+                select(RawContent.id, RawContent.community, RawContent.published_at)
+                .join(Source, RawContent.source_id == Source.id)
+                .where(
+                    RawContent.id.in_(content_ids),
+                    Source.identity == "official",
+                    RawContent.published_at.is_not(None),
+                    RawContent.published_at >= cutoff,
+                )
+            )
+        ).all()
+        if not seed_rows:
+            return stats
+        communities = {comm or DEFAULT_COMMUNITY for _, comm, _ in seed_rows}
+        pub_times = [pub for _, _, pub in seed_rows]
+        since = max(cutoff, min(pub_times) - MATCH_WINDOW)
+        until = max(pub_times) + MATCH_WINDOW
+
+    rows = await _load_recent_official(
+        session, communities=communities, since=since, until=until
+    )
     if not rows:
         return stats
     by_id = {row.id: row for row in rows}
@@ -74,11 +101,20 @@ async def match_official_contents(
     if content_ids and not base_ids:
         return stats
 
+    candidates = _candidate_pairs(rows, base_ids or None)
+    if not candidates:
+        return stats
+    left_ids = {pair.key[0] for pair in candidates}
+    right_ids = {pair.key[1] for pair in candidates}
     existing = {
         (row.left_raw_id, row.right_raw_id): row
-        for row in await session.scalars(select(ContentMatch))
+        for row in await session.scalars(
+            select(ContentMatch).where(
+                ContentMatch.left_raw_id.in_(left_ids),
+                ContentMatch.right_raw_id.in_(right_ids),
+            )
+        )
     }
-    candidates = _candidate_pairs(rows, base_ids or None)
     if not content_ids:
         candidates = [pair for pair in candidates if pair.key not in existing]
     stats.candidates = len(candidates)
@@ -138,29 +174,51 @@ async def match_official_contents(
     return stats
 
 
-async def _load_recent_official(session: AsyncSession) -> list[MatchContent]:
+async def _load_recent_official(
+    session: AsyncSession,
+    *,
+    communities: set[str] | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> list[MatchContent]:
+    # 仅投影匹配所需的轻量列，杜绝拉取 RawContent.raw_json / ContentVersion.normalized_json 大字段。
+    conditions = [
+        Source.identity == "official",
+        RawContent.published_at.is_not(None),
+        RawContent.published_at >= (since or utcnow() - _LOOKBACK),
+    ]
+    if until is not None:
+        conditions.append(RawContent.published_at <= until)
+    if communities is not None:
+        conditions.append(RawContent.community.in_(communities))
     result = await session.execute(
-        select(RawContent, ContentVersion)
+        select(
+            RawContent.id,
+            RawContent.platform,
+            RawContent.external_id,
+            RawContent.published_at,
+            RawContent.community,
+            RawContent.source_id,
+            ContentVersion.title,
+            func.substr(ContentVersion.text, 1, 4000).label("text"),
+            ContentVersion.category,
+        )
         .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
         .join(Source, RawContent.source_id == Source.id)
-        .where(
-            Source.identity == "official",
-            RawContent.published_at.is_not(None),
-            RawContent.published_at >= utcnow() - _LOOKBACK,
-        )
+        .where(*conditions)
     )
     return [
         MatchContent(
-            id=raw.id,
-            platform=raw.platform,
-            published_at=raw.published_at,
-            title=(version.title or raw.external_id).strip(),
-            text=_plain(version.text or "")[:800],
-            category=version.category,
-            community=getattr(raw, "community", None) or DEFAULT_COMMUNITY,
-            source_id=raw.source_id,
+            id=row.id,
+            platform=row.platform,
+            published_at=row.published_at,
+            title=(row.title or row.external_id).strip(),
+            text=_plain(row.text or "")[:800],
+            category=row.category,
+            community=row.community or DEFAULT_COMMUNITY,
+            source_id=row.source_id,
         )
-        for raw, version in result
+        for row in result.all()
     ]
 
 

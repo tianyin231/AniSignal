@@ -713,6 +713,7 @@ async def _review_candidates(
         (
             await session.execute(
                 select(RawContent, ContentVersion, Source)
+                .options(defer(RawContent.raw_json), defer(Source.raw_json))
                 .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
                 .join(Source, RawContent.source_id == Source.id, isouter=True)
                 .where(

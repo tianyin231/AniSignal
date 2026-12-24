@@ -25,7 +25,7 @@ from app.models import (
     Source,
 )
 from app.parsers.vndb import parse_release
-from app.services import bot, bot_news, columns, fulfillment_review_sweep as sweep, news_editorial, retention
+from app.services import bot, bot_news, columns, fulfillment_review_sweep as sweep, news_editorial, retention, similarity
 from app.services.ai_news import pending_news_ids
 from app.services.ingest import ingest_items
 from app.services.memory import trim_process_memory
@@ -381,3 +381,84 @@ async def test_columns_catalog_cache_reuses_across_filters_and_robots_blocks_col
     robots = await client.get("/api/robots.txt")
     assert robots.status_code == 200
     assert "Disallow: /columns?*" in robots.text
+
+
+async def test_similarity_scopes_official_query_to_seed_community_and_window(session, monkeypatch) -> None:
+    """match_official_contents 传入 content_ids 时必须仅加载同分区且 ±72h 窗口的轻量列，不扫他区与全表。"""
+    now = utcnow()
+    monkeypatch.setattr(
+        similarity,
+        "get_ai_config",
+        AsyncMock(return_value={"base_url": "https://test.invalid", "api_key": "test", "model": "test"}),
+    )
+
+    async def _official(comm: str, platform: str, ext: str, pub_at):
+        src = Source(platform=platform, external_id=f"{comm}-{ext}", name=ext, identity="official")
+        session.add(src)
+        await session.flush()
+        raw = RawContent(
+            platform=platform,
+            content_type="post",
+            external_id=ext,
+            community=comm,
+            source_id=src.id,
+            published_at=pub_at,
+            raw_json={"huge_blob": "x" * 1024},
+            hidden=False,
+        )
+        session.add(raw)
+        await session.flush()
+        session.add(ContentVersion(raw_content_id=raw.id, version=1, title=f"{comm} {ext}", text="官方公告正文"))
+        await session.flush()
+        return raw
+
+    seed = await _official("wuwa", "bilibili", "wuwa-bili", now - timedelta(hours=2))
+    nearby = await _official("wuwa", "youtube", "wuwa-yt", now - timedelta(hours=1))
+    far = await _official("wuwa", "youtube", "wuwa-old", now - timedelta(days=20))
+    other_comm = await _official("hsr", "youtube", "hsr-yt", now - timedelta(hours=1))
+    await session.commit()
+
+    captured_rows: list[int] = []
+    real_load = similarity._load_recent_official
+
+    async def spy_load(*args, **kwargs):
+        rows = await real_load(*args, **kwargs)
+        captured_rows.extend(r.id for r in rows)
+        return rows
+
+    monkeypatch.setattr(similarity, "_load_recent_official", spy_load)
+    monkeypatch.setattr(
+        similarity,
+        "chat",
+        AsyncMock(
+            return_value=(
+                f'{{"matches":[{{"left_id":{min(seed.id, nearby.id)},"right_id":{max(seed.id, nearby.id)},'
+                f'"same_event":true,"confidence":0.95,"reason":"同条公告"}}]}}',
+                {"prompt_tokens": 10, "completion_tokens": 5},
+            )
+        ),
+    )
+
+    stats = await similarity.match_official_contents(session, [seed.id])
+    assert stats.candidates == 1 and stats.positive == 1
+    assert set(captured_rows) == {seed.id, nearby.id}
+    assert far.id not in captured_rows
+    assert other_comm.id not in captured_rows
+
+
+async def test_score_pending_news_preserves_review_updated_at_for_group_probe(session, monkeypatch) -> None:
+    """双轮评分落库后不应抬高 ContentReview.updated_at，防止已评分记录反复落入归组探针。"""
+    await configure(session)
+    raw = await add_news(session, "score-ts-1", "Codex 新进展", hours=2, official=True)
+    model(monkeypatch, "UNRELATED", score=82)
+    assert (await news_editorial.group_pending_news(session))["grouped"] == 1
+
+    review_before = await session.get(ContentReview, raw.id)
+    assert review_before is not None
+    ts_before = review_before.updated_at
+
+    assert (await news_editorial.score_pending_news(session))["scored"] == 1
+    await session.refresh(review_before)
+    assert review_before.updated_at == ts_before
+    assert "selection" in review_before.news
+

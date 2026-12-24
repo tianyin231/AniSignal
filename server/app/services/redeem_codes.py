@@ -25,6 +25,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.clock import to_naive_utc, utcnow
 from app.communities import feed_community_keys, get_community
@@ -595,7 +596,8 @@ async def extract_community_codes(
     pair = (
         await session.execute(
             select(RawContent, ContentVersion, Source.identity)
-            .join(ContentVersion, ContentVersion.raw_content_id == RawContent.id)
+            .options(defer(RawContent.raw_json), defer(ContentVersion.normalized_json))
+            .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
             .join(Source, RawContent.source_id == Source.id, isouter=True)
             .where(RawContent.id == content_id)
             .order_by(ContentVersion.version.desc())

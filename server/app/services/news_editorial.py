@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import defer
 
 from app.clock import utcnow
@@ -506,8 +506,16 @@ async def score_pending_news(session, *, limit=20, now=None, community: str | Se
                     or not review or not review.news or (review.news.get("content_hash"), review.news.get("content_version")) != snapshot):
                 stats["deferred"] += 1
                 continue
-            review.news = {**review.news, "selection": {"scores": scores, "score": sum(scores) // 2,
+            # 仅写评分字段时不推进 ContentReview.updated_at（评分时间已记在 selection.scored_at），
+            # 用显式 UPDATE 避免 ORM onupdate 覆盖时间戳，防止已评分记录反复落入归组探针。
+            prev_updated_at = review.updated_at
+            updated_news = {**review.news, "selection": {"scores": scores, "score": sum(scores) // 2,
                 "prompt_version": profile.score_version, "scored_at": utcnow().isoformat()}}
+            await session.execute(
+                update(ContentReview)
+                .where(ContentReview.raw_content_id == content_id)
+                .values(news=updated_news, updated_at=prev_updated_at)
+            )
             await session.commit()
             stats["scored"] += 1
         except (EditorialDeferred, ValueError, TypeError) as exc:

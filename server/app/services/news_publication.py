@@ -252,12 +252,13 @@ async def compose_news_edition(session, *, now=None, community: str = "ai"):
     existing = await session.scalar(select(NewsEdition).where(NewsEdition.community == community, NewsEdition.day == day))
     if existing:
         return existing
-    end = datetime.combine(day, time(7, 50)) - timedelta(hours=8)
-    start = end - timedelta(days=1)
-    records = await visible_records(session, now=now, community=community)
     policy = await get_policy(session)
     if not policy["enabled"]:
         return None
+    end = datetime.combine(day, time(7, 50)) - timedelta(hours=8)
+    start = end - timedelta(days=1)
+    # 先不拉正文筛选当日候选；无候选时零正文开销，仅对入刊条目水合正文用于提取引用链接。
+    records = await visible_records(session, now=now, load_body=False, community=community)
     expected_score_version = get_news_profile(community).score_version
     eligible = []
     for record in records:
@@ -281,8 +282,18 @@ async def compose_news_edition(session, *, now=None, community: str = "ai"):
     for record in eligible:
         if record.event.id not in used and selected_score(record, policy)[1]:
             occurrences.setdefault(record.grouping.story_id or record.event.id, []).append(record)
+    needed_ids = sorted({r.raw.id for members in occurrences.values() for r in members})
+    hydrated = {
+        r.raw.id: r
+        for r in (
+            await load_news_records(session, content_ids=needed_ids, load_body=True, community=community)
+        )
+    } if needed_ids else {}
     items = []
-    for story_id, members in occurrences.items():
+    for story_id, meta_members in occurrences.items():
+        members = [hydrated[r.raw.id] for r in meta_members if r.raw.id in hydrated]
+        if not members:
+            continue
         developments = {}
         for member in members:
             developments.setdefault(member.event.id, []).append(member)

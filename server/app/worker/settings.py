@@ -22,7 +22,7 @@ async def collect_target(ctx, target_id: int) -> dict:
     if (
         result.get("items_new")
         or result.get("items_updated")
-        or (result.get("items_fetched") or 0) >= 20
+        or (result.get("items_found") or 0) >= 20
     ):
         trim_process_memory()
     return result

@@ -17,6 +17,7 @@ from typing import Any
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app.clock import utcnow
 from app.communities import COMMUNITIES, ensure_communities_synced, get_community
@@ -188,6 +189,7 @@ async def brief_content(session: AsyncSession, content_id: int, *, force: bool =
     row = (
         await session.execute(
             select(RawContent, ContentVersion, Source)
+            .options(defer(RawContent.raw_json), defer(Source.raw_json))
             .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
             .outerjoin(Source, Source.id == RawContent.source_id)
             .where(RawContent.id == content_id, RawContent.hidden.is_(False))

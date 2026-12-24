@@ -254,8 +254,13 @@ async def main() -> None:
                             await redis.set(f"anisignal:news-editorial-enqueued:{bucket}", "1", nx=True, px=6 * 60 * 60 * 1000)
                     await redis.enqueue_job(
                         "review_pending_news", _job_id=f"review-pending-news:{bucket}", _queue_name=AI_QUEUE_NAME)
-                    await redis.enqueue_job(
-                        "brief_pending_contents", _job_id=f"brief-pending:{bucket}", _queue_name=AI_QUEUE_NAME)
+                    if not await redis.get(f"anisignal:brief-pending-enqueued:{bucket}"):
+                        job = await redis.enqueue_job(
+                            "brief_pending_contents", _job_id=f"brief-pending:{bucket}", _queue_name=AI_QUEUE_NAME)
+                        if job is not None:
+                            await redis.set(
+                                f"anisignal:brief-pending-enqueued:{bucket}", "1",
+                                nx=True, px=6 * 60 * 60 * 1000)
                     await redis.enqueue_job(
                         "review_pending_fulfillment", _job_id=f"review-pending-fulfillment:{bucket}", _queue_name=AI_QUEUE_NAME)
                     if not await redis.get(f"anisignal:custom-sweep-enqueued:{bucket}"):
