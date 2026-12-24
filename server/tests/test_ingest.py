@@ -21,7 +21,7 @@ async def test_ingest_new_item(session):
 
     raw = await session.scalar(select(RawContent))
     assert raw.external_id == "BV1Mcgp6ME1x"
-    assert raw.raw_json["title"] == "视频标题"
+    assert (await session.scalar(select(RawContent.raw_json).where(RawContent.id == raw.id)))["title"] == "视频标题"
     versions = (await session.scalars(select(ContentVersion))).all()
     assert len(versions) == 1
     assert versions[0].version == 1
@@ -164,7 +164,7 @@ async def test_ingest_changed_content_creates_new_version(session):
 
     raw = await session.scalar(select(RawContent))
     # 原始数据不可覆盖：raw_json 保留首次采集结果
-    assert raw.raw_json["title"] == "视频标题"
+    assert (await session.scalar(select(RawContent.raw_json).where(RawContent.id == raw.id)))["title"] == "视频标题"
     versions = (
         await session.scalars(select(ContentVersion).order_by(ContentVersion.version))
     ).all()
@@ -230,7 +230,7 @@ async def test_ingest_empty_dynamic_keeps_complete_version_and_updates_observati
     assert stats.items_updated == 0
     assert stats.touched_content_ids == []
     assert content.content_hash == original_hash
-    assert content.raw_json == complete
+    assert await session.scalar(select(RawContent.raw_json).where(RawContent.id == content.id)) == complete
     assert content.last_seen_at > previous_seen
     assert set(content.matched_keywords) == {"鸣潮", "版本预告"}
     assert (await session.scalar(select(Source))).name == "更新的账号名"
@@ -270,7 +270,7 @@ async def test_ingest_dynamic_real_edits_still_create_unmerged_versions(session,
     assert stats.errors == []
     assert stats.items_updated == 1
     assert content.content_hash != original_hash
-    assert content.raw_json == complete
+    assert await session.scalar(select(RawContent.raw_json).where(RawContent.id == content.id)) == complete
     versions = list(await session.scalars(select(ContentVersion).order_by(ContentVersion.version)))
     assert [version.version for version in versions] == [1, 2]
     assert versions[-1].text == (changed_fields["text"] or None)
@@ -304,7 +304,7 @@ async def test_reparse_empty_original_dynamic_preserves_later_enrichment(session
 
     assert result == {"checked": 1, "updated": 0, "failed": 0}
     assert content.content_hash == complete_hash
-    assert content.raw_json == DYNAMIC_RAW
+    assert await session.scalar(select(RawContent.raw_json).where(RawContent.id == content.id)) == DYNAMIC_RAW
     versions = list(await session.scalars(select(ContentVersion).order_by(ContentVersion.version)))
     assert len(versions) == 2
     assert versions[-1].text == "后来补全的正文"
@@ -390,7 +390,7 @@ async def test_ingest_keeps_a_single_genuine_revert(session):
 
 
 async def test_ingest_ignores_bilibili_cdn_shard_and_scheme_changes(session):
-    """同一张图换 CDN 分片或协议不是内容更新；指纹要跟上，否则每轮都要重新比对。"""
+    """同一张图换 CDN 分片或协议不是内容更新，规范化语义指纹本身保持不变，不触发后续重审或版本比对。"""
     base = dict(DYNAMIC_RAW, text="正文", pics=["http://i0.hdslb.com/bfs/new_dyn/a.jpg"])
     await ingest_items(session, "bilibili_dynamics", [base])
     content = await session.scalar(select(RawContent))
@@ -400,7 +400,7 @@ async def test_ingest_ignores_bilibili_cdn_shard_and_scheme_changes(session):
 
     assert stats.items_updated == 0
     assert await session.scalar(select(func.count()).select_from(ContentVersion)) == 1
-    assert content.content_hash != before
+    assert content.content_hash == before
 
 
 async def test_ingest_still_versions_a_genuinely_different_image(session):

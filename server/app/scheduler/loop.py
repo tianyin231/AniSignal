@@ -203,6 +203,33 @@ async def _enqueue_retention_if_due(redis, now: datetime) -> None:
     logger.info("enqueued retention sweep for %s", day)
 
 
+_BUCKET_DEDUPE_TTL_MS = 6 * 60 * 60 * 1000
+
+
+async def _enqueue_bucket_job(
+    redis,
+    job_name: str,
+    *,
+    job_id: str,
+    bucket_key: str,
+    queue_name: str | None = None,
+    log_label: str | None = None,
+) -> bool:
+    """按固定时间桶通过独立 Redis 键去重投递周期任务，与 worker 的 keep_result 完全解耦。"""
+    if await redis.get(bucket_key):
+        return False
+    kwargs: dict = {"_job_id": job_id}
+    if queue_name is not None:
+        kwargs["_queue_name"] = queue_name
+    job = await redis.enqueue_job(job_name, **kwargs)
+    if job is not None:
+        await redis.set(bucket_key, "1", nx=True, px=_BUCKET_DEDUPE_TTL_MS)
+        if log_label:
+            logger.info("enqueued %s job=%s", log_label, getattr(job, "job_id", None))
+        return True
+    return False
+
+
 async def main() -> None:
     settings = get_settings()
     logging.basicConfig(
@@ -238,53 +265,37 @@ async def main() -> None:
                     await _enqueue_morning_if_due(redis, now)
                     await _enqueue_reports_if_due(redis, now)
                     await _enqueue_retention_if_due(redis, now)
-                    # 半小时检测一次授权状态；固定桶 ID 在任务结果保留期内去重。
-                    await redis.enqueue_job("check_bilibili_session", _job_id=f"bili-session:{int(now.timestamp() // 1800)}")
+                    # 半小时检测一次授权状态；统一走独立 Redis 桶去重，与 worker keep_result 解耦。
+                    bili_bucket = int(now.timestamp() // 1800)
+                    await _enqueue_bucket_job(
+                        redis,
+                        "check_bilibili_session",
+                        job_id=f"bili-session:{bili_bucket}",
+                        bucket_key=f"anisignal:bili-session-enqueued:{bili_bucket}",
+                    )
                     await redis.enqueue_job("send_bot_notifications", _job_id=f"bot-sweep:{int(now.timestamp() // 60)}")
                     await redis.enqueue_job("send_instant_notifications", _job_id="instant-notifications")
-                    # 定制监控与慢 AI 轮询：5 分钟桶去重，AI 任务全部走慢队列避免堵死采集与实时推送
+                    # 定制监控与慢 AI 轮询：统一走 5 分钟桶去重，AI 任务全部走慢队列避免堵死采集与实时推送
                     from app.services.queue import AI_QUEUE_NAME
 
                     bucket = int(now.timestamp() // 300)
-                    if not await redis.get(f"anisignal:news-editorial-enqueued:{bucket}"):
-                        job = await redis.enqueue_job(
-                            "news_editorial_sweep", _job_id="news-editorial", _queue_name=AI_QUEUE_NAME
+                    for job_name, job_id, prefix, queue_name, log_label in (
+                        ("news_editorial_sweep", "news-editorial", "news-editorial", AI_QUEUE_NAME, None),
+                        ("review_pending_news", f"review-pending-news:{bucket}", "review-pending-news", AI_QUEUE_NAME, None),
+                        ("brief_pending_contents", f"brief-pending:{bucket}", "brief-pending", AI_QUEUE_NAME, None),
+                        ("review_pending_fulfillment", f"review-pending-fulfillment:{bucket}", "review-pending-fulfillment", AI_QUEUE_NAME, None),
+                        ("collect_custom_feeds", f"custom-sweep:{bucket}", "custom-sweep", None, "custom sweep"),
+                        ("extract_entities_sweep", f"extract-sweep:{bucket}", "extract-sweep", AI_QUEUE_NAME, "extract sweep"),
+                        ("product_monitor_sweep", f"product-monitor:{bucket}", "product-monitor", AI_QUEUE_NAME, "product monitor"),
+                    ):
+                        await _enqueue_bucket_job(
+                            redis,
+                            job_name,
+                            job_id=job_id,
+                            bucket_key=f"anisignal:{prefix}-enqueued:{bucket}",
+                            queue_name=queue_name,
+                            log_label=log_label,
                         )
-                        if job is not None:
-                            await redis.set(f"anisignal:news-editorial-enqueued:{bucket}", "1", nx=True, px=6 * 60 * 60 * 1000)
-                    await redis.enqueue_job(
-                        "review_pending_news", _job_id=f"review-pending-news:{bucket}", _queue_name=AI_QUEUE_NAME)
-                    if not await redis.get(f"anisignal:brief-pending-enqueued:{bucket}"):
-                        job = await redis.enqueue_job(
-                            "brief_pending_contents", _job_id=f"brief-pending:{bucket}", _queue_name=AI_QUEUE_NAME)
-                        if job is not None:
-                            await redis.set(
-                                f"anisignal:brief-pending-enqueued:{bucket}", "1",
-                                nx=True, px=6 * 60 * 60 * 1000)
-                    await redis.enqueue_job(
-                        "review_pending_fulfillment", _job_id=f"review-pending-fulfillment:{bucket}", _queue_name=AI_QUEUE_NAME)
-                    if not await redis.get(f"anisignal:custom-sweep-enqueued:{bucket}"):
-                        job = await redis.enqueue_job(
-                            "collect_custom_feeds", _job_id=f"custom-sweep:{bucket}")
-                        await redis.set(
-                            f"anisignal:custom-sweep-enqueued:{bucket}", "1",
-                            nx=True, px=6 * 60 * 60 * 1000)
-                        logger.info("enqueued custom sweep job=%s", getattr(job, "job_id", None))
-                    # 内容实体抽取：同 5 分钟桶去重（日程/兑换码，走慢 AI 队列）
-                    if not await redis.get(f"anisignal:extract-sweep-enqueued:{bucket}"):
-                        job = await redis.enqueue_job(
-                            "extract_entities_sweep", _job_id=f"extract-sweep:{bucket}", _queue_name=AI_QUEUE_NAME)
-                        await redis.set(
-                            f"anisignal:extract-sweep-enqueued:{bucket}", "1",
-                            nx=True, px=6 * 60 * 60 * 1000)
-                        logger.info("enqueued extract sweep job=%s", getattr(job, "job_id", None))
-                    if not await redis.get(f"anisignal:product-monitor-enqueued:{bucket}"):
-                        job = await redis.enqueue_job(
-                            "product_monitor_sweep", _job_id=f"product-monitor:{bucket}", _queue_name=AI_QUEUE_NAME)
-                        await redis.set(
-                            f"anisignal:product-monitor-enqueued:{bucket}", "1",
-                            nx=True, px=6 * 60 * 60 * 1000)
-                        logger.info("enqueued product monitor job=%s", getattr(job, "job_id", None))
             except Exception:  # noqa: BLE001 - 调度循环不能因单轮失败退出
                 logger.exception("scheduler tick failed")
             await asyncio.sleep(settings.scheduler_poll_seconds)

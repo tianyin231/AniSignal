@@ -185,7 +185,7 @@ async def _collect_community_candidates(
         for row in (
             await session.execute(
                 select(RawContent, Source, ContentVersion)
-                .options(defer(RawContent.raw_json), defer(Source.raw_json))
+                .options(defer(Source.raw_json))
                 .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
                 .outerjoin(Source, Source.id == RawContent.source_id)
                 .where(RawContent.id.in_(cand_ids))

@@ -2,7 +2,6 @@
 
 from datetime import timedelta
 import re
-import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
@@ -419,7 +418,7 @@ async def _collect_official_links(session: AsyncSession, community: str) -> list
         for row in (
             await session.execute(
                 select(RawContent, ContentVersion, Source)
-                .options(defer(RawContent.raw_json), defer(Source.raw_json))
+                .options(defer(Source.raw_json))
                 .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
                 .join(Source, RawContent.source_id == Source.id, isouter=True)
                 .where(RawContent.id.in_(candidate_ids))
@@ -498,7 +497,6 @@ async def _ai_official_links(session: AsyncSession, community: str) -> list[dict
             await session.execute(
                 select(RawContent, ContentReview, ContentVersion)
                 .options(
-                    defer(RawContent.raw_json),
                     defer(ContentVersion.text),
                     defer(ContentVersion.normalized_json),
                     defer(ContentReview.fulfillment),
@@ -552,10 +550,9 @@ async def official_links(
 
     优先用 AI 审核提取的链接（带简体中文名称）；尚未审核的内容退回规则提取。
     """
-    now = time.monotonic()
     cached = _official_links_cache.get(community)
-    if cached and cached["data"] is not None and now < cached["expires"]:
-        return {"items": cached["data"]}
+    if cached is not None:
+        return {"items": cached}
     items = await _ai_official_links(session, community)
     seen = {item["url"] for item in items}
     for item in await _collect_official_links(session, community):
@@ -564,8 +561,5 @@ async def official_links(
             items.append(item)
         if len(items) >= 30:
             break
-    _official_links_cache[community] = {
-        "data": items,
-        "expires": now + _OFFICIAL_LINKS_TTL_SECONDS,
-    }
+    _official_links_cache.set(community, items, ttl_seconds=_OFFICIAL_LINKS_TTL_SECONDS)
     return {"items": items}

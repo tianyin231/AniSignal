@@ -130,7 +130,6 @@ async def list_contents(
         for row in (
             await session.execute(
                 select(RawContent, Source.name)
-                .options(defer(RawContent.raw_json))
                 .join(Source, RawContent.source_id == Source.id, isouter=True)
                 .where(RawContent.id.in_(page_ids))
             )

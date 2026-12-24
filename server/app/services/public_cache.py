@@ -48,13 +48,49 @@ MAX_CACHE_BYTES = 96 * 1024
 COMPRESS_THRESHOLD_BYTES = 2048
 _GZ_PREFIX = "gz:"
 
+class LocalTTLCache:
+    """进程内有界 TTL 缓存：统一收敛只读元数据与 XML/目录短时缓存，防止无界增长与重复实现。"""
+
+    def __init__(self, *, ttl_seconds: float, max_entries: int = 32) -> None:
+        self._ttl = ttl_seconds
+        self._max = max_entries
+        self._store: dict[Any, tuple[float, Any]] = {}
+
+    def get(self, key: Any) -> Any | None:
+        hit = self._store.get(key)
+        if hit is None:
+            return None
+        expires, value = hit
+        if expires <= time.monotonic():
+            self._store.pop(key, None)
+            return None
+        return value
+
+    def set(self, key: Any, value: Any, *, ttl_seconds: float | None = None) -> None:
+        now = time.monotonic()
+        if len(self._store) >= self._max and key not in self._store:
+            stale = [k for k, (exp, _) in self._store.items() if exp <= now]
+            for k in stale:
+                self._store.pop(k, None)
+            if len(self._store) >= self._max:
+                self._store.pop(next(iter(self._store)), None)
+        self._store[key] = (now + (self._ttl if ttl_seconds is None else ttl_seconds), value)
+
+    def clear(self) -> None:
+        self._store.clear()
+
+    def __len__(self) -> int:
+        return len(self._store)
+
+
 _TModel = TypeVar("_TModel", bound=BaseModel)
 _locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 _default_redis: Any = None
-# 每个分区一份官方动态外链面板缓存（鸣潮/碧蓝航线等独立）
-official_links_cache: dict[str, dict] = {}
-# 公开站点地图进程内缓存（按站点基址隔离）
-sitemap_cache: dict[str, tuple[float, str]] = {}
+# 进程内有界短时缓存：官方外链面板、站点地图、公共 RSS 与专栏目录统一复用 LocalTTLCache。
+official_links_cache = LocalTTLCache(ttl_seconds=300.0, max_entries=32)
+sitemap_cache = LocalTTLCache(ttl_seconds=3600.0, max_entries=16)
+rss_cache = LocalTTLCache(ttl_seconds=300.0, max_entries=32)
+columns_catalog_cache = LocalTTLCache(ttl_seconds=60.0, max_entries=32)
 
 
 def invalidate_official_links_cache() -> None:

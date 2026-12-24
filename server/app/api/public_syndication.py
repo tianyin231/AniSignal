@@ -2,7 +2,6 @@
 
 from datetime import datetime, timezone
 import re
-import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, or_, select
@@ -19,13 +18,11 @@ from app.communities import COMMUNITIES, CommunityOrAllSlug, DEFAULT_COMMUNITY, 
 from app.db import get_session
 from app.models import ContentVersion, RawContent, Source
 from app.schemas.api import PublicContentItem
-from app.services.public_cache import sitemap_cache as _SITEMAP_CACHE
+from app.services.public_cache import rss_cache as _RSS_CACHE, sitemap_cache as _SITEMAP_CACHE
 
 router = APIRouter(prefix="/api")
 
-_RSS_CACHE: dict[str, tuple[float, str]] = {}
 _RSS_TTL_SECONDS = 300
-
 _SITEMAP_TTL_SECONDS = 3600
 _SITEMAP_PAGES = (
     "/", "/ai", "/ai/reports", "/ai/sources", "/official", "/calendar", "/events", "/products", "/steam", "/contents",
@@ -66,8 +63,8 @@ async def sitemap(request: Request, session: AsyncSession = Depends(get_session)
 
     base = public_site_base(request)
     cached = _SITEMAP_CACHE.get(base)
-    if cached and cached[0] > time.time():
-        return Response(content=cached[1], media_type="application/xml; charset=utf-8")
+    if cached is not None:
+        return Response(content=cached, media_type="application/xml; charset=utf-8")
 
     entries: list[tuple[str, datetime | None]] = [(path, None) for path in _SITEMAP_PAGES]
     entries.extend((f"/?community={key}", None) for key, meta in COMMUNITIES.items() if meta.domain == "game")
@@ -88,7 +85,7 @@ async def sitemap(request: Request, session: AsyncSession = Depends(get_session)
         parts.append(f"<url><loc>{escape(base + path)}</loc>{lastmod}</url>")
     parts.append("</urlset>")
     xml = "\n".join(parts)
-    _SITEMAP_CACHE[base] = (time.time() + _SITEMAP_TTL_SECONDS, xml)
+    _SITEMAP_CACHE.set(base, xml, ttl_seconds=_SITEMAP_TTL_SECONDS)
     return Response(content=xml, media_type="application/xml; charset=utf-8")
 
 
@@ -154,8 +151,8 @@ async def rss_feed(
     only_revised = revised_only is True
     cache_key = f"{community}|{q or ''}|{int(only_revised)}|{limit}"
     cached = _RSS_CACHE.get(cache_key)
-    if cached and cached[0] > time.time():
-        return Response(content=cached[1], media_type="application/rss+xml; charset=utf-8")
+    if cached is not None:
+        return Response(content=cached, media_type="application/rss+xml; charset=utf-8")
 
     # 直接调用 endpoint 函数时 FastAPI 的 Query 默认值不会解析，必须显式传全部参数
     # RSS 结果在进程内共享缓存，不能带上某个账号的屏蔽：request 传 None。
@@ -188,10 +185,7 @@ async def rss_feed(
         base=base,
         revisions_mode=only_revised,
     )
-    _RSS_CACHE[cache_key] = (time.time() + _RSS_TTL_SECONDS, xml)
-    if len(_RSS_CACHE) > 32:
-        for stale_key in [k for k, v in _RSS_CACHE.items() if v[0] <= time.time()]:
-            _RSS_CACHE.pop(stale_key, None)
+    _RSS_CACHE.set(cache_key, xml, ttl_seconds=_RSS_TTL_SECONDS)
     return Response(content=xml, media_type="application/rss+xml; charset=utf-8")
 
 
@@ -349,7 +343,7 @@ async def personal_rss_feed(
         for row in (
             await session.execute(
                 select(RawContent, Source, ContentVersion)
-                .options(defer(RawContent.raw_json), defer(Source.raw_json))
+                .options(defer(Source.raw_json))
                 .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
                 .outerjoin(Source, Source.id == RawContent.source_id)
                 .where(RawContent.id.in_(page_ids))

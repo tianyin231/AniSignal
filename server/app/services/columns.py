@@ -1,7 +1,6 @@
 """专栏只索引当前可见内容；相同版本中的公告、事件和各自的修订仍独立。"""
 
 import re
-import time
 from bisect import bisect_right
 from collections import defaultdict
 from datetime import timedelta
@@ -18,6 +17,7 @@ from app.services.calendar import duplicate_commissions, schedule_entry, schedul
 from app.services.content_diff import load_revision_summaries
 from app.services.content_preview import excerpt, latest_metrics
 from app.services.hidden_communities import Blocks
+from app.services.public_cache import columns_catalog_cache as _CATALOG_CACHE
 from app.services.redeem_codes import public_redeem_codes
 from app.services.urls import safe_link, safe_media_url
 
@@ -498,11 +498,6 @@ def _matching_ids(rows, channel, topic, quiet, revised):
     return matches
 
 
-_CATALOG_CACHE: dict[tuple[int, str], tuple[float, list[dict]]] = {}
-_CATALOG_CACHE_TTL_SECONDS = 60.0
-_CATALOG_CACHE_MAX_ENTRIES = 32
-
-
 def clear_catalog_cache() -> None:
     """清空进程内专栏目录缓存（供单测或维护脚本调用）。"""
     _CATALOG_CACHE.clear()
@@ -514,18 +509,11 @@ async def _cached_catalog(
     if not cache_key or blocks:
         return await _catalog(session, community, blocks)
     bind_key = (id(session.get_bind()), cache_key)
-    now_mono = time.monotonic()
     hit = _CATALOG_CACHE.get(bind_key)
-    if hit is not None and hit[0] > now_mono:
-        return [dict(entry) for entry in hit[1]]
+    if hit is not None:
+        return [dict(entry) for entry in hit]
     catalog = await _catalog(session, community, blocks)
-    if len(_CATALOG_CACHE) >= _CATALOG_CACHE_MAX_ENTRIES:
-        stale = [k for k, (expires, _) in _CATALOG_CACHE.items() if expires <= now_mono]
-        for key in stale:
-            _CATALOG_CACHE.pop(key, None)
-        if len(_CATALOG_CACHE) >= _CATALOG_CACHE_MAX_ENTRIES:
-            _CATALOG_CACHE.pop(next(iter(_CATALOG_CACHE)), None)
-    _CATALOG_CACHE[bind_key] = (now_mono + _CATALOG_CACHE_TTL_SECONDS, [dict(entry) for entry in catalog])
+    _CATALOG_CACHE.set(bind_key, [dict(entry) for entry in catalog])
     return catalog
 
 

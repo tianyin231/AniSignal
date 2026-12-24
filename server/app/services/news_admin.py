@@ -137,7 +137,6 @@ async def content_search(session, q):
             await session.execute(
                 select(RawContent, ContentVersion, ContentReview, Source)
                 .options(
-                    defer(RawContent.raw_json),
                     defer(ContentVersion.text),
                     defer(ContentVersion.normalized_json),
                     defer(Source.raw_json),

@@ -14,7 +14,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import BigInteger, cast, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased, defer
+from sqlalchemy.orm import aliased
 
 from app.communities import (
     COMMUNITIES,
@@ -456,7 +456,6 @@ async def list_contents(
 
         rows = await session.execute(
             select(RawContent, Source.name, Source.identity, ContentVersion)
-            .options(defer(RawContent.raw_json))
             .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
             .join(Source, RawContent.source_id == Source.id, isouter=True)
             .where(RawContent.id.in_(page_ids))

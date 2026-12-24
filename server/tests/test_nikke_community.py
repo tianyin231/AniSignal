@@ -89,8 +89,9 @@ async def test_seed_and_archive_preserve_history_frequency_subscription_and_old_
     result = await promote_nikke(session)
     assert result == {"imported": 1, "already_present": 0, "subscriptions_migrated": 1}
     raw = await session.scalar(select(RawContent))
+    stored_raw_json = await session.scalar(select(RawContent.raw_json).where(RawContent.id == raw.id))
     assert raw.community == "nikke" and raw.collected_at == collected
-    assert raw.raw_json["normalized"] == normalized and raw.published_at.isoformat() in normalized["published_at"]
+    assert stored_raw_json["normalized"] == normalized and raw.published_at.isoformat() in normalized["published_at"]
     assert await session.scalar(select(func.count()).select_from(CustomFeedItem)) == 1
     assert await session.scalar(select(func.count()).select_from(CustomSourceItem)) == 1
     assert (await promote_nikke(session))["imported"] == 0

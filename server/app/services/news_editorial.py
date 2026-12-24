@@ -7,12 +7,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.orm import defer
 
 from app.clock import utcnow
 from app.communities import news_community_keys
 from app.models import ContentReview, ContentVersion, Event, EventRevision, Evidence, NewsGrouping, RawContent, Source
+from app.models.content import IMPORTED_SCORE_VERSION
 from app.services.ai_news import GROUP_PROMPT, GROUP_VERSION, approved_news_query, news_review_identity
 from app.services.editorial_calls import EditorialDeferred, blocked_ref_ids, call_json, fingerprint, get_policy
 from app.services.news_profiles import (
@@ -262,20 +263,10 @@ async def _apply_grouping(session, record: NewsRecord, choice: dict, candidates:
 async def _probe_pending_group_ids(
     session, *, since, until, community: str | Sequence[str] | None
 ) -> list[int]:
-    """轻量探测待归组条目：在 SQL 层跳过已稳定归组的历史记录，空闲轮次零正文拉取。"""
+    """纯 SQL 精准探测待归组条目：依赖原生 news_review_key 列，空闲轮次零 JSON 传输与重哈希。"""
     base = await approved_news_query(session, only_ids=True, community=community)
     stmt = (
-        base.with_only_columns(
-            RawContent.id,
-            RawContent.content_hash,
-            ContentVersion.version,
-            ContentReview.news,
-            NewsGrouping.content_hash,
-            NewsGrouping.content_version,
-            NewsGrouping.prompt_version,
-            NewsGrouping.review_key,
-        )
-        .outerjoin(NewsGrouping, NewsGrouping.raw_content_id == RawContent.id)
+        base.outerjoin(NewsGrouping, NewsGrouping.raw_content_id == RawContent.id)
         .where(
             publication_column(fallback=True) >= since,
             publication_column(fallback=True) < until,
@@ -285,52 +276,50 @@ async def _probe_pending_group_ids(
                 NewsGrouping.content_version != ContentVersion.version,
                 NewsGrouping.prompt_version.is_(None),
                 NewsGrouping.prompt_version.notin_((GROUP_VERSION, "aihot-import-v1")),
-                ContentReview.updated_at >= NewsGrouping.updated_at,
+                NewsGrouping.review_key.is_(None),
+                ContentReview.news_review_key.is_(None),
+                NewsGrouping.review_key != ContentReview.news_review_key,
             ),
         )
         .order_by(publication_column(fallback=True), RawContent.id)
     )
-    pending_ids: list[int] = []
-    for rid, raw_hash, ver, news, grp_hash, grp_ver, grp_prompt, grp_review_key in (
-        await session.execute(stmt)
-    ).all():
-        current = bool(
-            grp_hash == raw_hash
-            and grp_ver == ver
-            and grp_prompt in {GROUP_VERSION, "aihot-import-v1"}
-            and grp_review_key == fingerprint(news_review_identity(news))
-        )
-        if not current:
-            pending_ids.append(rid)
-    return pending_ids
+    return list(await session.scalars(stmt))
 
 
 async def _probe_pending_score_ids(
     session, *, since, until, community: str | Sequence[str] | None
 ) -> list[int]:
-    """轻量探测待评分条目：在 SQL 层过滤已完成当前版本双轮评分的记录，空闲轮次零正文拉取。"""
+    """纯 SQL 精准探测待评分条目：依赖原生 news_review_key 与 news_score_version 列，零 JSON 解析。"""
     if isinstance(community, str):
         comm_keys: tuple[str, ...] = (community,)
     elif community is None:
         comm_keys = news_community_keys() or ("ai",)
     else:
         comm_keys = tuple(dict.fromkeys(community))
-    expected_versions = tuple({get_news_profile(key).score_version for key in comm_keys})
-    base = await approved_news_query(session, only_ids=True, community=community)
-    score_ver_col = ContentReview.news["selection"]["prompt_version"].as_string()
-    stmt = (
-        base.with_only_columns(
-            RawContent.id,
-            RawContent.community,
-            RawContent.content_hash,
-            ContentVersion.version,
-            ContentReview.news,
-            NewsGrouping.content_hash,
-            NewsGrouping.content_version,
-            NewsGrouping.prompt_version,
-            NewsGrouping.review_key,
+    expected_by_comm = {key: get_news_profile(key).score_version for key in comm_keys}
+    unique_versions = set(expected_by_comm.values())
+    if len(unique_versions) == 1:
+        expected_version = next(iter(unique_versions))
+        score_pending_clause = or_(
+            ContentReview.news_score_version.is_(None),
+            ContentReview.news_score_version.notin_((expected_version, IMPORTED_SCORE_VERSION)),
         )
-        .join(NewsGrouping, NewsGrouping.raw_content_id == RawContent.id)
+    else:
+        score_pending_clause = or_(
+            *[
+                and_(
+                    RawContent.community == comm,
+                    or_(
+                        ContentReview.news_score_version.is_(None),
+                        ContentReview.news_score_version.notin_((ver, IMPORTED_SCORE_VERSION)),
+                    ),
+                )
+                for comm, ver in expected_by_comm.items()
+            ]
+        )
+    base = await approved_news_query(session, only_ids=True, community=community)
+    stmt = (
+        base.join(NewsGrouping, NewsGrouping.raw_content_id == RawContent.id)
         .where(
             publication_column(fallback=True) >= since,
             publication_column(fallback=True) < until,
@@ -338,26 +327,12 @@ async def _probe_pending_score_ids(
             NewsGrouping.content_hash == RawContent.content_hash,
             NewsGrouping.content_version == ContentVersion.version,
             NewsGrouping.prompt_version.in_((GROUP_VERSION, "aihot-import-v1")),
-            or_(score_ver_col.is_(None), score_ver_col.notin_(expected_versions)),
+            NewsGrouping.review_key == ContentReview.news_review_key,
+            score_pending_clause,
         )
         .order_by(publication_column(fallback=True), RawContent.id)
     )
-    pending_ids: list[int] = []
-    for rid, comm, raw_hash, ver, news, grp_hash, grp_ver, grp_prompt, grp_review_key in (
-        await session.execute(stmt)
-    ).all():
-        if not isinstance(news, dict) or news.get("imported_publication"):
-            continue
-        if (news.get("selection") or {}).get("prompt_version") == get_news_profile(comm).score_version:
-            continue
-        if (
-            grp_hash == raw_hash
-            and grp_ver == ver
-            and grp_prompt in {GROUP_VERSION, "aihot-import-v1"}
-            and grp_review_key == fingerprint(news_review_identity(news))
-        ):
-            pending_ids.append(rid)
-    return pending_ids
+    return list(await session.scalars(stmt))
 
 
 async def group_pending_news(session, *, limit=20, now=None, community: str | Sequence[str] | None = None) -> dict:
@@ -506,16 +481,8 @@ async def score_pending_news(session, *, limit=20, now=None, community: str | Se
                     or not review or not review.news or (review.news.get("content_hash"), review.news.get("content_version")) != snapshot):
                 stats["deferred"] += 1
                 continue
-            # 仅写评分字段时不推进 ContentReview.updated_at（评分时间已记在 selection.scored_at），
-            # 用显式 UPDATE 避免 ORM onupdate 覆盖时间戳，防止已评分记录反复落入归组探针。
-            prev_updated_at = review.updated_at
-            updated_news = {**review.news, "selection": {"scores": scores, "score": sum(scores) // 2,
+            review.news = {**review.news, "selection": {"scores": scores, "score": sum(scores) // 2,
                 "prompt_version": profile.score_version, "scored_at": utcnow().isoformat()}}
-            await session.execute(
-                update(ContentReview)
-                .where(ContentReview.raw_content_id == content_id)
-                .values(news=updated_news, updated_at=prev_updated_at)
-            )
             await session.commit()
             stats["scored"] += 1
         except (EditorialDeferred, ValueError, TypeError) as exc:

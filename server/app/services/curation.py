@@ -520,7 +520,6 @@ async def select_trending(
             for row in (
                 await session.execute(
                     select(RawContent, Source.name, Source.identity, ContentVersion)
-                    .options(defer(RawContent.raw_json))
                     .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
                     .join(Source, RawContent.source_id == Source.id, isouter=True)
                     .where(RawContent.id.in_(chunk_ids))
@@ -675,7 +674,6 @@ async def select_highlights(
             await session.execute(
                 select(RawContent, Source, ContentVersion, ContentReview)
                 .options(
-                    defer(RawContent.raw_json),
                     defer(Source.raw_json),
                     defer(ContentReview.links),
                     defer(ContentReview.fulfillment),
@@ -713,7 +711,7 @@ async def _review_candidates(
         (
             await session.execute(
                 select(RawContent, ContentVersion, Source)
-                .options(defer(RawContent.raw_json), defer(Source.raw_json))
+                .options(defer(Source.raw_json))
                 .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
                 .join(Source, RawContent.source_id == Source.id, isouter=True)
                 .where(

@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from app.clock import utcnow
-from app.models import ContentVersion, Product
+from app.models import ContentVersion, Product, RawContent
 from app.collectors.bilibili import BilibiliCollector
 from app.services import product_discovery as discovery, curation, product_media
 from app.services.product_media import backfill_product_images, merch_message, official_image_candidates
@@ -109,7 +109,7 @@ async def test_backfill_enriches_old_forward_without_rewriting_raw_or_product_fa
     await session.refresh(raw)
     assert product.discovery["images"] == ["https://example.com/figure.jpg"]
     assert product.price_note == "399元"
-    assert raw.raw_json == original
+    assert await session.scalar(select(RawContent.raw_json).where(RawContent.id == raw.id)) == original
     latest = await session.scalar(select(ContentVersion).where(ContentVersion.raw_content_id == raw.id)
                                   .order_by(ContentVersion.version.desc()).limit(1))
     assert latest.version == 2

@@ -14,7 +14,7 @@ from datetime import timedelta
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer
+from sqlalchemy.orm import undefer
 
 from app.clock import to_naive_utc, utcnow
 from app.communities import COMMUNITIES, DEFAULT_COMMUNITY, get_community, official_merch_bilibili_sources
@@ -280,7 +280,6 @@ async def _ingest_one(
 
     existing = await session.scalar(
         select(RawContent)
-        .options(defer(RawContent.raw_json))
         .where(
             RawContent.platform == normalized.platform,
             RawContent.external_id == normalized.external_id,
@@ -595,7 +594,7 @@ async def reparse_contents(
     parser 升级或词典调整后调用：指纹或分类变化的内容追加新 ContentVersion，
     指标快照不动。
     """
-    query = select(RawContent).where(RawContent.platform == platform)
+    query = select(RawContent).options(undefer(RawContent.raw_json)).where(RawContent.platform == platform)
     if content_type:
         query = query.where(RawContent.content_type == content_type)
     if content_ids is not None:

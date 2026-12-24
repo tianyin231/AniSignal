@@ -165,17 +165,21 @@ def monitor_plan(rows: list[tuple], expected: datetime | None, confirmed: dateti
 
 async def apply_monitor_interval(
     session: AsyncSession, product: Product, minutes: int, now: datetime,
-    *, reason: str = "", trigger: datetime | None = None,
+    *, reason: str = "", trigger: datetime | None = None, target: CollectTarget | None = None,
 ) -> bool:
     if not product.monitor_target_id:
         return False
-    target = await session.get(CollectTarget, product.monitor_target_id)
+    if target is None:
+        target = await session.get(CollectTarget, product.monitor_target_id)
     if target is None or not target.enabled or target.is_official or not automatic(target):
         return False
     config = target.config or {}
     changed = target.interval_minutes != minutes
-    target.config = {**config, "monitor_auto": True, "monitor_reason": reason}
-    target.interval_minutes = minutes
+    next_config = {**config, "monitor_auto": True, "monitor_reason": reason}
+    if next_config != config:
+        target.config = next_config
+    if changed:
+        target.interval_minutes = minutes
     # 只对新公告触发一次；不能让旧证据、重扫或调频绕过失败退避。
     if not target.consecutive_failures:
         if trigger and (not target.last_run_at or target.last_run_at < trigger):
@@ -188,10 +192,11 @@ async def apply_monitor_interval(
     return changed
 
 
-async def retime_product(session, product, rows, now, confirmed=None):
+async def retime_product(session, product, rows, now, confirmed=None, *, target: CollectTarget | None = None):
     if not product.monitor_target_id:
         return False
-    target = await session.get(CollectTarget, product.monitor_target_id)
+    if target is None:
+        target = await session.get(CollectTarget, product.monitor_target_id)
     if not target or not target.enabled or not automatic(target) or target.is_official:
         return False
     expected = schedule_date(product, target)
@@ -201,7 +206,7 @@ async def retime_product(session, product, rows, now, confirmed=None):
                    if s.actor_type == "official" and s.review_status == "verified"
                    and s.signal_type in _ROUND_SIGNALS | {"shipping_started"}
                    and s.occurred_at and now - timedelta(days=1) <= s.occurred_at <= now), default=None)
-    return await apply_monitor_interval(session, product, minutes, now, reason=reason, trigger=trigger)
+    return await apply_monitor_interval(session, product, minutes, now, reason=reason, trigger=trigger, target=target)
 
 
 async def configure_product_monitor(

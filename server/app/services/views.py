@@ -4,7 +4,6 @@ from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer
 
 from app.communities import DEFAULT_COMMUNITY, get_community
 from app.models import (
@@ -65,7 +64,6 @@ async def events_to_out(
 
     evidence_rows = await session.execute(
         select(Evidence, RawContent, Source)
-        .options(defer(RawContent.raw_json))
         .join(RawContent, Evidence.raw_content_id == RawContent.id)
         .join(Source, RawContent.source_id == Source.id, isouter=True)
         .where(Evidence.event_id.in_(event_ids), RawContent.hidden.is_(False))
@@ -214,7 +212,6 @@ async def product_to_out(
     if evidence_rows is None:
         rows = await session.execute(
             select(Evidence, Event, RawContent, Source)
-            .options(defer(RawContent.raw_json))
             .join(Event, Evidence.event_id == Event.id)
             .join(RawContent, Evidence.raw_content_id == RawContent.id)
             .join(Source, RawContent.source_id == Source.id, isouter=True)
@@ -373,7 +370,6 @@ async def products_to_out(
     signals_by_product = await load_products_signal_data(session, product_ids)
     evidence_rows = list(await session.execute(
         select(Evidence, Event, RawContent, Source)
-        .options(defer(RawContent.raw_json))
         .join(Event, Evidence.event_id == Event.id)
         .join(RawContent, Evidence.raw_content_id == RawContent.id)
         .join(Source, RawContent.source_id == Source.id, isouter=True)

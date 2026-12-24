@@ -50,20 +50,22 @@ def content_body(title: str | None, text: str | None, media: list | None, extra:
 
 
 def content_fingerprint(content: NormalizedContent) -> str:
+    """基于规范化语义正文（标题/正文/归一媒体/截断标记）生成稳定指纹。
+
+    CDN 分片域名、协议头、作者展示名和链接参数等非内容展示噪声不改变指纹，
+    确保“正文未变 ⇒ content_hash 不变”成为底层不变量，不再引起下游重审与级联修补。
+    """
+    title, text, media, truncated = content_body(
+        content.title, content.text, content.media, content.extra
+    )
     stable = {
         "platform": content.platform,
         "content_type": content.content_type,
         "external_id": content.external_id,
-        "author": content.author.model_dump(mode="json", exclude={"identity"})
-        if content.author
-        else None,
-        "title": content.title,
-        "text": content.text,
-        "url": content.url,
-        "media": content.media,
+        "title": title,
+        "text": text,
+        "media": list(media),
+        "text_truncated": truncated,
     }
-    if content.platform == "x":
-        # 补全状态变化也需要新版本，重新审核先前只拿到片段的原帖。
-        stable["text_truncated"] = bool(content.extra.get("truncated"))
     canonical = json.dumps(stable, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

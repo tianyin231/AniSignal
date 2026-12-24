@@ -522,7 +522,7 @@ async def _tool_search_signals(session: AsyncSession, ctx: McpContext, args: dic
         for row in (
             await session.execute(
                 select(RawContent, Source.name, Source.identity, ContentVersion)
-                .options(defer(RawContent.raw_json), defer(ContentVersion.normalized_json))
+                .options(defer(ContentVersion.normalized_json))
                 .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
                 .outerjoin(Source, Source.id == RawContent.source_id)
                 .where(RawContent.id.in_(cand_ids))
@@ -564,7 +564,6 @@ async def _tool_get_content_detail(session: AsyncSession, ctx: McpContext, args:
     row = (
         await session.execute(
             select(RawContent, Source, ContentVersion)
-            .options(defer(RawContent.raw_json))
             .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
             .outerjoin(Source, Source.id == RawContent.source_id)
             .where(RawContent.id == content_id, RawContent.hidden.is_(False))
@@ -1182,7 +1181,6 @@ async def _format_keyword_watch_section(
             await session.execute(
                 select(RawContent, Source.name, ContentVersion)
                 .options(
-                    defer(RawContent.raw_json),
                     defer(ContentVersion.text),
                     defer(ContentVersion.normalized_json),
                 )

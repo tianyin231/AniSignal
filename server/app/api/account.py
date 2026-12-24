@@ -544,7 +544,7 @@ async def my_feed(
         for row in (
             await session.execute(
                 _join_latest(select(RawContent, Source, ContentVersion))
-                .options(defer(RawContent.raw_json), defer(Source.raw_json))
+                .options(defer(Source.raw_json))
                 .join(Source, RawContent.source_id == Source.id, isouter=True)
                 .where(RawContent.id.in_(page_ids))
             )

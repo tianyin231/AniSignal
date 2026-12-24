@@ -137,7 +137,7 @@ async def sync_product_signals(
     rows = list(
         await session.execute(
             select(Event, RawContent, Source, ContentVersion)
-            .options(defer(RawContent.raw_json), defer(ContentVersion.normalized_json))
+            .options(defer(ContentVersion.normalized_json))
             .join(Evidence, Evidence.event_id == Event.id)
             .join(RawContent, RawContent.id == Evidence.raw_content_id)
             .join(Source, Source.id == RawContent.source_id, isouter=True)
@@ -290,11 +290,40 @@ async def refresh_product_schedule(session: AsyncSession, product: Product) -> N
     await retime_product(session, product, rows, now, delivery_confirmed_at(rows, product.expected_ship_at, now))
 
 
+async def active_signal_evidences_by_product(
+    session: AsyncSession, product_ids: list[int]
+) -> dict[int, list[tuple[ProductSignal, ProductSignalEvidence]]]:
+    """一次批量查询多个商品的活跃有效信号与证据，消除 settle_product_monitors 的 N+1 查表。"""
+    if not product_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(ProductSignal, ProductSignalEvidence)
+            .join(ProductSignalEvidence, ProductSignalEvidence.signal_id == ProductSignal.id)
+            .join(RawContent, RawContent.id == ProductSignalEvidence.raw_content_id)
+            .join(Product, Product.id == ProductSignal.product_id)
+            .where(
+                ProductSignal.product_id.in_(product_ids),
+                ProductSignal.active.is_(True),
+                ProductSignal.community == Product.community,
+                RawContent.community == Product.community,
+                RawContent.hidden.is_(False),
+                ProductSignalEvidence.role != "excluded",
+            )
+            .order_by(ProductSignal.product_id, ProductSignal.occurred_at.desc(), ProductSignal.id.desc())
+            .execution_options(populate_existing=True)
+        )
+    ).all()
+    grouped: dict[int, list[tuple[ProductSignal, ProductSignalEvidence]]] = {pid: [] for pid in product_ids}
+    for signal, evidence in rows:
+        grouped.setdefault(signal.product_id, []).append((signal, evidence))
+    return grouped
+
+
 async def _active_signal_rows(session: AsyncSession, product_id: int) -> list[tuple]:
     return list(
         await session.execute(
             select(ProductSignal, ProductSignalEvidence, RawContent, Source)
-            .options(defer(RawContent.raw_json))
             .join(ProductSignalEvidence, ProductSignalEvidence.signal_id == ProductSignal.id)
             .join(RawContent, RawContent.id == ProductSignalEvidence.raw_content_id)
             .join(Product, Product.id == ProductSignal.product_id)
@@ -342,7 +371,6 @@ async def load_products_signal_data(
     rows = list(
         await session.execute(
             select(ProductSignal, ProductSignalEvidence, RawContent, Source, ProductSignal.product_id)
-            .options(defer(RawContent.raw_json))
             .join(ProductSignalEvidence, ProductSignalEvidence.signal_id == ProductSignal.id)
             .join(RawContent, RawContent.id == ProductSignalEvidence.raw_content_id)
             .join(Product, Product.id == ProductSignal.product_id)

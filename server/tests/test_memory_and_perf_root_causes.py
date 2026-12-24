@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
+import json
 from datetime import timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 
-from sqlalchemy import func, select
+import pytest
+import sqlalchemy as sa
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.exc import InvalidRequestError
+from sqlalchemy.orm import undefer
 
 from app.api import main as api_main
 from app.clock import utcnow
@@ -24,11 +30,14 @@ from app.models import (
     RawContent,
     Source,
 )
+from app.models.content import IMPORTED_SCORE_VERSION, extract_review_editorial_fields
 from app.parsers.vndb import parse_release
+from app.scheduler import loop as scheduler_loop
 from app.services import bot, bot_news, columns, fulfillment_review_sweep as sweep, news_editorial, retention, similarity
 from app.services.ai_news import pending_news_ids
 from app.services.ingest import ingest_items
 from app.services.memory import trim_process_memory
+from app.services.public_cache import LocalTTLCache
 from app.services.queue import LocalRedis
 from tests.factories import DYNAMIC_RAW
 from tests.test_news_editorial import add_news, configure, model
@@ -85,7 +94,7 @@ async def test_vndb_overlapping_targets_produce_stable_hash_and_no_re_review(ses
 
 
 async def test_non_content_hash_drift_syncs_review_and_grouping_without_requeue(session) -> None:
-    """仅 CDN 分片或非正文元数据变化更新 content_hash 时，同步推进审核与分组哈希，避免死循环重审。"""
+    """CDN 分片等非语义变化下规范化 content_hash 本身保持稳定；存量旧哈希升级也同步推进下游不触发重审。"""
     first = dict(
         DYNAMIC_RAW,
         id="dyn-hash-sync-1",
@@ -95,7 +104,7 @@ async def test_non_content_hash_drift_syncs_review_and_grouping_without_requeue(
     await ingest_items(session, "bilibili_dynamics", [first], community="ai")
     raw = await session.scalar(select(RawContent).where(RawContent.external_id == "dyn-hash-sync-1"))
     assert raw is not None
-    old_hash = raw.content_hash
+    canonical_hash = raw.content_hash
     raw.hidden = False
     session.add(
         ContentReview(
@@ -111,7 +120,7 @@ async def test_non_content_hash_drift_syncs_review_and_grouping_without_requeue(
                 "summary": "官方开源模型并附完整评测报告。",
                 "kind": "report",
                 "topics": ["AI"],
-                "content_hash": old_hash,
+                "content_hash": canonical_hash,
                 "content_version": 1,
             },
         )
@@ -120,7 +129,7 @@ async def test_non_content_hash_drift_syncs_review_and_grouping_without_requeue(
         NewsGrouping(
             raw_content_id=raw.id,
             content_version=1,
-            content_hash=old_hash,
+            content_hash=canonical_hash,
             review_key="rk-1",
             relation="new",
             prompt_version="p1",
@@ -128,16 +137,33 @@ async def test_non_content_hash_drift_syncs_review_and_grouping_without_requeue(
     )
     await session.commit()
 
+    # 1) 仅 CDN 分片变化时，规范化语义指纹完全不变，不写库也不重审。
     second = dict(first, pics=["https://i2.hdslb.com/bfs/new_dyn/demo.jpg"])
     stats = await ingest_items(session, "bilibili_dynamics", [second], community="ai")
     assert stats.items_new == 0 and stats.items_updated == 0
     await session.refresh(raw)
-    assert raw.content_hash != old_hash
+    assert raw.content_hash == canonical_hash
+    assert await pending_news_ids(session, community="ai") == []
 
+    # 2) 模拟升级前遗留的旧格式 content_hash：同正文再次入库平滑切到新指纹并同步下游，零重复审核。
+    legacy_hash = "legacy-pre-canonical-hash"
+    raw.content_hash = legacy_hash
     review = await session.get(ContentReview, raw.id)
     grouping = await session.get(NewsGrouping, raw.id)
-    assert review is not None and review.news["content_hash"] == raw.content_hash
-    assert grouping is not None and grouping.content_hash == raw.content_hash
+    assert review is not None and grouping is not None
+    review.news = {**review.news, "content_hash": legacy_hash}
+    grouping.content_hash = legacy_hash
+    await session.commit()
+
+    stats_legacy = await ingest_items(session, "bilibili_dynamics", [second], community="ai")
+    assert stats_legacy.items_new == 0 and stats_legacy.items_updated == 0
+    await session.refresh(raw)
+    await session.refresh(review)
+    await session.refresh(grouping)
+    assert raw.content_hash == canonical_hash
+    assert review.news["content_hash"] == canonical_hash
+    assert review.news_content_hash == canonical_hash
+    assert grouping.content_hash == canonical_hash
     assert await pending_news_ids(session, community="ai") == []
 
 
@@ -446,19 +472,161 @@ async def test_similarity_scopes_official_query_to_seed_community_and_window(ses
     assert other_comm.id not in captured_rows
 
 
-async def test_score_pending_news_preserves_review_updated_at_for_group_probe(session, monkeypatch) -> None:
-    """双轮评分落库后不应抬高 ContentReview.updated_at，防止已评分记录反复落入归组探针。"""
+async def test_native_editorial_columns_drive_pure_sql_probes_even_if_updated_at_newer(session, monkeypatch) -> None:
+    """评分落库后原生 news_review_key 与 news_score_version 精准同步，即使 updated_at 更新也不会回流归组探针。"""
     await configure(session)
     raw = await add_news(session, "score-ts-1", "Codex 新进展", hours=2, official=True)
     model(monkeypatch, "UNRELATED", score=82)
     assert (await news_editorial.group_pending_news(session))["grouped"] == 1
 
-    review_before = await session.get(ContentReview, raw.id)
-    assert review_before is not None
-    ts_before = review_before.updated_at
+    review = await session.get(ContentReview, raw.id)
+    grouping = await session.get(NewsGrouping, raw.id)
+    assert review is not None and grouping is not None
+    assert review.news_review_key == grouping.review_key
+    assert review.news_score_version is None
 
     assert (await news_editorial.score_pending_news(session))["scored"] == 1
-    await session.refresh(review_before)
-    assert review_before.updated_at == ts_before
-    assert "selection" in review_before.news
+    await session.refresh(review)
+    assert review.news_review_key == grouping.review_key
+    assert review.news_score_version is not None
+    # 即使人为把 updated_at 推到 grouping.updated_at 之后，纯 SQL 探针仍按原生列精确跳过。
+    review.updated_at = grouping.updated_at + timedelta(minutes=10)
+    await session.commit()
+
+    now = utcnow()
+    since, until = now - timedelta(days=30), now + timedelta(seconds=1)
+    assert await news_editorial._probe_pending_group_ids(session, since=since, until=until, community="ai") == []
+    assert await news_editorial._probe_pending_score_ids(session, since=since, until=until, community="ai") == []
+
+
+async def test_raw_content_raw_json_is_model_level_deferred_raiseload(session) -> None:
+    """RawContent.raw_json 模型级默认延迟且 raiseload，必须显式 undefer 才允许在 ORM 实例上读取。"""
+    raw = RawContent(
+        platform="bilibili",
+        content_type="dynamic",
+        external_id="defer-guard-1",
+        community="wuwa",
+        raw_json={"payload": "big"},
+    )
+    session.add(raw)
+    await session.commit()
+    session.expire_all()
+
+    loaded = await session.scalar(select(RawContent).where(RawContent.external_id == "defer-guard-1"))
+    assert loaded is not None
+    with pytest.raises(InvalidRequestError):
+        _ = loaded.raw_json
+
+    loaded_full = await session.scalar(
+        select(RawContent)
+        .options(undefer(RawContent.raw_json))
+        .where(RawContent.external_id == "defer-guard-1")
+    )
+    assert loaded_full is not None and loaded_full.raw_json == {"payload": "big"}
+
+
+def test_migration_0071_upgrade_backfill_idempotent_and_downgrade() -> None:
+    """Alembic 0071 迁移须兼容 SQLite，准确回填 news_review_key / news_score_version 并支持幂等升级与降级。"""
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "0071_content_review_editorial_columns.py"
+    spec = importlib.util.spec_from_file_location("mig_0071", path)
+    assert spec and spec.loader
+    mig = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mig)
+
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(
+            sa.text(
+                "CREATE TABLE content_reviews ("
+                "raw_content_id INTEGER PRIMARY KEY, "
+                "news JSON, "
+                "news_newsworthy BOOLEAN, "
+                "news_content_hash VARCHAR(64), "
+                "news_content_version INTEGER)"
+            )
+        )
+        scored_news = {
+            "newsworthy": True,
+            "headline": "标题",
+            "summary": "摘要",
+            "kind": "report",
+            "topics": ["AI"],
+            "selection": {"prompt_version": "score-v2", "scores": [80, 82]},
+        }
+        imported_news = {
+            "newsworthy": True,
+            "headline": "旧导入",
+            "summary": "旧摘要",
+            "kind": "report",
+            "topics": ["AI"],
+            "imported_publication": {"selected": True, "score": 88},
+        }
+        conn.execute(
+            sa.text("INSERT INTO content_reviews (raw_content_id, news) VALUES (:id, :news)"),
+            [
+                {"id": 1, "news": json.dumps(scored_news, ensure_ascii=False)},
+                {"id": 2, "news": json.dumps(imported_news, ensure_ascii=False)},
+                {"id": 3, "news": None},
+            ],
+        )
+
+        ctx = MigrationContext.configure(conn)
+        with Operations.context(ctx):
+            mig.upgrade()
+            mig.upgrade()  # 幂等重跑
+
+        fetched = conn.execute(
+            sa.text("SELECT raw_content_id, news_review_key, news_score_version FROM content_reviews")
+        ).fetchall()
+        rows = {r[0]: (r[1], r[2]) for r in fetched}
+        assert rows[1] == extract_review_editorial_fields(scored_news)
+        assert rows[2] == (extract_review_editorial_fields(imported_news)[0], IMPORTED_SCORE_VERSION)
+        assert rows[3] == (None, None)
+
+        with Operations.context(ctx):
+            mig.downgrade()
+        cols = {col["name"] for col in sa.inspect(conn).get_columns("content_reviews")}
+        assert "news_review_key" not in cols and "news_score_version" not in cols
+
+
+async def test_scheduler_bucket_helper_and_local_ttl_cache() -> None:
+    """调度器独立桶去重不依赖 worker keep_result；LocalTTLCache 具备有界淘汰与过期失效能力。"""
+
+    class _BucketRedis:
+        def __init__(self) -> None:
+            self.keys: dict[str, str] = {}
+            self.enqueued: list[tuple[str, dict]] = []
+
+        async def get(self, key: str):
+            return self.keys.get(key)
+
+        async def set(self, key: str, value: str, **_):
+            self.keys[key] = value
+            return True
+
+        async def enqueue_job(self, name: str, **kwargs):
+            self.enqueued.append((name, kwargs))
+            return type("Job", (), {"job_id": kwargs.get("_job_id")})()
+
+    redis = _BucketRedis()
+    first = await scheduler_loop._enqueue_bucket_job(
+        redis, "brief_pending_contents", job_id="brief:1", bucket_key="k:brief:1", queue_name="ai"
+    )
+    second = await scheduler_loop._enqueue_bucket_job(
+        redis, "brief_pending_contents", job_id="brief:1", bucket_key="k:brief:1", queue_name="ai"
+    )
+    assert first is True and second is False
+    assert len(redis.enqueued) == 1
+
+    cache = LocalTTLCache(ttl_seconds=60.0, max_entries=2)
+    cache.set("a", 1)
+    cache.set("b", 2)
+    cache.set("c", 3)
+    assert len(cache) == 2 and cache.get("a") is None and cache.get("c") == 3
+    cache.set("expired", 9, ttl_seconds=0.0)
+    assert cache.get("expired") is None
+
 

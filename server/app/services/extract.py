@@ -185,7 +185,7 @@ async def extract_entities(session: AsyncSession, content_id: int, *, notify: bo
     """抽取单条官方内容的日程与兑换码；完成后置 extracted_at。"""
     row = await session.execute(
         select(RawContent, ContentVersion, Source.identity)
-        .options(defer(RawContent.raw_json), defer(ContentVersion.normalized_json))
+        .options(defer(ContentVersion.normalized_json))
         .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
         .join(Source, RawContent.source_id == Source.id, isouter=True)
         .where(RawContent.id == content_id)

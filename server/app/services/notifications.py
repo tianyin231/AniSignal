@@ -246,7 +246,7 @@ async def load_candidates(
             for row in (
                 await session.execute(
                     select(RawContent, ContentVersion, Source, ContentTranslation)
-                    .options(defer(RawContent.raw_json), defer(Source.raw_json))
+                    .options(defer(Source.raw_json))
                     .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
                     .join(Source, RawContent.source_id == Source.id, isouter=True)
                     .join(ContentTranslation, ContentTranslation.raw_content_id == RawContent.id, isouter=True)

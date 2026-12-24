@@ -177,8 +177,9 @@ async def test_youtube_existing_other_community_content_is_not_updated(session, 
     result = await collect_module.run_collection(_FakeRedis(), target.id)
     run = await session.get(CollectRun, result["run_id"])
     raw = await session.scalar(select(RawContent))
+    stored_raw_json = await session.scalar(select(RawContent.raw_json).where(RawContent.id == raw.id))
     assert run.items_fetched == 1 and run.items_filtered == 1 and run.items_updated == 0
-    assert raw.community == "wuwa" and raw.raw_json["title"] == old["title"]
+    assert raw.community == "wuwa" and stored_raw_json["title"] == old["title"]
 
 
 async def test_merch_collection_filters_foreign_game_and_preserves_official_identity(session, patched_collect, monkeypatch):
@@ -640,7 +641,8 @@ async def test_backfill_empty_draw_dynamics(session):
         select(RawContent).where(RawContent.external_id == "1241836553225896086")
     )
     assert raw is not None
-    author_mid_before = raw.raw_json.get("author_mid")
+    stored_raw_json = await session.scalar(select(RawContent.raw_json).where(RawContent.id == raw.id))
+    author_mid_before = stored_raw_json.get("author_mid")
 
     class StubCollector:
         async def _fetch_draw_detail(self, dynamic_id):

@@ -145,7 +145,8 @@ async def test_news_sorted_by_publication_and_filters_are_literal(client, sessio
 async def test_changed_content_requires_fresh_summary(client, session, monkeypatch):
     raw = await add_video(session)
     await review(session, monkeypatch, [raw.id])
-    item = dict(raw.raw_json, description="更正：此前消息不实，尚未开始测试。")
+    raw_json = await session.scalar(select(RawContent.raw_json).where(RawContent.id == raw.id))
+    item = dict(raw_json, description="更正：此前消息不实，尚未开始测试。")
     await ingest_items(session, "bilibili_search", [item], community="ai")
     assert raw.hidden is True
     assert raw.id in await pending_news_ids(session)

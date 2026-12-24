@@ -7,7 +7,6 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer
 
 from app.api.public import (
     COMMUNITY_AGGREGATE_QUERY,
@@ -123,7 +122,6 @@ async def feed_overview(
             for row in (
                 await session.execute(
                     select(RawContent, Source.name, ContentVersion)
-                    .options(defer(RawContent.raw_json))
                     .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
                     .outerjoin(Source, Source.id == RawContent.source_id)
                     .where(RawContent.id.in_(ids))

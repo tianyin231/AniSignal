@@ -189,7 +189,7 @@ async def brief_content(session: AsyncSession, content_id: int, *, force: bool =
     row = (
         await session.execute(
             select(RawContent, ContentVersion, Source)
-            .options(defer(RawContent.raw_json), defer(Source.raw_json))
+            .options(defer(Source.raw_json))
             .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
             .outerjoin(Source, Source.id == RawContent.source_id)
             .where(RawContent.id == content_id, RawContent.hidden.is_(False))

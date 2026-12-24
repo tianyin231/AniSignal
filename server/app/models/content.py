@@ -25,6 +25,7 @@ from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from app.clock import utcnow
 from app.models.base import Base, DEFAULT_COMMUNITY
 from app.release_tags import release_tag
+from app.schemas.ids import json_fingerprint
 
 
 class RawContent(Base):
@@ -53,8 +54,10 @@ class RawContent(Base):
     last_seen_at: Mapped[datetime] = mapped_column(
         DateTime, default=utcnow, onupdate=utcnow
     )
-    # 原始响应，只增不改（设计铁律：原始数据不可覆盖）
-    raw_json: Mapped[dict | None] = mapped_column(JSON)
+    # 原始响应，只增不改（设计铁律：原始数据不可覆盖）。
+    # 模型级默认延迟加载并禁止隐式回表（raiseload）：全站仅重解析与空动态回填显式 undefer，
+    # 从底层杜绝任何查询意外拉取百 KB 级原始 JSON 撑爆数据库流量与进程内存。
+    raw_json: Mapped[dict | None] = mapped_column(JSON, deferred=True, deferred_raiseload=True)
     # 标准化内容的稳定指纹（不含指标），变化才产生新 ContentVersion
     content_hash: Mapped[str | None] = mapped_column(String(64))
     # 命中关键词溯源（采集目标关键词 + 命中的共现词，多个共同命中一起记录）
@@ -276,12 +279,17 @@ class ContentReview(Base):
     news_newsworthy: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
     news_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
     news_content_version: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
+    news_review_key: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+    news_score_version: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
     model: Mapped[str] = mapped_column(String(64))
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
+IMPORTED_SCORE_VERSION = "imported"
+
+
 def extract_review_news_fields(news: dict | None) -> tuple[bool | None, str | None, int | None]:
-    """从 ContentReview.news JSON 中提取原生索引列（供 ORM 事件与 Alembic 回填共用）。"""
+    """从 ContentReview.news JSON 中提取原生索引列（供 ORM 事件与 Alembic 0070 回填共用）。"""
     if not isinstance(news, dict):
         return None, None, None
     nw = news.get("newsworthy")
@@ -293,11 +301,29 @@ def extract_review_news_fields(news: dict | None) -> tuple[bool | None, str | No
     return newsworthy, content_hash, content_version
 
 
+def extract_review_editorial_fields(news: dict | None) -> tuple[str | None, str | None]:
+    """提取资讯编辑流所需的审阅语义指纹（不含 selection）与评分状态版本（供 ORM 与 Alembic 0071 共用）。"""
+    if not isinstance(news, dict) or not news:
+        return None, None
+    identity = {k: v for k, v in news.items() if k != "selection"}
+    review_key = json_fingerprint(identity)
+    if isinstance(news.get("imported_publication"), dict):
+        score_version: str | None = IMPORTED_SCORE_VERSION
+    else:
+        selection = news.get("selection")
+        pv = selection.get("prompt_version") if isinstance(selection, dict) else None
+        score_version = pv if isinstance(pv, str) and len(pv) <= 64 else None
+    return review_key, score_version
+
+
 @event.listens_for(ContentReview, "before_insert")
 @event.listens_for(ContentReview, "before_update")
 def _sync_review_news_fields(_mapper, _connection, target: ContentReview) -> None:
     target.news_newsworthy, target.news_content_hash, target.news_content_version = (
         extract_review_news_fields(target.news)
+    )
+    target.news_review_key, target.news_score_version = (
+        extract_review_editorial_fields(target.news)
     )
 
 

@@ -569,7 +569,6 @@ async def summarize_event(
             await session.execute(
                 select(RawContent, ContentVersion, Evidence, Source)
                 .options(
-                    defer(RawContent.raw_json),
                     defer(Source.raw_json),
                     defer(ContentVersion.normalized_json),
                 )
@@ -764,7 +763,6 @@ async def assess_product_stage(session: AsyncSession, product_id: int) -> dict:
                 await session.execute(
                     select(RawContent, ContentVersion, Event, Source)
                     .options(
-                        defer(RawContent.raw_json),
                         defer(Source.raw_json),
                         defer(ContentVersion.normalized_json),
                     )

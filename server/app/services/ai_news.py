@@ -196,7 +196,6 @@ async def approved_news_query(
         # 旧引擎已公开、但已退出资讯池的文章仍保留详情；不进入列表或机器人候选。
         approved = or_(approved, news["imported_publication"]["visibility"].as_string() == "public")
     defer_opts = [
-        defer(RawContent.raw_json),
         defer(ContentVersion.normalized_json),
         defer(ContentReview.links),
         defer(ContentReview.fulfillment),
@@ -361,7 +360,6 @@ async def raw_news_feed(
             await session.execute(
                 select(RawContent, ContentVersion, Source, ContentReview)
                 .options(
-                    defer(RawContent.raw_json),
                     defer(Source.raw_json),
                     defer(ContentReview.links),
                     defer(ContentReview.fulfillment),

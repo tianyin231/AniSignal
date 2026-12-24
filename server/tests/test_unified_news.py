@@ -64,7 +64,7 @@ async def test_import_reuses_existing_raw_and_does_not_repeat_history(session, s
     session.add(ContentVersion(raw_content_id=42, version=2, title="Original title", text="Original text", normalized_json={}))
     await session.commit()
     await import_news(session, snapshot)
-    assert (await session.get(RawContent, 42)).raw_json == {"immutable": True}
+    assert await session.scalar(select(RawContent.raw_json).where(RawContent.id == 42)) == {"immutable": True}
     assert await session.scalar(select(func.count(ContentVersion.id)).where(ContentVersion.raw_content_id == 42)) == 1
     alias = await session.get(NewsArchive, ("article", "as-42"))
     assert alias.raw_content_id == 42 and alias.payload["content_version"] == 2

@@ -596,7 +596,7 @@ async def extract_community_codes(
     pair = (
         await session.execute(
             select(RawContent, ContentVersion, Source.identity)
-            .options(defer(RawContent.raw_json), defer(ContentVersion.normalized_json))
+            .options(defer(ContentVersion.normalized_json))
             .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
             .join(Source, RawContent.source_id == Source.id, isouter=True)
             .where(RawContent.id == content_id)

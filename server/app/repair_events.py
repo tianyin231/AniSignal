@@ -8,7 +8,6 @@ from dataclasses import asdict
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer
 
 from app.clock import utcnow
 from app.communities import COMMUNITIES, sync_communities
@@ -65,7 +64,6 @@ async def _move_videos(session: AsyncSession, games: set[str]) -> dict[int, str]
         select(RawContent, Source.external_id, ContentVersion)
         .join(Source, Source.id == RawContent.source_id)
         .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
-        .options(defer(RawContent.raw_json))
         .where(
             RawContent.platform == "bilibili", RawContent.content_type == "video",
             RawContent.hidden.is_(False), RawContent.community.in_(games),

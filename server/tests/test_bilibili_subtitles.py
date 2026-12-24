@@ -4,6 +4,7 @@ from datetime import timedelta
 
 import httpx
 import pytest
+from sqlalchemy import select
 
 from app.clock import utcnow
 from app.collectors import bilibili_subtitles as subs
@@ -73,7 +74,8 @@ async def test_subtitles_admin_only(client, session, admin_headers, platform):
     }
     assert requests[-1].url.path == "/author"
     await session.refresh(raw)
-    assert raw.raw_json == {"original": True} and raw.latest_version_id is None
+    stored_raw_json = await session.scalar(select(RawContent.raw_json).where(RawContent.id == raw.id))
+    assert stored_raw_json == {"original": True} and raw.latest_version_id is None
     raw.platform = "youtube"
     await session.commit()
     assert (await client.post(path, headers=admin_headers)).status_code == 400

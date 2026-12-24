@@ -3,10 +3,17 @@
 #   api：数据库自动迁移 + FastAPI 单进程（仅内部网络暴露 :8000）
 #   web：Nuxt 4 Nitro SSR 单进程（运行时反代 http://api:8000，默认仅监听宿主机 127.0.0.1:8090）
 #   collector：调度器 + 采集 worker；水平扩容可执行 --scale collector=N
+x-logging: &bounded_logs
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   mysql:
     image: mysql:8.4
     restart: unless-stopped
+    logging: *bounded_logs
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请在 .env 中设置随机数据库密码}
       MYSQL_DATABASE: anisignal
@@ -17,6 +24,7 @@ services:
       - --collation-server=utf8mb4_unicode_ci
     volumes:
       - ${DATA_DIR:-./data}/mysql:/var/lib/mysql
+      - ./deploy/mysql/lowmem.cnf:/etc/mysql/conf.d/lowmem.cnf:ro
     healthcheck:
       test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h 127.0.0.1 --protocol=tcp -uroot --silent"]
       interval: 5s
@@ -26,6 +34,8 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    logging: *bounded_logs
+    command: ["redis-server", "--maxmemory", "48mb", "--maxmemory-policy", "volatile-lru"]
     volumes:
       - ${DATA_DIR:-./data}/redis:/data
     healthcheck:
@@ -39,11 +49,7 @@ services:
     build: .
     init: true
     restart: unless-stopped
-    logging: &bounded_logs
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+    logging: *bounded_logs
     command: ["bash", "/app/deploy/start-api.sh"]
     env_file: &app_env_file
       - path: .env

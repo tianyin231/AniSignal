@@ -347,7 +347,7 @@ async def get_trending_editions_view(
         for row in (
             await session.execute(
                 select(RawContent, ContentVersion)
-                .options(defer(RawContent.raw_json), defer(ContentVersion.text))
+                .options(defer(ContentVersion.text))
                 .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
                 .where(RawContent.id.in_(release_ids))
             )

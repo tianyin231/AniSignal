@@ -11,6 +11,7 @@ from urllib.parse import urljoin, urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import undefer
 
 from app.clock import utcnow
 from app.models import ContentVersion, Product, RawContent, Source
@@ -122,10 +123,15 @@ async def backfill_product_images(
     updated = 0
     for product_id in [product.id for product in pending]:
         product = await session.get(Product, product_id, populate_existing=True)
-        raw = await session.scalar(select(RawContent).join(Source, Source.id == RawContent.source_id).where(
-            RawContent.id == product.discovery["raw_content_id"], RawContent.community == product.community,
-            RawContent.hidden.is_(False), Source.identity == "official",
-        ))
+        raw = await session.scalar(
+            select(RawContent)
+            .options(undefer(RawContent.raw_json))
+            .join(Source, Source.id == RawContent.source_id)
+            .where(
+                RawContent.id == product.discovery["raw_content_id"], RawContent.community == product.community,
+                RawContent.hidden.is_(False), Source.identity == "official",
+            )
+        )
         usage, started, status = None, time.monotonic(), "ok"
         retry_at = now + timedelta(days=1)
         try:

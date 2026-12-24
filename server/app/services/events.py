@@ -164,7 +164,7 @@ async def load_classified_contents(
             where_clauses.append(time_cond)
     rows = await session.execute(
         select(RawContent, ContentVersion, Source)
-        .options(defer(RawContent.raw_json), defer(ContentVersion.normalized_json), defer(Source.raw_json))
+        .options(defer(ContentVersion.normalized_json), defer(Source.raw_json))
         .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
         .join(Source, RawContent.source_id == Source.id, isouter=True)
         .where(*where_clauses)
@@ -508,7 +508,6 @@ async def _backfill_facts(
     rows = await session.execute(
         select(RawContent, Evidence)
         # facts 只用日期、平台和数量；不读取原始 JSON，也不依赖证据顺序。
-        .options(defer(RawContent.raw_json))
         .join(Evidence, Evidence.raw_content_id == RawContent.id)
         .where(Evidence.event_id.in_([e.id for e in missing]))
     )
