@@ -235,3 +235,14 @@ def test_no_unused_top_level_imports() -> None:
     test_violations = _check_unused_top_level_imports(test_files, SERVER_TESTS_DIR.parent)
     violations = app_violations + test_violations
     assert not violations, "检测到未使用的顶层导入：\n" + "\n".join(violations)
+
+
+def test_no_mysql_incompatible_nulls_order_clause() -> None:
+    """MySQL 8.4 不支持 ORDER BY ... NULLS FIRST/LAST，统一用 col.is_not(None).asc()/desc() 表达。"""
+    violations: list[str] = []
+    for py_file, _lines, tree in _parsed_app_files():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr in {"nullsfirst", "nullslast", "nulls_first", "nulls_last"}:
+                rel = py_file.relative_to(SERVER_APP_DIR.parent)
+                violations.append(f"{rel}:{node.lineno} uses .{node.attr}()")
+    assert not violations, "检测到不兼容 MySQL 8.4 的排序方法：\n" + "\n".join(violations)

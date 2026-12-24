@@ -1087,7 +1087,11 @@ async def run_intent_evaluation_sweep(
                 User.status == "active",
                 User.is_verified.is_(True),
             )
-            .order_by(UserIntent.last_evaluated_at.asc().nullsfirst(), UserIntent.id.asc())
+            .order_by(
+                UserIntent.last_evaluated_at.is_not(None).asc(),
+                UserIntent.last_evaluated_at.asc(),
+                UserIntent.id.asc(),
+            )
             .limit(limit_intents)
         )
     )

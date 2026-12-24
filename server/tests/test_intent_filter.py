@@ -491,6 +491,24 @@ async def test_intent_sweep_advances_cursor_and_dispatches_email_and_webhook(ses
     assert stats_again["emails"] == 0
 
 
+def test_intent_sweep_order_compiles_for_mysql():
+    """确保轮询查询编译到 MySQL 8.4 方言时不包含 NULLS FIRST/LAST。"""
+    from sqlalchemy.dialects import mysql
+
+    stmt = (
+        select(UserIntent)
+        .where(UserIntent.enabled.is_(True))
+        .order_by(
+            UserIntent.last_evaluated_at.is_not(None).asc(),
+            UserIntent.last_evaluated_at.asc(),
+            UserIntent.id.asc(),
+        )
+    )
+    compiled = str(stmt.compile(dialect=mysql.dialect()))
+    assert "NULLS FIRST" not in compiled.upper()
+    assert "NULLS LAST" not in compiled.upper()
+
+
 @pytest.mark.asyncio
 async def test_custom_feed_intent_prompt_filter_and_api(client, session):
     user, cookies = await _make_user(session, "custom-intent@example.com")
