@@ -24,12 +24,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.clock import utcnow
 from app.communities import COMMUNITIES, get_community
 from app.config import get_settings
+from app.models.bot import BotClient, BotTarget
 from app.models.content import ContentBrief, ContentReview, ContentVersion, RawContent
 from app.models.intent import UserIntent, UserIntentMatch
 from app.models.source import Source
 from app.models.user import NotificationDelivery, User, UserWebhook
 from app.services.account_limits import QUOTA_EXHAUSTED, claim_notification, reserve_email
 from app.services.ai import ai_available, check_ai_budget, get_ai_config, run_tracked_chat
+from app.services.bot_push import create_delivery
 from app.services.email_templates import document
 from app.services.mailer import send_email
 from app.services.notifications import _plain, _safe_url, beijing_today
@@ -1013,14 +1015,143 @@ async def _send_intent_webhooks_one(
     return sent_count
 
 
+async def list_user_bot_targets(session: AsyncSession, user_id: int) -> list[dict]:
+    """列出当前用户已绑定且启用的 QQ 机器人会话，供前端按意图逐个勾选推送。"""
+    rows = (
+        await session.execute(
+            select(BotTarget, BotClient.name.label("client_name"))
+            .join(BotClient, BotClient.id == BotTarget.client_id)
+            .where(
+                BotClient.user_id == user_id,
+                BotClient.enabled.is_(True),
+                BotTarget.enabled.is_(True),
+            )
+            .order_by(BotTarget.id.asc())
+        )
+    ).all()
+    items: list[dict] = []
+    for target, client_name in rows:
+        if (target.config or {}).get("_plugin_configured") is False:
+            continue
+        items.append({
+            "id": target.id,
+            "name": target.name,
+            "client_name": client_name,
+            "chat_type": "group" if ":GroupMessage:" in (target.umo or "") else "private",
+        })
+    return items
+
+
+async def validate_user_bot_target_ids(
+    session: AsyncSession,
+    user_id: int,
+    raw_ids: list[int] | None,
+) -> list[int]:
+    """校验传入的机器人会话 ID 全部归属于当前账号的有效接入，杜绝跨账号越权绑定。"""
+    if not raw_ids:
+        return []
+    cleaned = list(dict.fromkeys(int(tid) for tid in raw_ids if type(tid) is int and tid > 0))
+    if not cleaned:
+        return []
+    allowed = set(
+        await session.scalars(
+            select(BotTarget.id)
+            .join(BotClient, BotClient.id == BotTarget.client_id)
+            .where(
+                BotClient.user_id == user_id,
+                BotClient.enabled.is_(True),
+                BotTarget.id.in_(cleaned),
+            )
+        )
+    )
+    if any(tid not in allowed for tid in cleaned):
+        raise ValueError("包含无效或不属于当前账号的机器人会话")
+    return cleaned
+
+
+def _format_intent_bot_payload(intent: UserIntent, card: dict) -> tuple[str, dict]:
+    title = _plain(card["title"])[:140]
+    reason = _plain(card["reason"])[:180]
+    source_name = _plain(card["source_name"])[:64]
+    comm_label = _plain(card["community_label"])[:32]
+    quote = _plain(card.get("evidence_quote") or "")[:120]
+    url = _safe_url(card.get("url")) or ""
+    pub = card.get("published_at") or card.get("collected_at")
+    pub_iso = pub.isoformat() if isinstance(pub, datetime) else None
+
+    lines = [
+        f"【语义命中 · {intent.name}】",
+        f"[{comm_label}] {title}",
+        f"命中理由：{reason}",
+    ]
+    if quote:
+        lines.append(f"原文依据：「{quote}」")
+    lines.append(f"来源：{source_name}")
+    if url:
+        lines.append(url)
+    body = "\n".join(lines)
+
+    summary_line = f"命中理由：{reason}" + (f"（依据：「{quote}」）" if quote else "")
+    brief = {
+        "mode": "intent",
+        "title": f"语义命中 · {intent.name}",
+        "intent_id": intent.id,
+        "intent_name": intent.name,
+        "items": [
+            {
+                "id": card["id"],
+                "content_ids": [card["id"]],
+                "intent_id": intent.id,
+                "community": card["community"],
+                "title": title,
+                "summary": summary_line,
+                "source": source_name,
+                "url": url,
+                "published_at": pub_iso,
+                "sources": [
+                    {
+                        "id": card["id"],
+                        "content_ids": [card["id"]],
+                        "title": title,
+                        "text": _plain(card.get("summary") or "")[:360] or reason,
+                        "source": source_name,
+                        "url": url,
+                        "published_at": pub_iso,
+                    }
+                ],
+            }
+        ],
+    }
+    return body, brief
+
+
+async def _enqueue_intent_bot_deliveries(
+    session: AsyncSession,
+    intent: UserIntent,
+    match: UserIntentMatch,
+    card: dict,
+    targets: list[BotTarget],
+) -> int:
+    if not targets:
+        return 0
+    body, brief = _format_intent_bot_payload(intent, card)
+    queued = 0
+    for target in targets:
+        dedupe_key = f"intent:{intent.id}:raw:{match.raw_content_id}:target:{target.id}"
+        row = await create_delivery(session, target, "intent", body, dedupe_key, brief=brief)
+        if row is not None:
+            queued += 1
+    return queued
+
+
 async def _dispatch_intent_notifications(
     session: AsyncSession,
     user: User,
     intent: UserIntent,
     new_strong: list[tuple[UserIntentMatch, dict]],
 ) -> dict[str, int]:
-    """为本轮强命中发送可选邮件与 Webhook 通知，受单意图每日上限与账号总配额双重保护。"""
-    result = {"emails": 0, "webhooks": 0}
+    """为本轮强命中发送可选邮件、Webhook 与绑定 QQ 机器人会话通知，受单意图每日上限保护。"""
+    result = {"emails": 0, "webhooks": 0, "bot": 0}
     if not intent.push_enabled or not new_strong:
         return result
     bj_now = utcnow() + timedelta(hours=8)
@@ -1048,8 +1179,25 @@ async def _dispatch_intent_notifications(
             )
         )
     )
+    selected_bot_ids = [int(tid) for tid in (intent.bot_target_ids or []) if isinstance(tid, int) and tid > 0]
+    bot_targets: list[BotTarget] = []
+    if selected_bot_ids:
+        raw_targets = list(
+            await session.scalars(
+                select(BotTarget)
+                .join(BotClient, BotClient.id == BotTarget.client_id)
+                .where(
+                    BotClient.user_id == user.id,
+                    BotClient.enabled.is_(True),
+                    BotTarget.enabled.is_(True),
+                    BotTarget.id.in_(selected_bot_ids),
+                )
+            )
+        )
+        bot_targets = [t for t in raw_targets if (t.config or {}).get("_plugin_configured") is not False]
+
     want_email = bool(user.notification_enabled)
-    if not want_email and not webhooks:
+    if not want_email and not webhooks and not bot_targets:
         return result
 
     for match, card in new_strong[:remaining]:
@@ -1060,6 +1208,10 @@ async def _dispatch_intent_notifications(
         wh_sent = await _send_intent_webhooks_one(session, user, intent, match, card, webhooks)
         if wh_sent:
             result["webhooks"] += wh_sent
+            sent_any = True
+        bot_queued = await _enqueue_intent_bot_deliveries(session, intent, match, card, bot_targets)
+        if bot_queued:
+            result["bot"] += bot_queued
             sent_any = True
         if sent_any:
             row = await session.get(UserIntentMatch, match.id, populate_existing=True)
@@ -1076,7 +1228,7 @@ async def run_intent_evaluation_sweep(
     chat_fn=None,
 ) -> dict:
     """定时评估已启用的用户语义意图，增量写入命中并触发可选推送。"""
-    stats = {"intents": 0, "evaluated_cards": 0, "strong": 0, "weak": 0, "emails": 0, "webhooks": 0}
+    stats = {"intents": 0, "evaluated_cards": 0, "strong": 0, "weak": 0, "emails": 0, "webhooks": 0, "bot": 0}
     max_raw_id = await session.scalar(select(func.max(RawContent.id))) or 0
     intent_rows = list(
         await session.scalars(
@@ -1157,6 +1309,7 @@ async def run_intent_evaluation_sweep(
             sent = await _dispatch_intent_notifications(session, user, intent, new_strong)
             stats["emails"] += sent["emails"]
             stats["webhooks"] += sent["webhooks"]
+            stats["bot"] += sent["bot"]
 
     return stats
 

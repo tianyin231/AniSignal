@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import select
 
 from app.clock import utcnow
+from app.models.bot import BotDelivery, BotTarget
 from app.models.content import AiUsage, ContentReview, ContentVersion, RawContent
 from app.models.custom_feed import CustomFeed, CustomFeedItem, CustomFeedSource, CustomSourceItem
 from app.models.enums import ContentType, Platform
@@ -619,4 +620,210 @@ def test_alembic_0072_upgrade_and_downgrade(tmp_path):
             mod.downgrade()
             assert "user_intents" not in inspect(conn).get_table_names()
             assert "user_intent_matches" not in inspect(conn).get_table_names()
+    eng.dispose()
+
+
+@pytest.mark.asyncio
+async def test_intent_qq_bot_target_binding_outbox_claim_and_detail(client, session):
+    """验证语义意图绑定 QQ 机器人会话、防越权校验、outbox 领取、退订自动取消与详情展开。"""
+    from app.services.bot_clients import create_user_client
+
+    user_a, headers_a = await _make_user(session, "bot-a@example.com")
+    user_b, _headers_b = await _make_user(session, "bot-b@example.com")
+    await _enable_mock_ai(session)
+
+    client_a, token_a = await create_user_client(session, user_a, "我的 QQ 机器人")
+    client_b, _token_b = await create_user_client(session, user_b, "他人机器人")
+    target_a = BotTarget(
+        client_id=client_a.id,
+        name="我的私聊",
+        umo="qq:FriendMessage:10001",
+        enabled=True,
+        managed_by_plugin=True,
+        config={
+            "delivery_mode": "astrbot",
+            "community": "wuwa",
+            "updates_enabled": False,
+            "quiet_start": 0,
+            "quiet_end": 0,
+            "tools": ["digest", "news"],
+        },
+    )
+    target_b = BotTarget(
+        client_id=client_b.id,
+        name="他人的群",
+        umo="qq:GroupMessage:20002",
+        enabled=True,
+        managed_by_plugin=True,
+        config={"delivery_mode": "astrbot", "quiet_start": 0, "quiet_end": 0},
+    )
+    session.add_all([target_a, target_b])
+    await session.commit()
+
+    # 1. GET /api/account/intents 只返回本人绑定的启用机器人会话
+    list_resp = await client.get("/api/account/intents", headers=headers_a)
+    assert list_resp.status_code == 200
+    bot_targets = list_resp.json()["bot_targets"]
+    assert len(bot_targets) == 1
+    assert bot_targets[0]["id"] == target_a.id
+    assert bot_targets[0]["chat_type"] == "private"
+
+    # 2. 尝试绑定他人的机器人会话 -> 400 拦截
+    bad_create = await client.post(
+        "/api/account/intents",
+        headers=headers_a,
+        json={"prompt": "关注大模型 API 降价", "bot_target_ids": [target_b.id], "backfill_24h": False},
+    )
+    assert bad_create.status_code == 400
+
+    # 3. 绑定本人会话并执行轮询 -> 写入 BotDelivery(kind="intent")
+    old_raw = await _seed_content(session, external_id="bot-old-0", title="历史内容", text="占位")
+    create_resp = await client.post(
+        "/api/account/intents",
+        headers=headers_a,
+        json={
+            "name": "AI 降价快报",
+            "prompt": "关注大模型 API 降价通知",
+            "communities": ["ai"],
+            "compiled_spec": {
+                "summary": "AI 降价",
+                "recall_mode": "broad",
+                "recall_terms": ["API", "降价"],
+                "exclude_terms": [],
+                "positive_criteria": ["API 降价"],
+                "negative_criteria": [],
+                "compiled_with_ai": True,
+            },
+            "push_enabled": True,
+            "bot_target_ids": [target_a.id],
+            "backfill_24h": False,
+        },
+    )
+    assert create_resp.status_code == 201
+    intent_id = create_resp.json()["id"]
+    assert create_resp.json()["bot_target_ids"] == [target_a.id]
+
+    new_raw = await _seed_content(
+        session,
+        external_id="bot-ai-price-1",
+        title="某大厂宣布主力模型 API 降价 50%",
+        text="输入与输出价格即日起统一下调 50%。",
+        community="ai",
+    )
+
+    async def fake_judge(_cfg, _system, _user, **_kwargs):
+        return (
+            json.dumps(
+                {
+                    "results": [
+                        {"id": new_raw.id, "match": "strong", "confidence": 96, "reason": "主力模型 API 降价 50%", "quote": "下调 50%"}
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            {"prompt_tokens": 120, "completion_tokens": 50},
+        )
+
+    assert old_raw.id < new_raw.id
+    stats = await run_intent_evaluation_sweep(session, chat_fn=fake_judge)
+    assert stats["bot"] == 1
+
+    # 4. 机器人插件通过标准 /api/bot/outbox/claim 原生领取（无需插件更新、也不要求该会话订阅 ai 分区或开 updates_enabled）
+    claim_resp = await client.post(
+        "/api/bot/outbox/claim",
+        headers={"X-Bot-Key": token_a},
+        json={"version": "1.0.0"},
+    )
+    assert claim_resp.status_code == 200
+    claimed = claim_resp.json()["delivery"]
+    assert claimed is not None
+    assert claimed["kind"] == "intent"
+    assert "【语义命中 · AI 降价快报】" in claimed["body"]
+    assert "主力模型 API 降价 50%" in claimed["body"]
+
+    # 标记已接收后，/api/bot/detail (/展开 1) 可正常读取原文详情
+    delivery_row = await session.get(BotDelivery, claimed["id"], populate_existing=True)
+    delivery_row.status = "accepted"
+    await session.commit()
+    detail_resp = await client.post(
+        "/api/bot/detail",
+        headers={"X-Bot-Key": token_a},
+        json={"umo": target_a.umo, "actor_id": "10001", "number": 1, "delivery_id": claimed["id"]},
+    )
+    assert detail_resp.status_code == 200
+    assert "主力模型 API 降价 50%" in detail_resp.json()["text"]
+
+    # 5. 若在机器人领取前用户取消勾选了该会话，prepare_delivery 自动取消积压投递
+    new_raw_2 = await _seed_content(
+        session,
+        external_id="bot-ai-price-2",
+        title="另一家模型 API 同步降价",
+        text="开发者定价下调。",
+        community="ai",
+    )
+
+    async def fake_judge_2(_cfg, _system, _user, **_kwargs):
+        return (
+            json.dumps(
+                {
+                    "results": [
+                        {"id": new_raw_2.id, "match": "strong", "confidence": 94, "reason": "开发者 API 降价", "quote": "定价下调"}
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            {"prompt_tokens": 110, "completion_tokens": 45},
+        )
+
+    assert (await run_intent_evaluation_sweep(session, chat_fn=fake_judge_2))["bot"] == 1
+    patch_resp = await client.patch(
+        f"/api/account/intents/{intent_id}",
+        headers=headers_a,
+        json={"bot_target_ids": []},
+    )
+    assert patch_resp.status_code == 200
+
+    claim_resp_2 = await client.post(
+        "/api/bot/outbox/claim",
+        headers={"X-Bot-Key": token_a},
+        json={"version": "1.0.0"},
+    )
+    assert claim_resp_2.status_code == 200
+    assert claim_resp_2.json()["delivery"] is None
+
+
+def test_alembic_0073_upgrade_and_downgrade(tmp_path):
+    """验证 Alembic 0073 迁移在 SQLite 上可平滑升降级且幂等。"""
+    import importlib.util
+    from pathlib import Path
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine, inspect
+
+    from app.models.base import Base
+
+    db_path = tmp_path / "m0073.db"
+    eng = create_engine(f"sqlite:///{db_path}")
+    Base.metadata.create_all(eng)
+    mig_path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "0073_user_intent_bot_targets.py"
+    spec = importlib.util.spec_from_file_location("m0073", mig_path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+
+    with eng.begin() as conn:
+        ctx = MigrationContext.configure(conn)
+        with Operations.context(ctx):
+            mod.downgrade()
+            cols = {c["name"] for c in inspect(conn).get_columns("user_intents")}
+            assert "bot_target_ids" not in cols
+
+            mod.upgrade()
+            cols = {c["name"] for c in inspect(conn).get_columns("user_intents")}
+            assert "bot_target_ids" in cols
+            # 幂等重跑
+            mod.upgrade()
+            mod.downgrade()
+            cols = {c["name"] for c in inspect(conn).get_columns("user_intents")}
+            assert "bot_target_ids" not in cols
     eng.dispose()

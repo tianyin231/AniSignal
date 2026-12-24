@@ -291,9 +291,17 @@ async def conversation_context(body: Actor, session: AsyncSession = Depends(get_
 
 
 async def snapshot_accessible(session, target, item):
+    from app.models.intent import UserIntent
     from app.services.bot import matches_target_scope
     from app.services.bot_custom import valid_item
-    if not matches_target_scope(target, item):
+
+    intent_id = item.get("intent_id")
+    if isinstance(intent_id, int):
+        intent = await session.get(UserIntent, intent_id)
+        target_ids = [int(tid) for tid in (intent.bot_target_ids or []) if isinstance(tid, int)] if intent else []
+        if intent is None or target.id not in target_ids:
+            return False
+    elif not matches_target_scope(target, item):
         return False
     sources = item.get("sources") or [item]
     for source in sources:

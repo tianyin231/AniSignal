@@ -38,7 +38,7 @@ const activeCount = computed(() => targets.value.filter(t => t.enabled).length)
 const onlineCount = computed(() => clients.value.filter(c => c.online).length)
 const inputClass = 'mt-1 w-full rounded-lg border border-line bg-card px-3 py-2 text-sm'
 const toolNames: Record<string, string> = { digest: '今日速报', news: '资讯查询', products: '商品进展', trending: '热度飙升', calendar: '活动日历', codes: '兑换码', revisions: '官方修订' }
-const deliveryKinds: Record<string, string> = { daily: '每日早报', updates: '重要动态', critical: '关键动态', revisions: '官方修订', manual: '手动发送', reminder: '定时提醒', calendar: '日历提醒', chat_push: '群聊主动推送' }
+const deliveryKinds: Record<string, string> = { daily: '每日早报', updates: '重要动态', critical: '关键动态', revisions: '官方修订', intent: '语义意图', manual: '手动发送', reminder: '定时提醒', calendar: '日历提醒', chat_push: '群聊主动推送' }
 const statuses: Record<string, string> = { pending: '待发送', sending: '发送中', accepted: '已接收', failed: '发送失败', unknown: '结果待核对', cancelled: '已取消' }
 
 function subscriptionLabel(target: Target) {

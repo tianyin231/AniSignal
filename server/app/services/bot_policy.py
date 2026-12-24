@@ -12,7 +12,7 @@ from app.models import BotClient, BotDelivery, BotTarget, ContentSchedule
 from app.services.account_limits import QUOTA_EXHAUSTED, claim_notification
 from app.services.bot_calendar import scheduled_at
 
-AUTOMATIC_KINDS = {"daily", "updates", "calendar", "critical", "revisions"}
+AUTOMATIC_KINDS = {"daily", "updates", "calendar", "critical", "revisions", "intent"}
 SCHEDULED_SEND_WINDOW = timedelta(hours=2)
 _UPDATE_SEND_WINDOW = timedelta(hours=12)
 _target_locks = defaultdict(asyncio.Lock)
@@ -36,7 +36,7 @@ async def delivery_window_reason(
     expires_at = brief.get("expires_at")
     if expires_at and datetime.fromisoformat(expires_at) <= now:
         return "消息已过有效期，不再补发"
-    if row.kind in {"updates", "critical", "revisions"} and row.created_at + _UPDATE_SEND_WINDOW <= now:
+    if row.kind in {"updates", "critical", "revisions", "intent"} and row.created_at + _UPDATE_SEND_WINDOW <= now:
         return "动态已超过 12 小时发送窗口"
     if row.kind == "calendar" and brief.get("mode") != "calendar":
         return await _legacy_calendar_expiry_reason(session, row, now)

@@ -308,7 +308,7 @@ async def evaluate_user_intents_sweep(ctx) -> dict:
 
     async def _run(session) -> dict:
         result = await run_intent_evaluation_sweep(session)
-        if result.get("strong") or result.get("emails") or result.get("webhooks"):
+        if result.get("strong") or result.get("emails") or result.get("webhooks") or result.get("bot"):
             logger.info("evaluate_user_intents_sweep -> %s", result)
         return result
 

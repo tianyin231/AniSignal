@@ -35,6 +35,8 @@ class UserIntent(Base):
     negative_examples: Mapped[list] = mapped_column(JSON, default=list)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
     push_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
+    # 显式指定接收该意图强命中的个人绑定 QQ 机器人会话 ID 列表（留空则不推送到机器人，防止误发群聊）
+    bot_target_ids: Mapped[list | None] = mapped_column(JSON, default=list, nullable=True)
     daily_push_limit: Mapped[int] = mapped_column(Integer, default=5, server_default="5")
     cursor_content_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_evaluated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

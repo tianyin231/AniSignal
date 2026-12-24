@@ -1077,6 +1077,43 @@ async def _prepare_revision_delivery(
     return True
 
 
+async def _prepare_intent_delivery(
+    session: AsyncSession, row: BotDelivery, target: BotTarget, now: datetime, commit: bool
+) -> bool:
+    """语义意图推送在被机器人领走前复核意图开关、绑定会话与原内容可见性。"""
+    from app.models.intent import UserIntent
+
+    brief = row.brief or {}
+    intent_id = brief.get("intent_id")
+    intent = await session.get(UserIntent, intent_id) if isinstance(intent_id, int) else None
+    target_ids = [int(tid) for tid in (intent.bot_target_ids or []) if isinstance(tid, int)] if intent else []
+    item_ids = {
+        cid
+        for item in (brief.get("items") or [])
+        for source in (item.get("sources") or [item])
+        for cid in (source.get("content_ids") or [source.get("id")])
+        if isinstance(cid, int)
+    }
+    visible_ids = (
+        set(await session.scalars(select(RawContent.id).where(RawContent.id.in_(item_ids), RawContent.hidden.is_(False))))
+        if item_ids
+        else set()
+    )
+    if (
+        intent is None
+        or not intent.enabled
+        or not intent.push_enabled
+        or target.id not in target_ids
+        or not item_ids
+        or visible_ids != item_ids
+    ):
+        row.status, row.receipt, row.error, row.updated_at = "cancelled", None, "语义意图已调整或对应内容已隐藏，取消本次推送", now
+        if commit:
+            await session.commit()
+        return False
+    return True
+
+
 async def _filter_verified_delivery_items(
     session: AsyncSession, target: BotTarget, usable: list[dict]
 ) -> list[dict]:
@@ -1195,6 +1232,8 @@ async def prepare_delivery(session: AsyncSession, row: BotDelivery, *, target=No
         return True
     if row.kind == "revisions" and row.brief:
         return await _prepare_revision_delivery(session, row, target, now, commit)
+    if row.kind == "intent" and row.brief:
+        return await _prepare_intent_delivery(session, row, target, now, commit)
     if row.kind not in {"daily", "updates", "critical", "chat_push"} or not row.brief:
         return True
 
@@ -1581,7 +1620,7 @@ async def _deliver_pending_target_rows(
         return 0
     pending = list(await session.scalars(select(BotDelivery).where(
         BotDelivery.target_id == target.id,
-        BotDelivery.kind.in_(["daily", "updates", "critical", "reminder", "calendar", "revisions"]),
+        BotDelivery.kind.in_(["daily", "updates", "critical", "reminder", "calendar", "revisions", "intent"]),
         BotDelivery.status.in_(["pending", "failed"]),
         BotDelivery.attempts < 3,
     ).order_by(BotDelivery.id).limit(10)))
@@ -1589,7 +1628,7 @@ async def _deliver_pending_target_rows(
     for row in pending:
         if row.kind == "reminder" and not config.get("reminders_enabled"):
             continue
-        if row.kind in {"updates", "calendar", "revisions"} and quiet:
+        if row.kind in {"updates", "calendar", "revisions", "intent"} and quiet:
             continue
         if row.kind == "critical" and quiet and not quiet_critical:
             continue

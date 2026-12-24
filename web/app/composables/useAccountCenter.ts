@@ -37,6 +37,12 @@ export interface IntentNegativeExample {
   title: string
   summary: string
 }
+export interface IntentBotTargetOption {
+  id: number
+  name: string
+  client_name: string
+  chat_type: 'group' | 'private'
+}
 export interface UserIntentRow {
   id: number
   name: string
@@ -48,6 +54,7 @@ export interface UserIntentRow {
   negative_examples: IntentNegativeExample[]
   enabled: boolean
   push_enabled: boolean
+  bot_target_ids: number[]
   daily_push_limit: number
   last_evaluated_at: string | null
   last_matched_at: string | null
@@ -61,6 +68,7 @@ export interface IntentListMeta {
   max_intents: number
   ai_available: boolean
   can_create: boolean
+  bot_targets: IntentBotTargetOption[]
 }
 export interface IntentMatchRow {
   id: number
@@ -202,7 +210,7 @@ export function createAccountCenter() {
   const overview = ref<AccountOverview | null>(null)
   const keywords = ref<AccountKeyword[]>([])
   const intents = ref<UserIntentRow[]>([])
-  const intentsMeta = ref<IntentListMeta>({ used: 0, max_intents: 5, ai_available: false, can_create: true })
+  const intentsMeta = ref<IntentListMeta>({ used: 0, max_intents: 5, ai_available: false, can_create: true, bot_targets: [] })
   const notifications = ref<NotificationStatus | null>(null)
   const customFeeds = ref<CustomFeedRow[]>([])
   const customQuota = ref<CustomQuota>({ admitted: false, used: 0, max_feeds: 3, min_interval_minutes: 60 })
@@ -298,6 +306,7 @@ export function createAccountCenter() {
       max_intents: number
       ai_available: boolean
       can_create: boolean
+      bot_targets?: IntentBotTargetOption[]
     }>('/api/account/intents')
     intents.value = res.items
     intentsMeta.value = {
@@ -305,6 +314,7 @@ export function createAccountCenter() {
       max_intents: res.max_intents,
       ai_available: res.ai_available,
       can_create: res.can_create,
+      bot_targets: res.bot_targets ?? [],
     }
   })
 

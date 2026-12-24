@@ -2,6 +2,7 @@
 import {
   Bell,
   BellOff,
+  Bot,
   ChevronDown,
   ExternalLink,
   FlaskConical,
@@ -58,6 +59,7 @@ const form = reactive({
   identity_scope: 'all' as IntentScopeKey,
   sensitivity: 'balanced' as IntentSensitivityKey,
   push_enabled: true,
+  bot_target_ids: [] as number[],
   daily_push_limit: 5,
   recallMode: 'broad' as 'broad' | 'open',
   recallTermsText: '',
@@ -92,9 +94,13 @@ function openCreate(preset?: IntentPreset) {
   form.identity_scope = preset?.identity_scope ?? 'all'
   form.sensitivity = preset?.sensitivity ?? 'balanced'
   form.push_enabled = true
+  form.bot_target_ids = []
   form.daily_push_limit = 5
   applyCompiledToEditor(null)
-  scopeOpen.value = Boolean(preset && (preset.communities.length || preset.identity_scope === 'official'))
+  scopeOpen.value = Boolean(
+    (preset && (preset.communities.length || preset.identity_scope === 'official'))
+    || intentsMeta.value.bot_targets.length > 0,
+  )
   rulesOpen.value = false
   nearMissesOpen.value = false
   previewResult.value = null
@@ -112,9 +118,10 @@ function openEdit(row: UserIntentRow) {
   form.identity_scope = row.identity_scope ?? 'all'
   form.sensitivity = row.sensitivity ?? 'balanced'
   form.push_enabled = row.push_enabled
+  form.bot_target_ids = [...(row.bot_target_ids ?? [])]
   form.daily_push_limit = row.daily_push_limit || 5
   applyCompiledToEditor(row.compiled_spec)
-  scopeOpen.value = Boolean((row.communities?.length ?? 0) > 0 || row.identity_scope === 'official')
+  scopeOpen.value = Boolean((row.communities?.length ?? 0) > 0 || row.identity_scope === 'official' || (row.bot_target_ids?.length ?? 0) > 0)
   rulesOpen.value = false
   nearMissesOpen.value = false
   previewResult.value = null
@@ -132,6 +139,12 @@ function toggleCommunity(key: string) {
   form.communities = form.communities.includes(key)
     ? form.communities.filter(k => k !== key)
     : [...form.communities, key]
+}
+
+function toggleBotTarget(id: number) {
+  form.bot_target_ids = form.bot_target_ids.includes(id)
+    ? form.bot_target_ids.filter(item => item !== id)
+    : [...form.bot_target_ids, id]
 }
 
 function buildEditedCompiledSpec(): CompiledIntentSpec | undefined {
@@ -190,6 +203,7 @@ async function submit() {
       sensitivity: form.sensitivity,
       compiled_spec: compiledSpec ?? null,
       push_enabled: form.push_enabled,
+      bot_target_ids: form.bot_target_ids,
       daily_push_limit: form.daily_push_limit,
       backfill_24h: true,
     })
@@ -207,6 +221,7 @@ async function submit() {
       sensitivity: form.sensitivity,
       compiled_spec: compiledSpec ?? undefined,
       push_enabled: form.push_enabled,
+      bot_target_ids: form.bot_target_ids,
       daily_push_limit: form.daily_push_limit,
     },
     '语义意图已更新',
@@ -330,6 +345,9 @@ defineExpose({ openCreate })
                 <span class="rounded bg-chip px-1.5 py-0.5 text-ink-2">{{ INTENT_SENSITIVITY_META[row.sensitivity]?.label ?? '平衡' }}</span>
                 <span v-if="row.identity_scope === 'official'" class="rounded bg-chip px-1.5 py-0.5 text-ink-2">仅官方</span>
                 <span v-if="row.push_enabled" class="rounded bg-chip px-1.5 py-0.5 text-muted">推送开启</span>
+                <span v-if="row.push_enabled && row.bot_target_ids?.length" class="inline-flex items-center gap-0.5 rounded bg-ai-soft px-1.5 py-0.5 text-ai-ink">
+                  <Bot :size="11" aria-hidden="true" />QQ 机器人 ×{{ row.bot_target_ids.length }}
+                </span>
                 <span v-if="row.negative_examples?.length" class="rounded bg-chip px-1.5 py-0.5 text-muted">已校准 {{ row.negative_examples.length }} 条</span>
               </div>
             </button>
@@ -520,7 +538,7 @@ defineExpose({ openCreate })
                   <SlidersHorizontal :size="13" class="text-muted" />
                   范围与推送选项
                   <span class="text-faint">
-                    · {{ form.communities.length ? `${form.communities.length} 个分区` : '全站分区' }} · {{ INTENT_SCOPE_LABELS[form.identity_scope] }} · {{ form.push_enabled ? `推送上限 ${form.daily_push_limit} 条/日` : '仅收录不推送' }}
+                    · {{ form.communities.length ? `${form.communities.length} 个分区` : '全站分区' }} · {{ INTENT_SCOPE_LABELS[form.identity_scope] }} · {{ form.push_enabled ? (form.bot_target_ids.length ? `已选 ${form.bot_target_ids.length} 个 QQ 会话` : `推送上限 ${form.daily_push_limit} 条/日`) : '仅收录不推送' }}
                   </span>
                 </span>
                 <ChevronDown :size="14" class="shrink-0 text-muted transition-transform" :class="{ 'rotate-180': scopeOpen }" />
@@ -579,8 +597,46 @@ defineExpose({ openCreate })
 
                 <label class="flex cursor-pointer items-center gap-2 text-xs text-ink-2">
                   <input v-model="form.push_enabled" type="checkbox" class="checkbox">
-                  <span>强命中时自动推送至已启用的邮件与 Webhook 通道</span>
+                  <span>强命中时自动推送（邮件、Webhook 与下方勾选的 QQ 机器人会话）</span>
                 </label>
+
+                <div v-if="form.push_enabled" class="rounded-lg border border-line-soft bg-card/70 p-2.5">
+                  <div class="flex items-center justify-between gap-2 text-xs">
+                    <span class="inline-flex items-center gap-1.5 font-medium text-ink-2">
+                      <Bot :size="13" class="text-ai-ink" aria-hidden="true" />
+                      同步推送至 QQ 机器人会话
+                    </span>
+                    <span class="text-[11px] text-faint">按意图单独勾选，防误发群聊</span>
+                  </div>
+                  <div v-if="intentsMeta.bot_targets.length" class="mt-2 flex flex-wrap gap-1.5">
+                    <button
+                      v-for="target in intentsMeta.bot_targets"
+                      :key="target.id"
+                      type="button"
+                      class="inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-xs transition-colors"
+                      :class="form.bot_target_ids.includes(target.id)
+                        ? 'border-brand bg-brand-soft font-semibold text-brand-ink'
+                        : 'border-line bg-card text-muted hover:text-ink'"
+                      :aria-pressed="form.bot_target_ids.includes(target.id)"
+                      :title="`所属接入：${target.client_name}`"
+                      @click="toggleBotTarget(target.id)"
+                    >
+                      <span class="rounded bg-chip px-1 py-0.2 text-[10px] font-medium text-ink-2">{{ target.chat_type === 'group' ? '群聊' : '私聊' }}</span>
+                      <span>{{ target.name }}</span>
+                    </button>
+                  </div>
+                  <p v-else class="mt-1.5 text-xs text-muted">
+                    当前账号尚未绑定启用的机器人会话，可在
+                    <NuxtLink
+                      :to="{ path: '/account', query: { tab: 'notify' }, hash: '#bot-access' }"
+                      class="link font-medium"
+                      @click="modalOpen = false"
+                    >
+                      消息通知 → 机器人接入
+                    </NuxtLink>
+                    绑定后直接勾选，无需升级插件
+                  </p>
+                </div>
               </div>
             </div>
 

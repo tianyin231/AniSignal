@@ -29,10 +29,12 @@ from app.services.intent_filter import (
     SENSITIVITY_THRESHOLDS,
     backfill_intent_matches,
     compile_intent,
+    list_user_bot_targets,
     normalize_compiled_spec,
     preview_intent,
     record_intent_negative_example,
     remove_intent_negative_example,
+    validate_user_bot_target_ids,
 )
 from app.services.notifications import _plain, _safe_url
 
@@ -65,6 +67,7 @@ class IntentCreateIn(BaseModel):
     compiled_spec: dict | None = None
     enabled: bool = True
     push_enabled: bool = True
+    bot_target_ids: list[int] = Field(default_factory=list)
     daily_push_limit: int = Field(default=DEFAULT_DAILY_PUSH_LIMIT, ge=1, le=20)
     backfill_24h: bool = True
 
@@ -78,6 +81,7 @@ class IntentUpdateIn(BaseModel):
     compiled_spec: dict | None = None
     enabled: bool | None = None
     push_enabled: bool | None = None
+    bot_target_ids: list[int] | None = None
     daily_push_limit: int | None = Field(default=None, ge=1, le=20)
     clear_negative_examples: bool = False
 
@@ -125,6 +129,7 @@ def _intent_view(
         "negative_examples": intent.negative_examples or [],
         "enabled": bool(intent.enabled),
         "push_enabled": bool(intent.push_enabled),
+        "bot_target_ids": [int(tid) for tid in (intent.bot_target_ids or []) if isinstance(tid, int)],
         "daily_push_limit": int(intent.daily_push_limit or DEFAULT_DAILY_PUSH_LIMIT),
         "last_evaluated_at": intent.last_evaluated_at,
         "last_matched_at": intent.last_matched_at,
@@ -184,6 +189,7 @@ async def list_intents(
 
     cfg = await get_ai_config(session, task=INTENT_TASK)
     has_ai = ai_available(cfg) and await check_ai_budget(session, cfg)
+    bot_targets = await list_user_bot_targets(session, user.id)
     return {
         "items": [
             _intent_view(
@@ -197,6 +203,7 @@ async def list_intents(
         "max_intents": MAX_INTENTS_PER_USER,
         "ai_available": has_ai,
         "can_create": bool(user.is_verified),
+        "bot_targets": bot_targets,
     }
 
 
@@ -238,6 +245,10 @@ async def create_intent(
     if len(prompt) < 4:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "请用至少 4 个字描述想关注的内容")
     communities, scope, sens = _validate_scope(body.communities, body.identity_scope, body.sensitivity)
+    try:
+        bot_target_ids = await validate_user_bot_target_ids(session, user.id, body.bot_target_ids)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
 
     existing_count = (
         await session.scalar(select(func.count(UserIntent.id)).where(UserIntent.user_id == user.id)) or 0
@@ -270,6 +281,7 @@ async def create_intent(
         negative_examples=[],
         enabled=bool(body.enabled),
         push_enabled=bool(body.push_enabled),
+        bot_target_ids=bot_target_ids,
         daily_push_limit=int(body.daily_push_limit),
         cursor_content_id=latest_raw_id,
     )
@@ -337,6 +349,11 @@ async def update_intent(
             intent.cursor_content_id = await session.scalar(select(func.max(RawContent.id))) or 0
     if body.push_enabled is not None:
         intent.push_enabled = bool(body.push_enabled)
+    if body.bot_target_ids is not None:
+        try:
+            intent.bot_target_ids = await validate_user_bot_target_ids(session, user.id, body.bot_target_ids)
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     if body.daily_push_limit is not None:
         intent.daily_push_limit = int(body.daily_push_limit)
     if body.clear_negative_examples:
