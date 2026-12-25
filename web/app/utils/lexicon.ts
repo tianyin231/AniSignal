@@ -359,9 +359,9 @@ export const WEBHOOK_MODE_LABELS: Record<string, string> = {
 }
 
 export const INTENT_SENSITIVITY_META = {
-  strict: { label: '严格', desc: '仅推高置信核心命中' },
-  balanced: { label: '平衡', desc: '兼顾准确度与召回面' },
-  broad: { label: '宽松', desc: '宁可多看几条也不漏' },
+  strict: { label: '严格', desc: '仅保留高度匹配的内容' },
+  balanced: { label: '平衡', desc: '兼顾准确度与覆盖范围' },
+  broad: { label: '宽松', desc: '宁可多收几条也不遗漏' },
 } as const
 
 export type IntentSensitivityKey = keyof typeof INTENT_SENSITIVITY_META

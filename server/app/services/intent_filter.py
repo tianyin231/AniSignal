@@ -536,7 +536,7 @@ def _rule_fallback_evaluate(
         if score < weak_floor:
             continue
         verdict = "strong" if score >= threshold else "weak"
-        reason = f"规则兜底命中：{'、'.join(hits[:3])}"[:240]
+        reason = f"命中关联词：{'、'.join(hits[:3])}"[:240]
         entry = {
             **card,
             "verdict": verdict,

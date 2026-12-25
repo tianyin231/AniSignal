@@ -386,7 +386,7 @@ export function createAccountCenter() {
     try {
       return await $fetch<IntentPreviewResult>('/api/account/intents/preview', { method: 'POST', body })
     } catch (exc) {
-      throw new Error(failure(exc, '试跑失败，请稍后重试'))
+      throw new Error(failure(exc, '预览失败，请稍后重试'))
     }
   }
 
@@ -412,7 +412,7 @@ export function createAccountCenter() {
     feedMode.value = 'intents'
     intentFilterId.value = null
     intentMatchesPage.value = 1
-  }, '意图创建失败，请检查后重试', '语义意图已创建，并已回填近 24 小时命中')
+  }, '意图创建失败，请检查后重试', '语义意图已保存，已自动匹配近 24 小时内容')
 
   const updateIntent = (id: number, body: Record<string, unknown>, okText = '语义意图已保存') => mutateIntents(
     () => $fetch(`/api/account/intents/${id}`, { method: 'PATCH', body }),

@@ -94,7 +94,7 @@ def _enforce_preview_rate_limit(user_id: int) -> None:
     if len(bucket) >= _PREVIEW_MAX_PER_WINDOW:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
-            "试跑过于频繁，请稍候 1 分钟再试",
+            "预览过于频繁，请稍候 1 分钟再试",
         )
     bucket.append(now_mono)
 
@@ -215,7 +215,7 @@ async def preview_my_intent(
 ):
     """保存前试跑近 7 天真实全站内容，帮助用户即时校准意图与灵敏度。"""
     if not user.is_verified:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "请先完成邮箱验证后再试跑语义意图")
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "请先完成邮箱验证后再预览匹配效果")
     prompt = body.prompt.strip()
     if len(prompt) < 4:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "请用至少 4 个字描述想关注的内容")

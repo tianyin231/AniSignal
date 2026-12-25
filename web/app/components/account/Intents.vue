@@ -4,8 +4,8 @@ import {
   BellOff,
   Bot,
   ChevronDown,
+  Eye,
   ExternalLink,
-  FlaskConical,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -61,7 +61,6 @@ const form = reactive({
   push_enabled: true,
   bot_target_ids: [] as number[],
   daily_push_limit: 5,
-  recallMode: 'broad' as 'broad' | 'open',
   recallTermsText: '',
   excludeTermsText: '',
 })
@@ -74,13 +73,11 @@ const splitTerms = (value: string) => [...new Set(value.split(/[,，\n]+/).map(v
 
 function applyCompiledToEditor(spec: CompiledIntentSpec | null | undefined) {
   if (!spec) {
-    form.recallMode = 'broad'
     form.recallTermsText = ''
     form.excludeTermsText = ''
     compiledDirty.value = false
     return
   }
-  form.recallMode = spec.recall_mode === 'open' ? 'open' : 'broad'
   form.recallTermsText = (spec.recall_terms ?? []).join('，')
   form.excludeTermsText = (spec.exclude_terms ?? []).join('，')
   compiledDirty.value = false
@@ -151,10 +148,11 @@ function buildEditedCompiledSpec(): CompiledIntentSpec | undefined {
   const base = previewResult.value?.compiled
     ?? intents.value.find(item => item.id === editingId.value)?.compiled_spec
   if (!base && !compiledDirty.value) return undefined
+  const recallTerms = splitTerms(form.recallTermsText)
   return {
     summary: base?.summary || form.name.trim() || form.prompt.trim().slice(0, 24),
-    recall_mode: form.recallMode,
-    recall_terms: splitTerms(form.recallTermsText),
+    recall_mode: recallTerms.length ? 'broad' : 'open',
+    recall_terms: recallTerms,
     exclude_terms: splitTerms(form.excludeTermsText),
     positive_criteria: base?.positive_criteria ?? [form.prompt.trim().slice(0, 80)],
     negative_criteria: base?.negative_criteria ?? [],
@@ -185,7 +183,7 @@ async function runPreview(useManualRules = false) {
     }
     applyCompiledToEditor(res.compiled)
   } catch (exc) {
-    previewError.value = exc instanceof Error ? exc.message : '试跑失败，请稍后重试'
+    previewError.value = exc instanceof Error ? exc.message : '预览失败，请稍后重试'
   } finally {
     previewing.value = false
   }
@@ -244,12 +242,12 @@ function togglePush(row: UserIntentRow) {
 
 function clearNegatives(row: UserIntentRow) {
   openMenuId.value = null
-  void center.updateIntent(row.id, { clear_negative_examples: true }, `已清空「${row.name}」的负样本校准`)
+  void center.updateIntent(row.id, { clear_negative_examples: true }, `已重置「${row.name}」的屏蔽偏好`)
 }
 
 function removeRow(row: UserIntentRow) {
   openMenuId.value = null
-  if (confirm(`确认删除语义意图「${row.name}」及其命中记录？`)) {
+  if (confirm(`确认删除语义意图「${row.name}」及其匹配记录？`)) {
     void center.deleteIntent(row.id)
   }
 }
@@ -301,11 +299,11 @@ defineExpose({ openCreate })
       </button>
     </header>
     <p class="mt-1.5 text-xs leading-relaxed text-muted">
-      用自然语言描述想追踪的事件与排除项，自动按语义筛选并说明命中理由
+      用自然语言描述想关注的内容与排除项，自动按语义筛选并说明理由
     </p>
 
     <UiNotice v-if="!loading.intents && !intentsMeta.can_create" tone="warn" class="mt-3">
-      完成邮箱验证后即可创建并试跑语义意图
+      完成邮箱验证后即可创建语义意图
     </UiNotice>
     <UiNotice v-if="intentError" tone="error" class="mt-3">{{ intentError }}</UiNotice>
     <UiNotice v-if="intentMessage" tone="ok" class="mt-3">{{ intentMessage }}</UiNotice>
@@ -348,7 +346,7 @@ defineExpose({ openCreate })
                 <span v-if="row.push_enabled && row.bot_target_ids?.length" class="inline-flex items-center gap-0.5 rounded bg-ai-soft px-1.5 py-0.5 text-ai-ink">
                   <Bot :size="11" aria-hidden="true" />QQ 机器人 ×{{ row.bot_target_ids.length }}
                 </span>
-                <span v-if="row.negative_examples?.length" class="rounded bg-chip px-1.5 py-0.5 text-muted">已校准 {{ row.negative_examples.length }} 条</span>
+                <span v-if="row.negative_examples?.length" class="rounded bg-chip px-1.5 py-0.5 text-muted">已屏蔽 {{ row.negative_examples.length }} 条</span>
               </div>
             </button>
 
@@ -376,7 +374,7 @@ defineExpose({ openCreate })
                   class="popover absolute right-0 top-full z-30 mt-1 w-40 p-1"
                 >
                   <button type="button" role="menuitem" :class="menuItem" :disabled="intentBusy" @click="openEdit(row)">
-                    <Pencil :size="13" /> 编辑与试跑
+                    <Pencil :size="13" /> 编辑意图
                   </button>
                   <button type="button" role="menuitem" :class="menuItem" :disabled="intentBusy" @click="togglePush(row)">
                     <BellOff v-if="row.push_enabled" :size="13" /><Bell v-else :size="13" />
@@ -390,7 +388,7 @@ defineExpose({ openCreate })
                     :disabled="intentBusy"
                     @click="clearNegatives(row)"
                   >
-                    <RotateCcw :size="13" /> 清空反例校准
+                    <RotateCcw :size="13" /> 重置屏蔽偏好
                   </button>
                   <div class="my-1 border-t border-line-soft" />
                   <button
@@ -410,7 +408,7 @@ defineExpose({ openCreate })
       </ul>
 
       <div v-else class="mt-3.5 rounded-xl border border-dashed border-line p-3.5">
-        <p class="text-xs font-medium text-ink-2">从常用场景开始，支持先试跑近 7 天内容再保存</p>
+        <p class="text-xs font-medium text-ink-2">从常用场景快速开始</p>
         <div class="mt-2.5 flex flex-col gap-1.5">
           <button
             v-for="preset in INTENT_PRESETS"
@@ -421,13 +419,13 @@ defineExpose({ openCreate })
             @click="openCreate(preset)"
           >
             <span class="truncate font-medium">{{ preset.title }}</span>
-            <span class="shrink-0 text-[11px] text-brand-ink">试跑 →</span>
+            <span class="shrink-0 text-[11px] text-brand-ink">使用 →</span>
           </button>
         </div>
       </div>
     </template>
 
-    <!-- 新建 / 编辑与试跑弹窗 -->
+    <!-- 新建 / 编辑弹窗 -->
     <Teleport to="body">
       <div
         v-if="modalOpen"
@@ -443,11 +441,9 @@ defineExpose({ openCreate })
               <span class="grid size-8 place-items-center rounded-lg bg-brand-soft text-brand-ink" aria-hidden="true">
                 <Sparkles :size="16" />
               </span>
-              <div>
-                <h3 id="intent-modal-title" class="text-base font-bold text-ink">
-                  {{ editingId === null ? '新建语义意图' : '编辑语义意图' }}
-                </h3>
-              </div>
+              <h3 id="intent-modal-title" class="text-base font-bold text-ink">
+                {{ editingId === null ? '新建语义意图' : '编辑语义意图' }}
+              </h3>
             </div>
             <button
               type="button"
@@ -461,12 +457,12 @@ defineExpose({ openCreate })
 
           <form class="flex-1 space-y-4 overflow-y-auto px-5 py-4" @submit.prevent="submit">
             <UiNotice v-if="!intentsMeta.ai_available" tone="info">
-              当前站点未启用 AI 模型，将自动以扩展词与排除词规则兜底运行，启用 AI 后自动切入语义精判
+              当前站点未启用 AI 服务，将按关联词规则进行筛选
             </UiNotice>
 
-            <!-- 预设灵感（仅新建） -->
+            <!-- 预设场景（仅新建） -->
             <div v-if="editingId === null" class="flex flex-wrap items-center gap-1.5">
-              <span class="text-xs text-faint">快速示例：</span>
+              <span class="text-xs text-faint">常用场景：</span>
               <button
                 v-for="preset in INTENT_PRESETS"
                 :key="preset.title"
@@ -480,7 +476,7 @@ defineExpose({ openCreate })
 
             <!-- 主输入：自然语言意图 -->
             <div>
-              <label for="intent-prompt" class="block text-xs font-semibold text-ink-2">你想追踪什么内容（可同时写明想忽略的类型）</label>
+              <label for="intent-prompt" class="block text-xs font-semibold text-ink-2">想关注什么内容（可同时写明想排除的类型）</label>
               <textarea
                 id="intent-prompt"
                 v-model="form.prompt"
@@ -488,25 +484,25 @@ defineExpose({ openCreate })
                 required
                 minlength="4"
                 maxlength="500"
-                placeholder="例如：关注 AI 大模型降价、新开源权重发布或重要 API 变更，忽略入门教程和常规体验帖"
+                placeholder="例如：关注停服维护、服务器故障修复或官方补偿通知，忽略常规活动预告"
                 class="textarea mt-1.5 w-full text-sm leading-relaxed"
               />
             </div>
 
-            <!-- 名称与灵敏度 -->
+            <!-- 名称与匹配精度 -->
             <div class="grid gap-3 sm:grid-cols-2">
-              <label class="text-xs font-medium text-ink-2">意图名称
+              <label class="text-xs font-medium text-ink-2">名称
                 <input
                   v-model="form.name"
                   maxlength="64"
-                  placeholder="留空由系统自动概括"
+                  placeholder="留空自动概括"
                   class="input mt-1.5 h-9 w-full font-normal"
                 >
               </label>
 
               <div>
-                <span class="block text-xs font-medium text-ink-2">判定灵敏度</span>
-                <div class="mt-1.5 grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="判定灵敏度">
+                <span class="block text-xs font-medium text-ink-2">匹配精度</span>
+                <div class="mt-1.5 grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="匹配精度">
                   <button
                     v-for="key in SENSITIVITY_OPTIONS"
                     :key="key"
@@ -536,9 +532,9 @@ defineExpose({ openCreate })
               >
                 <span class="inline-flex items-center gap-1.5">
                   <SlidersHorizontal :size="13" class="text-muted" />
-                  范围与推送选项
+                  范围与推送
                   <span class="text-faint">
-                    · {{ form.communities.length ? `${form.communities.length} 个分区` : '全站分区' }} · {{ INTENT_SCOPE_LABELS[form.identity_scope] }} · {{ form.push_enabled ? (form.bot_target_ids.length ? `已选 ${form.bot_target_ids.length} 个 QQ 会话` : `推送上限 ${form.daily_push_limit} 条/日`) : '仅收录不推送' }}
+                    · {{ form.communities.length ? `${form.communities.length} 个分区` : '全站分区' }} · {{ INTENT_SCOPE_LABELS[form.identity_scope] }} · {{ form.push_enabled ? (form.bot_target_ids.length ? `已选 ${form.bot_target_ids.length} 个 QQ 会话` : `每日上限 ${form.daily_push_limit} 条`) : '仅收录不推送' }}
                   </span>
                 </span>
                 <ChevronDown :size="14" class="shrink-0 text-muted transition-transform" :class="{ 'rotate-180': scopeOpen }" />
@@ -583,7 +579,7 @@ defineExpose({ openCreate })
                       </button>
                     </div>
                   </div>
-                  <label class="text-xs font-medium text-ink-2">每日最多即时推送（条）
+                  <label class="text-xs font-medium text-ink-2">每日最多推送（条）
                     <input
                       v-model.number="form.daily_push_limit"
                       type="number"
@@ -597,7 +593,7 @@ defineExpose({ openCreate })
 
                 <label class="flex cursor-pointer items-center gap-2 text-xs text-ink-2">
                   <input v-model="form.push_enabled" type="checkbox" class="checkbox">
-                  <span>强命中时自动推送（邮件、Webhook 与下方勾选的 QQ 机器人会话）</span>
+                  <span>匹配到新内容时自动推送（邮件、Webhook 与下方勾选的 QQ 机器人会话）</span>
                 </label>
 
                 <div v-if="form.push_enabled" class="rounded-lg border border-line-soft bg-card/70 p-2.5">
@@ -606,7 +602,7 @@ defineExpose({ openCreate })
                       <Bot :size="13" class="text-ai-ink" aria-hidden="true" />
                       同步推送至 QQ 机器人会话
                     </span>
-                    <span class="text-[11px] text-faint">按意图单独勾选，防误发群聊</span>
+                    <span class="text-[11px] text-faint">按意图单独勾选</span>
                   </div>
                   <div v-if="intentsMeta.bot_targets.length" class="mt-2 flex flex-wrap gap-1.5">
                     <button
@@ -634,52 +630,28 @@ defineExpose({ openCreate })
                     >
                       消息通知 → 机器人接入
                     </NuxtLink>
-                    绑定后直接勾选，无需升级插件
+                    绑定后直接勾选
                   </p>
                 </div>
               </div>
             </div>
 
-            <!-- 试跑操作条 -->
-            <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-brand-soft/30 px-3.5 py-2.5">
-              <div class="min-w-0 text-xs text-ink-2">
-                先拿近 7 天真实全站内容试跑一遍，看看命中准不准再决定保存
-              </div>
-              <button
-                type="button"
-                class="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-brand/40 bg-card px-3 text-xs font-semibold text-brand-ink transition-colors hover:bg-brand-soft disabled:opacity-40"
-                :disabled="previewing || form.prompt.trim().length < 4"
-                @click="runPreview(false)"
-              >
-                <FlaskConical :size="13" />
-                {{ previewing ? '试跑评估中…' : previewResult ? '重新试跑近 7 天' : '试跑近 7 天' }}
-              </button>
-            </div>
-
             <UiNotice v-if="previewError" tone="error">{{ previewError }}</UiNotice>
 
-            <!-- 试跑结果面板 -->
+            <!-- 预览结果面板（按需点击「预览匹配」后展示） -->
             <div v-if="previewResult" class="space-y-3 rounded-xl border border-line bg-card p-3.5">
-              <div class="flex flex-wrap items-center gap-2 text-xs">
-                <span class="font-semibold text-ink">近 {{ previewResult.stats.days }} 天试跑漏斗</span>
-                <span class="rounded bg-chip px-2 py-0.5 text-ink-2">
-                  扫描 <strong class="num">{{ previewResult.stats.scanned }}</strong> 条
-                  → 粗筛 <strong class="num">{{ previewResult.stats.prefiltered }}</strong> 条
-                  → 命中 <strong class="num text-brand-ink">{{ previewResult.stats.strong }}</strong> 条
-                </span>
-                <span v-if="!previewResult.ai_used" class="rounded bg-warn/15 px-2 py-0.5 text-[11px] font-medium text-warn">
-                  规则兜底模式
+              <div class="flex items-center justify-between gap-2 text-xs">
+                <span class="font-semibold text-ink">
+                  近 {{ previewResult.stats.days }} 天匹配到 <strong class="num text-brand-ink">{{ previewResult.stats.strong }}</strong> 条内容
                 </span>
               </div>
 
-              <!-- 强命中样本 -->
               <ul v-if="previewResult.matches.length" class="divide-y divide-line-soft border-t border-line-soft">
                 <li v-for="item in previewResult.matches.slice(0, 6)" :key="item.raw_content_id" class="py-2.5">
                   <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-faint">
                     <span class="rounded bg-chip px-1.5 py-0.5 text-ink-2">{{ item.community_label }}</span>
                     <span>{{ platformLabel(item.platform) }} · {{ item.source_name }}</span>
-                    <span class="num ml-auto font-semibold text-brand-ink">{{ item.confidence }} 分</span>
-                    <span v-if="item.published_at">{{ relativeTime(toTimestamp(item.published_at), now) }}</span>
+                    <span v-if="item.published_at" class="ml-auto">{{ relativeTime(toTimestamp(item.published_at), now) }}</span>
                   </div>
                   <div class="mt-1 flex items-start justify-between gap-2">
                     <a
@@ -701,10 +673,9 @@ defineExpose({ openCreate })
                 </li>
               </ul>
               <p v-else class="border-t border-line-soft pt-2.5 text-xs text-muted">
-                近 {{ previewResult.stats.days }} 天暂无强命中条目，可尝试调为「宽松」灵敏度或放宽分区范围后再试跑
+                近 {{ previewResult.stats.days }} 天暂无匹配内容，可调宽匹配精度或放宽分区范围
               </p>
 
-              <!-- 边界候选 -->
               <div v-if="previewResult.near_misses.length" class="border-t border-line-soft pt-2">
                 <button
                   type="button"
@@ -712,21 +683,18 @@ defineExpose({ openCreate })
                   @click="nearMissesOpen = !nearMissesOpen"
                 >
                   <ChevronDown :size="13" class="transition-transform" :class="{ 'rotate-180': nearMissesOpen }" />
-                  查看 {{ previewResult.near_misses.length }} 条边界候选（接近但未达当前阈值）
+                  查看 {{ previewResult.near_misses.length }} 条相近内容
                 </button>
                 <ul v-if="nearMissesOpen" class="mt-2 space-y-1.5">
                   <li v-for="item in previewResult.near_misses" :key="item.raw_content_id" class="rounded-lg bg-chip/50 px-2.5 py-1.5 text-xs">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="truncate font-medium text-ink-2">{{ item.title }}</span>
-                      <span class="num shrink-0 text-[11px] text-faint">{{ item.confidence }} 分</span>
-                    </div>
+                    <div class="truncate font-medium text-ink-2">{{ item.title }}</div>
                     <p class="mt-0.5 text-[11px] text-muted">{{ item.reason }}</p>
                   </li>
                 </ul>
               </div>
             </div>
 
-            <!-- 折叠：透明编译规则微调 -->
+            <!-- 折叠：高级筛选词（低频微调，不暴露内部术语） -->
             <div v-if="previewResult || editingId !== null" class="rounded-xl border border-line-soft bg-canvas/50 px-3.5 py-2.5">
               <button
                 type="button"
@@ -734,30 +702,11 @@ defineExpose({ openCreate })
                 :aria-expanded="rulesOpen"
                 @click="rulesOpen = !rulesOpen"
               >
-                <span>查看 / 微调编译规则（宽召回词与排除词）</span>
+                <span>高级筛选词（选填）</span>
                 <ChevronDown :size="14" class="transition-transform" :class="{ 'rotate-180': rulesOpen }" />
               </button>
               <div v-if="rulesOpen" class="mt-3 space-y-2.5 border-t border-line-soft pt-3">
-                <div class="flex flex-wrap items-center gap-2 text-xs">
-                  <span class="text-ink-2">初筛模式：</span>
-                  <button
-                    type="button"
-                    class="h-7 rounded-lg border px-2.5 text-xs"
-                    :class="form.recallMode === 'broad' ? 'border-brand bg-brand-soft font-semibold text-brand-ink' : 'border-line bg-card text-muted'"
-                    @click="form.recallMode = 'broad'; compiledDirty = true"
-                  >
-                    宽召回词初筛（推荐）
-                  </button>
-                  <button
-                    type="button"
-                    class="h-7 rounded-lg border px-2.5 text-xs"
-                    :class="form.recallMode === 'open' ? 'border-brand bg-brand-soft font-semibold text-brand-ink' : 'border-line bg-card text-muted'"
-                    @click="form.recallMode = 'open'; compiledDirty = true"
-                  >
-                    全量语义评估
-                  </button>
-                </div>
-                <label v-if="form.recallMode === 'broad'" class="block text-xs font-medium text-ink-2">宽召回种子词（逗号分隔）
+                <label class="block text-xs font-medium text-ink-2">补充关联词（逗号分隔，留空按全文语义匹配）
                   <textarea
                     v-model="form.recallTermsText"
                     rows="2"
@@ -765,7 +714,7 @@ defineExpose({ openCreate })
                     @input="compiledDirty = true"
                   />
                 </label>
-                <label class="block text-xs font-medium text-ink-2">强排除词（逗号分隔）
+                <label class="block text-xs font-medium text-ink-2">排除词（逗号分隔）
                   <input
                     v-model="form.excludeTermsText"
                     class="input mt-1 h-8 w-full text-xs font-normal"
@@ -779,7 +728,7 @@ defineExpose({ openCreate })
                     :disabled="previewing"
                     @click="runPreview(true)"
                   >
-                    按修改后的规则重跑
+                    按当前词表刷新预览
                   </button>
                 </div>
               </div>
@@ -788,23 +737,34 @@ defineExpose({ openCreate })
             <UiNotice v-if="intentError" tone="error">{{ intentError }}</UiNotice>
           </form>
 
-          <footer class="flex items-center justify-end gap-2 border-t border-line-soft px-5 py-3">
+          <footer class="flex items-center justify-between gap-2 border-t border-line-soft px-5 py-3">
             <button
               type="button"
-              class="h-9 rounded-[10px] px-3.5 text-sm text-muted hover:bg-chip hover:text-ink"
-              :disabled="intentBusy"
-              @click="closeModal"
+              class="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-line bg-card px-3 text-xs font-medium text-ink-2 transition-colors hover:bg-chip hover:text-ink disabled:opacity-40"
+              :disabled="previewing || intentBusy || form.prompt.trim().length < 4"
+              @click="runPreview(false)"
             >
-              取消
+              <Eye :size="14" aria-hidden="true" />
+              {{ previewing ? '预览中…' : previewResult ? '刷新预览' : '预览匹配' }}
             </button>
-            <button
-              type="button"
-              class="btn-primary h-9 px-4"
-              :disabled="intentBusy || previewing || form.prompt.trim().length < 4"
-              @click="submit"
-            >
-              {{ intentBusy ? '保存中…' : editingId === null ? '保存语义意图' : '保存更改' }}
-            </button>
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                class="h-9 rounded-[10px] px-3.5 text-sm text-muted hover:bg-chip hover:text-ink"
+                :disabled="intentBusy"
+                @click="closeModal"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                class="btn-primary h-9 px-4"
+                :disabled="intentBusy || previewing || form.prompt.trim().length < 4"
+                @click="submit"
+              >
+                {{ intentBusy ? '保存中…' : editingId === null ? '保存意图' : '保存更改' }}
+              </button>
+            </div>
           </footer>
         </div>
       </div>

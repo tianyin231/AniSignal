@@ -112,7 +112,7 @@ watch(intentMatches, () => {
             :checked="intentIncludeWeak"
             @change="center.toggleIntentIncludeWeak()"
           >
-          <span>含边界候选</span>
+          <span>含相近内容</span>
         </label>
       </div>
     </header>
@@ -151,7 +151,7 @@ watch(intentMatches, () => {
         <ul v-else-if="intentMatches.length" class="divide-y divide-line-soft" :class="loading.intentMatches ? 'opacity-60 transition-opacity' : ''">
           <li v-for="row in intentMatches" :key="row.id" class="px-5 py-3.5 transition-colors hover:bg-canvas/40">
             <div v-if="dismissedLocal[row.id]" class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-chip/60 px-3.5 py-2.5 text-xs text-muted">
-              <span>已标记为不相关，后续将参考此条自动降低同类误报</span>
+              <span>已标记为不相关，后续将减少此类相似内容</span>
               <button
                 type="button"
                 class="inline-flex items-center gap-1 font-semibold text-brand-ink hover:underline"
@@ -168,8 +168,7 @@ watch(intentMatches, () => {
                 </span>
                 <span class="rounded bg-chip px-1.5 py-0.5 text-[11px] text-ink-2">{{ row.community_label }}</span>
                 <span>{{ platformLabel(row.platform) }} · {{ row.source_name }}</span>
-                <span v-if="row.verdict === 'weak'" class="rounded bg-warn/15 px-1.5 py-0.5 text-[11px] font-medium text-warn">边界候选</span>
-                <span v-if="row.matched_by === 'rule_fallback'" class="rounded bg-chip px-1.5 py-0.5 text-[11px] text-faint">规则兜底</span>
+                <span v-if="row.verdict === 'weak'" class="rounded bg-warn/15 px-1.5 py-0.5 text-[11px] font-medium text-warn">相近内容</span>
                 <span class="mono ml-auto text-[11px]">{{ relativeTime(toTimestamp(row.published_at ?? row.collected_at), now) }}</span>
               </div>
 
@@ -188,19 +187,18 @@ watch(intentMatches, () => {
               </div>
 
               <p class="mt-2 rounded-lg bg-brand-soft/45 px-2.5 py-1.5 text-xs leading-relaxed text-brand-ink">
-                <span class="font-semibold">命中理由：</span>{{ row.reason }}
+                <span class="font-semibold">匹配理由：</span>{{ row.reason }}
                 <span v-if="row.evidence_quote" class="text-muted"> · 「{{ row.evidence_quote }}」</span>
               </p>
 
               <p v-if="row.summary" class="mt-1.5 line-clamp-2 text-xs leading-relaxed text-muted">{{ row.summary }}</p>
 
-              <div class="mt-2 flex items-center justify-between gap-2 text-xs text-faint">
-                <span class="num text-[11px]">置信度 {{ row.confidence }} 分</span>
+              <div class="mt-2 flex items-center justify-end gap-2 text-xs text-faint">
                 <button
                   type="button"
                   class="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-muted transition-colors hover:bg-chip hover:text-ink disabled:opacity-40"
                   :disabled="actionBusyId === row.id"
-                  title="隐藏本条并将其作为负样本，减少后续误报"
+                  title="隐藏本条并减少后续相似内容"
                   @click="dismissRow(row)"
                 >
                   <ThumbsDown :size="12" aria-hidden="true" /> 不相关
@@ -211,10 +209,10 @@ watch(intentMatches, () => {
         </ul>
         <div v-else class="px-5 py-12 text-center">
           <p class="text-sm text-muted">
-            <template v-if="selectedIntent">「{{ selectedIntent.name }}」暂时没有命中内容，后台会持续按语义评估新入库内容</template>
-            <template v-else-if="enabledIntents.length">暂时没有命中语义意图的内容，系统每 5 分钟评估一次新入库内容</template>
-            <template v-else-if="intents.length">语义意图均已暂停，恢复启用后这里会出现命中的内容</template>
-            <template v-else>用一句话描述你想追踪的主题与排除条件，系统会按语义筛选并解释命中理由</template>
+            <template v-if="selectedIntent">「{{ selectedIntent.name }}」暂时没有匹配内容，有新内容时会自动收录</template>
+            <template v-else-if="enabledIntents.length">暂时没有匹配语义意图的内容，有新内容时会自动收录</template>
+            <template v-else-if="intents.length">语义意图均已暂停，恢复启用后这里会出现匹配内容</template>
+            <template v-else>用一句话描述你想关注的主题与排除条件，系统会自动按语义筛选并说明理由</template>
           </p>
           <button v-if="!intents.length" type="button" class="link mt-2 text-sm font-medium" @click="emit('addIntent')">创建第一个语义意图</button>
         </div>
