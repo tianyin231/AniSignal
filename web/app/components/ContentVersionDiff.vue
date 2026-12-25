@@ -202,9 +202,7 @@ watch(() => props.contentId, () => {
     </button>
 
     <div v-if="open" :id="sectionId + '-body'" class="border-t border-line-soft px-4 py-4 sm:px-5">
-      <div v-if="loading && !diff" class="py-4 text-center text-sm text-muted">
-        加载版本对比中…
-      </div>
+      <UiSkeleton v-if="loading && !diff" variant="lines" :rows="3" label="正在加载版本对比…" class="py-2" />
 
       <div v-else-if="loadError" role="alert" class="flex items-center justify-between gap-2 rounded-lg bg-warn/10 px-3 py-2.5 text-xs text-warn">
         <span>{{ loadError }}</span>

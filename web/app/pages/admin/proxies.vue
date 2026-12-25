@@ -214,7 +214,8 @@ async function remove(entry: ProxyEntry) {
     </form>
     <section class="panel overflow-hidden">
       <h2 class="border-b border-line px-5 py-4 font-semibold">代理池</h2>
-      <p v-if="!pool.entries.length" class="p-8 text-center text-sm text-muted">{{ loaded ? '还没有代理，添加后即可启用。' : '正在加载代理…' }}</p>
+      <UiSkeleton v-if="!pool.entries.length && !loaded" variant="lines" :rows="3" label="正在加载代理…" class="p-5" />
+      <p v-else-if="!pool.entries.length" class="p-8 text-center text-sm text-muted">还没有代理，添加后即可启用。</p>
       <div v-else class="overflow-x-auto">
         <table class="w-full text-left text-sm">
           <thead class="bg-chip text-xs text-muted"><tr><th class="px-5 py-3">名称 / 地址</th><th class="px-3 py-3">协议 / 认证</th><th class="px-3 py-3">状态</th><th class="px-3 py-3">最近测试</th><th class="px-5 py-3">操作</th></tr></thead>

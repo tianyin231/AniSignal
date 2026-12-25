@@ -634,6 +634,32 @@ html[data-wallpaper] .wall-heading::before {
   animation: sd-pop-out 0.13s ease-in forwards;
 }
 
+/* UiDrawer 侧滑 / 底滑抽屉动效与壁纸毛玻璃适配 */
+@keyframes sd-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes sd-fade-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes sd-slide-in-left { from { transform: translateX(-100%); } to { transform: translateX(0); } }
+@keyframes sd-slide-out-left { from { transform: translateX(0); } to { transform: translateX(-100%); } }
+@keyframes sd-slide-in-right { from { transform: translateX(100%); } to { transform: translateX(0); } }
+@keyframes sd-slide-out-right { from { transform: translateX(0); } to { transform: translateX(100%); } }
+@keyframes sd-slide-in-bottom { from { transform: translateY(100%); } to { transform: translateY(0); } }
+@keyframes sd-slide-out-bottom { from { transform: translateY(0); } to { transform: translateY(100%); } }
+
+.sd-drawer-overlay[data-state='open'] { animation: sd-fade-in 0.2s ease-out; }
+.sd-drawer-overlay[data-state='closed'] { animation: sd-fade-out 0.16s ease-in forwards; }
+.sd-drawer-left[data-state='open'] { animation: sd-slide-in-left 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
+.sd-drawer-left[data-state='closed'] { animation: sd-slide-out-left 0.18s ease-in forwards; }
+.sd-drawer-right[data-state='open'] { animation: sd-slide-in-right 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
+.sd-drawer-right[data-state='closed'] { animation: sd-slide-out-right 0.18s ease-in forwards; }
+.sd-drawer-bottom[data-state='open'] { animation: sd-slide-in-bottom 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
+.sd-drawer-bottom[data-state='closed'] { animation: sd-slide-out-bottom 0.18s ease-in forwards; }
+
+html[data-wallpaper] .sd-drawer-panel {
+  background: color-mix(in srgb, var(--sd-card) 90%, transparent);
+  border-color: var(--sd-wall-border);
+  -webkit-backdrop-filter: blur(22px) saturate(1.2);
+  backdrop-filter: blur(22px) saturate(1.2);
+}
+
 /* 搜索命令面板原生 <dialog> 平滑进出场（支持 @starting-style 的浏览器自动生效） */
 dialog.sd-command-dialog {
   opacity: 0;

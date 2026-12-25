@@ -231,7 +231,7 @@ async function removeFeed(feed: CustomFeedAdminRow) {
           </ul>
         </details>
       </template>
-      <p v-else class="text-xs text-muted">正在读取公测配置…</p>
+      <UiSkeleton v-else variant="lines" :rows="2" label="正在读取公测配置…" />
     </section>
 
     <section class="panel p-4">

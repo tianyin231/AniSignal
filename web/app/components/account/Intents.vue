@@ -308,7 +308,7 @@ defineExpose({ openCreate })
     <UiNotice v-if="intentError" tone="error" class="mt-3">{{ intentError }}</UiNotice>
     <UiNotice v-if="intentMessage" tone="ok" class="mt-3">{{ intentMessage }}</UiNotice>
 
-    <p v-if="loading.intents" role="status" class="mt-4 text-xs text-faint">正在加载语义意图…</p>
+    <UiSkeleton v-if="loading.intents" variant="lines" :rows="3" label="正在加载语义意图…" class="mt-4" />
     <UiNotice v-else-if="errors.intents" tone="warn" class="mt-3">
       {{ errors.intents }}<button type="button" class="ml-2 font-semibold underline" @click="center.fetchIntents()">重试</button>
     </UiNotice>

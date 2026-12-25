@@ -31,7 +31,7 @@ const { active } = useActiveChannel()
 const scope = computed(() => communityMeta(active.value)?.domain === 'game' ? active.value! : pageScope.value)
 const overviewTo = computed(() => ({ path: '/products', query: { community: scope.value } }))
 const fetchedAt = useState<Record<string, number>>('status-products-fetched-at', () => ({}))
-const { data, error, status, refresh } = await useLazyAsyncData(
+const { data: rawData, error, status, refresh } = await useLazyAsyncData(
   () => `status-product-${scope.value}`,
   async (_app, { signal }) => {
     const key = `status-product-${scope.value}`
@@ -48,6 +48,7 @@ const { data, error, status, refresh } = await useLazyAsyncData(
     },
   },
 )
+const data = useKeepPrevious(rawData)
 const products = computed(() => sortProductsBySignal(data.value?.items ?? []))
 // 默认展示最近有信号变化的商品；详情页优先当前商品。
 const selectedSlug = ref<string | null>(null)
@@ -77,7 +78,11 @@ const footLine = computed(() => {
 
 <template>
   <!-- 当前分区没有追踪商品就整卡隐藏，不留空状态 -->
-  <section v-if="!(status === 'success' && !products.length)" class="panel min-w-0 p-5">
+  <section
+    v-if="!(status === 'success' && !products.length)"
+    class="panel min-w-0 overflow-hidden p-5"
+    :class="{ 'sd-loading-strip': status === 'pending' && Boolean(product) }"
+  >
     <div class="flex items-center justify-between gap-2">
       <h2 class="text-base font-bold text-ink">
         <NuxtLink :to="overviewTo" class="inline-flex min-h-11 items-center hover:text-brand-ink xl:min-h-0">履约追踪</NuxtLink>
@@ -97,7 +102,12 @@ const footLine = computed(() => {
     </div>
     <p v-if="error" role="alert" class="mt-2 text-xs text-amber-700 dark:text-amber-300">履约信号暂时更新失败。<button class="ml-1 underline" type="button" @click="refresh()">重试</button></p>
     <!-- 首页只预览一件商品的摘要；完整说明通过商品链接查看。 -->
-    <div v-if="product" class="mt-2">
+    <div
+      v-if="product"
+      :key="product.slug"
+      class="sd-reveal mt-2 transition-opacity duration-200"
+      :class="{ 'opacity-65': status === 'pending' }"
+    >
       <NuxtLink
         :to="{ path: `/products/${product.slug}`, query: { community: scope } }"
         :title="product.name"
@@ -114,7 +124,7 @@ const footLine = computed(() => {
         <p v-if="footLine" class="mono truncate">{{ footLine }}</p>
       </div>
     </div>
-    <p v-else-if="status === 'pending'" class="mt-2 text-xs text-muted">正在加载商品…</p>
+    <UiSkeleton v-else-if="status === 'pending' || status === 'idle'" variant="lines" :rows="3" label="正在加载商品…" class="mt-3" />
     <p v-else-if="!error" class="mt-2 text-xs leading-relaxed text-muted">当前分区暂无追踪中的商品。</p>
   </section>
 </template>

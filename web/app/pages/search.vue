@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { LayoutGroup, motion } from 'motion-v'
 import { Search } from 'lucide-vue-next'
 import type { ApiEventList, PublicContentList } from '~/composables/usePublicApi'
 import { toAppEvent, toRawItem } from '~/utils/public-utils'
 import { communityMeta } from '~/composables/useGameSection'
+import { SPRING_PILL } from '~/utils/motion'
 
 const route = useRoute()
 const router = useRouter()
@@ -42,9 +44,11 @@ const contentsRequest = useLazyAsyncData(
   { watch: [community, q, page] },
 )
 const [
-  { data: eventsData, status: eventsStatus, error: eventsError, refresh: refreshEvents },
-  { data: contentsData, status: contentsStatus, error: contentsError, refresh: refreshContents },
+  { data: rawEventsData, status: eventsStatus, error: eventsError, refresh: refreshEvents },
+  { data: rawContentsData, status: contentsStatus, error: contentsError, refresh: refreshContents },
 ] = await Promise.all([eventsRequest, contentsRequest])
+const eventsData = useKeepPrevious(rawEventsData)
+const contentsData = useKeepPrevious(rawContentsData)
 const events = computed(() => (eventsData.value?.items ?? []).map(toAppEvent))
 const contents = computed(() => (contentsData.value?.items ?? []).map(toRawItem))
 const total = computed(() => (tab.value === 'events' ? eventsData.value?.total : contentsData.value?.total) ?? 0)
@@ -85,40 +89,53 @@ useSeoMeta({ title: '搜索' })
       </button>
     </div>
 
-    <div class="mt-4 flex rounded-lg bg-chip p-1 text-sm">
-      <button
-        v-for="t in [{ k: 'events', l: `事件 ${(eventsData?.total ?? 0).toLocaleString('zh-CN')}` }, { k: 'contents', l: `内容 ${(contentsData?.total ?? 0).toLocaleString('zh-CN')}` }]"
-        :key="t.k"
-        type="button"
-        class="rounded-md px-2.5 py-1 transition-all"
-        :class="tab === t.k ? 'bg-brand-soft font-semibold text-brand-ink' : 'text-muted hover:text-ink'"
-        @click="tab = t.k"
-      >
-        {{ t.l }}
-      </button>
-    </div>
+    <LayoutGroup id="search-tabs">
+      <div class="mt-4 inline-flex rounded-lg bg-chip p-1 text-sm">
+        <button
+          v-for="t in [{ k: 'events', l: `事件 ${(eventsData?.total ?? 0).toLocaleString('zh-CN')}` }, { k: 'contents', l: `内容 ${(contentsData?.total ?? 0).toLocaleString('zh-CN')}` }]"
+          :key="t.k"
+          type="button"
+          class="relative isolate rounded-md px-3 py-1 transition-colors"
+          :class="tab === t.k ? 'font-semibold text-brand-ink' : 'text-muted hover:text-ink'"
+          @click="tab = t.k"
+        >
+          <motion.span
+            v-if="tab === t.k"
+            layout-id="search-tab-pill"
+            :transition="SPRING_PILL"
+            class="pointer-events-none absolute inset-0 rounded-md bg-brand-soft"
+            aria-hidden="true"
+          />
+          <span class="relative z-10">{{ t.l }}</span>
+        </button>
+      </div>
+    </LayoutGroup>
 
     <section v-if="!q" class="panel mt-4 px-4 py-12 text-center text-sm text-muted">
       输入关键词搜索事件结论与原始内容。
     </section>
-    <section v-else-if="tab === 'events'" class="panel mt-4 overflow-hidden">
-      <p v-if="eventsStatus === 'pending'" class="px-4 py-10 text-center text-sm text-muted">搜索中…</p>
-      <p v-else-if="eventsError" role="alert" class="px-4 py-10 text-center text-sm text-hot">搜索暂时失败。<button type="button" class="ml-1 underline" @click="refreshEvents()">重试</button></p>
-      <template v-else>
-        <EventRow v-for="e in events" :key="e.id" :event="e" :show-community="community === 'all'" />
-        <p v-if="!events.length" class="px-4 py-10 text-center text-sm text-muted">
-          没有匹配的事件；可试试「内容」页签查看原始内容。
-        </p>
-      </template>
-    </section>
-    <section v-else class="panel mt-4 overflow-hidden">
-      <p v-if="contentsStatus === 'pending'" class="px-4 py-10 text-center text-sm text-muted">搜索中…</p>
-      <p v-else-if="contentsError" role="alert" class="px-4 py-10 text-center text-sm text-hot">搜索暂时失败。<button type="button" class="ml-1 underline" @click="refreshContents()">重试</button></p>
-      <template v-else>
-        <RawFeedRow v-for="c in contents" :key="c.id" :item="c" :show-community="community === 'all'" />
-        <p v-if="!contents.length" class="px-4 py-10 text-center text-sm text-muted">没有匹配的内容。</p>
-      </template>
-    </section>
+    <template v-else-if="tab === 'events'">
+      <UiSkeleton v-if="eventsStatus === 'pending' && !eventsData" variant="feed" :rows="5" label="正在搜索事件…" class="mt-4" />
+      <section v-else class="panel mt-4 overflow-hidden" :class="{ 'sd-loading-strip opacity-65 transition-opacity': eventsStatus === 'pending' }">
+        <p v-if="eventsError && !eventsData" role="alert" class="px-4 py-10 text-center text-sm text-hot">搜索暂时失败。<button type="button" class="ml-1 underline" @click="refreshEvents()">重试</button></p>
+        <div v-else :key="`ev-${community}-${q}-${page}`" class="sd-reveal">
+          <EventRow v-for="e in events" :key="e.id" :event="e" :show-community="community === 'all'" />
+          <p v-if="!events.length" class="px-4 py-10 text-center text-sm text-muted">
+            没有匹配的事件；可试试「内容」页签查看原始内容。
+          </p>
+        </div>
+      </section>
+    </template>
+    <template v-else>
+      <UiSkeleton v-if="contentsStatus === 'pending' && !contentsData" variant="feed" :rows="5" label="正在搜索内容…" class="mt-4" />
+      <section v-else class="panel mt-4 overflow-hidden" :class="{ 'sd-loading-strip opacity-65 transition-opacity': contentsStatus === 'pending' }">
+        <p v-if="contentsError && !contentsData" role="alert" class="px-4 py-10 text-center text-sm text-hot">搜索暂时失败。<button type="button" class="ml-1 underline" @click="refreshContents()">重试</button></p>
+        <div v-else :key="`ct-${community}-${q}-${page}`" class="sd-reveal">
+          <RawFeedRow v-for="c in contents" :key="c.id" :item="c" :show-community="community === 'all'" />
+          <p v-if="!contents.length" class="px-4 py-10 text-center text-sm text-muted">没有匹配的内容。</p>
+        </div>
+      </section>
+    </template>
     <nav v-if="q && totalPages > 1" aria-label="搜索结果分页" class="wall-surface mt-4 flex items-center justify-between text-xs text-muted">
       <span>共 {{ total.toLocaleString('zh-CN') }} 条</span>
       <div class="flex items-center gap-3">

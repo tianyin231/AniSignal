@@ -12,7 +12,7 @@ const groupId = useId()
 </script>
 
 <template>
-  <div class="sticky top-[100px] z-30 mb-4 md:top-16">
+  <div class="sticky top-[56px] z-30 mb-3 md:top-16 md:mb-4">
     <div class="panel flex max-w-full items-center justify-between gap-2 rounded-[14px] p-1">
       <LayoutGroup :id="`tabnav-${groupId}`">
         <div class="inline-flex gap-0.5 overflow-x-auto [scrollbar-width:none]" role="tablist">

@@ -144,7 +144,7 @@ watch(intentMatches, () => {
       </nav>
 
       <div class="mt-3 border-t border-line-soft">
-        <p v-if="loading.intentMatches && !intentMatches.length" role="status" class="px-5 py-12 text-center text-sm text-faint">正在加载语义命中…</p>
+        <UiSkeleton v-if="loading.intentMatches && !intentMatches.length" variant="agenda" :rows="4" label="正在加载语义命中…" />
         <div v-else-if="errors.intentMatches" class="px-5 py-8">
           <UiNotice tone="warn">{{ errors.intentMatches }}<button type="button" class="ml-2 font-semibold underline" @click="center.fetchIntentMatches()">重试</button></UiNotice>
         </div>
@@ -252,7 +252,7 @@ watch(intentMatches, () => {
       </nav>
 
       <div class="mt-3 border-t border-line-soft">
-        <p v-if="loading.feed && !feed" role="status" class="px-5 py-12 text-center text-sm text-faint">正在加载关注流…</p>
+        <UiSkeleton v-if="loading.feed && !feed" variant="agenda" :rows="5" label="正在加载关注流…" />
         <div v-else-if="errors.feed" class="px-5 py-8">
           <UiNotice tone="warn">{{ errors.feed }}<button type="button" class="ml-2 font-semibold underline" @click="center.fetchFeed()">重试</button></UiNotice>
         </div>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { LayoutGroup, motion } from 'motion-v'
+import { BarChart3, BellRing, BookOpen, ChevronDown, Flame, HeartPulse, Layers, Newspaper } from 'lucide-vue-next'
 import {
   DropdownMenuContent,
   DropdownMenuItem,
@@ -8,6 +9,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from 'reka-ui'
+import GitHubMark from '~/components/GitHubMark.vue'
 import { avatarGradient, displayName } from '~/utils/avatars'
 import { loginRoute } from '~/utils/safe-redirect'
 import { PROJECT_GITHUB_URL } from '~/utils/project'
@@ -49,6 +51,37 @@ const activeChannel = computed(() => (TOOL_PATHS.includes(route.path) ? null : a
 const { hidden } = useHiddenCommunities()
 const channels = computed(() => allChannels.value.filter(ch => !hidden.value.has(ch.key) || ch.key === activeChannel.value))
 
+// 移动端左侧分组频道抽屉数据（将原 44px 横滑频道行收口为单行顶栏 + 分组快选）
+const mobileNavOpen = ref(false)
+watch(() => route.fullPath, () => { mobileNavOpen.value = false })
+const mobileActiveChannel = computed(() => {
+  const found = channels.value.find(ch => ch.key === activeChannel.value)
+  if (found) return { label: found.label, dot: found.dot }
+  const tool = MOBILE_TOOLS.find(item => item.to === route.path)
+  return { label: tool?.label ?? '频道', dot: 'bg-brand' }
+})
+const mobilePrimaryChannels = computed(() => channels.value.filter(ch => ch.key === 'home' || ch.key === 'custom'))
+const mobileFeaturedChannels = computed(() => {
+  const keys = new Set(communities.value.filter(c => c.domain === 'news' || c.domain === 'feed').map(c => c.key))
+  return channels.value.filter(ch => keys.has(ch.key))
+})
+const mobileGameChannels = computed(() => {
+  const keys = new Set(communities.value.filter(c => c.domain !== 'news' && c.domain !== 'feed').map(c => c.key))
+  return channels.value.filter(ch => keys.has(ch.key))
+})
+const MOBILE_SECTIONS = [
+  { to: '/official', label: '官方动态', icon: Newspaper },
+  { to: '/columns', label: '版本专栏', icon: BookOpen },
+  { to: '/steam', label: 'Steam 追踪', icon: Flame },
+  { to: '/contents', label: '内容库', icon: Layers },
+] as const
+const MOBILE_TOOLS = [
+  { to: '/stats', label: '数据统计', icon: BarChart3 },
+  { to: '/sources', label: '来源健康', icon: HeartPulse },
+  { to: '/watch', label: '订阅与通知', icon: BellRing },
+  { to: '/project', label: '开源与更新', icon: GitHubMark },
+] as const
+
 // ---------- 频道按宽度收纳（md 起）----------
 // 依次放入能完整显示的频道，其余收进"更多"；当前频道始终占一个位置。手机端整行横滑，不收纳。
 const channelBar = ref<HTMLElement | null>(null)
@@ -88,7 +121,13 @@ function measureChannels() {
 
 let navObserver: ResizeObserver | undefined
 let desktopQuery: MediaQueryList | undefined
-const syncDesktop = () => { desktop.value = !!desktopQuery?.matches }
+const syncDesktop = () => {
+  desktop.value = !!desktopQuery?.matches
+  if (desktop.value) {
+    mobileNavOpen.value = false
+    nextTick(measureChannels)
+  }
+}
 function revealActiveChannel() {
   const nav = channelNav.value
   if (nav && desktop.value) {
@@ -138,22 +177,40 @@ async function handleLogout() {
 
 <template>
   <header class="glass sticky top-0 z-40">
-    <!-- 手机端两行：品牌 + 工具一行，频道独占一行横滑；md 起合并为一行 -->
-    <div class="mx-auto flex max-w-[1280px] flex-wrap items-center gap-x-3 px-4 md:h-16 md:flex-nowrap lg:gap-6 lg:px-8">
-      <NuxtLink to="/" class="@container md:[container-type:normal] flex h-14 min-w-0 flex-1 items-center gap-2.5 md:h-auto md:flex-none md:shrink-0" aria-label="AniSignal 首页">
+    <!-- 手机端收口为单行 56px（频道收进左侧分组抽屉，释放首屏空间）；md 起恢复完整桌面频道栏 -->
+    <div class="mx-auto flex h-14 max-w-[1280px] items-center gap-x-2 px-3 sm:px-4 md:h-16 md:gap-x-3 lg:gap-6 lg:px-8">
+      <!-- 手机端：左侧频道抽屉触发按钮 + 品牌图标 -->
+      <div class="flex min-w-0 items-center gap-1.5 md:hidden">
+        <NuxtLink to="/" class="grid size-9 shrink-0 place-items-center rounded-[10px]" aria-label="AniSignal 首页">
+          <img src="/icon-64.webp" alt="" width="30" height="30" class="size-[30px] rounded-[9px]">
+        </NuxtLink>
+        <button
+          type="button"
+          class="inline-flex h-9 max-w-[10.5rem] items-center gap-1.5 rounded-full border border-line bg-card/85 px-2.5 text-[13px] font-semibold text-ink transition-colors hover:bg-chip"
+          aria-label="打开频道与导航抽屉"
+          :aria-expanded="mobileNavOpen"
+          @click="mobileNavOpen = true"
+        >
+          <span class="size-2 shrink-0 rounded-full" :class="mobileActiveChannel.dot" aria-hidden="true" />
+          <span class="truncate">{{ mobileActiveChannel.label }}</span>
+          <ChevronDown :size="13" class="shrink-0 text-muted" aria-hidden="true" />
+        </button>
+      </div>
+
+      <!-- 桌面端（md+）：保持既有品牌与横向频道栏不变 -->
+      <NuxtLink to="/" class="hidden shrink-0 items-center gap-2.5 md:flex" aria-label="AniSignal 首页">
         <img src="/icon-64.webp" alt="" width="32" height="32" class="size-8 shrink-0 rounded-[9px]">
-        <span class="num hidden text-[19px] font-bold tracking-tight text-ink @min-[128px]:inline md:inline">AniSignal</span>
+        <span class="num text-[19px] font-bold tracking-tight text-ink">AniSignal</span>
       </NuxtLink>
       <LayoutGroup id="topbar-channels">
         <nav
           ref="channelBar"
           aria-label="频道"
-          class="order-last -mx-4 flex h-11 w-[calc(100%+2rem)] min-w-0 items-stretch border-t border-line pl-1 md:order-none md:mx-0 md:h-auto md:w-auto md:flex-1 md:self-stretch md:border-t-0 md:pl-0"
+          class="hidden min-w-0 flex-1 items-stretch self-stretch md:flex"
         >
-          <!-- 手机端频道条横滑、右缘渐隐提示还能滑；md 起放不下的频道收进"更多" -->
           <div
             ref="channelNav"
-            class="flex min-w-0 flex-1 items-stretch overflow-x-auto md:flex-initial scroll-hint [scrollbar-width:none] md:overflow-hidden md:[mask-image:none]"
+            class="flex min-w-0 flex-initial items-stretch overflow-hidden"
           >
             <NuxtLink
               v-for="ch in shownChannels"
@@ -182,7 +239,7 @@ async function handleLogout() {
           </div>
         </nav>
       </LayoutGroup>
-      <div class="ml-auto flex shrink-0 items-center gap-1 md:ml-0">
+      <div class="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1 md:ml-0">
         <a
           v-if="t('source_url') || PROJECT_GITHUB_URL"
           :href="t('source_url') || PROJECT_GITHUB_URL"
@@ -190,7 +247,7 @@ async function handleLogout() {
           rel="noopener noreferrer"
           aria-label="在 GitHub 查看 AniSignal 项目"
           title="GitHub 仓库"
-          class="grid size-10 place-items-center rounded-[10px] text-muted transition-colors hover:bg-chip hover:text-ink"
+          class="hidden size-10 place-items-center rounded-[10px] text-muted transition-colors hover:bg-chip hover:text-ink sm:grid"
         >
           <GitHubMark :size="19" />
         </a>
@@ -254,5 +311,96 @@ async function handleLogout() {
         </DropdownMenuRoot>
       </div>
     </div>
+
+    <!-- 手机端左侧分组频道抽屉 -->
+    <UiDrawer v-model:open="mobileNavOpen" side="left" title="频道与导航">
+      <div class="space-y-5">
+        <section>
+          <p class="mb-2 px-1 text-[11px] font-semibold tracking-wide text-faint">综合入口</p>
+          <div class="grid grid-cols-2 gap-1.5">
+            <NuxtLink
+              v-for="ch in mobilePrimaryChannels"
+              :key="ch.key"
+              :to="ch.to"
+              class="flex h-10 items-center gap-2 rounded-xl border px-3 text-sm transition-colors"
+              :class="activeChannel === ch.key ? 'border-brand/40 bg-brand-soft font-semibold text-brand-ink' : 'border-line-soft bg-canvas/50 text-ink-2 hover:bg-chip hover:text-ink'"
+            >
+              <span class="size-2 shrink-0 rounded-full" :class="ch.dot" aria-hidden="true" />
+              <span class="truncate">{{ ch.label }}</span>
+            </NuxtLink>
+          </div>
+        </section>
+
+        <section v-if="mobileFeaturedChannels.length">
+          <p class="mb-2 px-1 text-[11px] font-semibold tracking-wide text-faint">资讯与主题</p>
+          <div class="grid grid-cols-2 gap-1.5">
+            <NuxtLink
+              v-for="ch in mobileFeaturedChannels"
+              :key="ch.key"
+              :to="ch.to"
+              class="flex h-10 items-center gap-2 rounded-xl border px-3 text-sm transition-colors"
+              :class="activeChannel === ch.key ? 'border-brand/40 bg-brand-soft font-semibold text-brand-ink' : 'border-line-soft bg-canvas/50 text-ink-2 hover:bg-chip hover:text-ink'"
+            >
+              <span class="size-2 shrink-0 rounded-full" :class="ch.dot" aria-hidden="true" />
+              <span class="truncate">{{ ch.label }}</span>
+            </NuxtLink>
+          </div>
+        </section>
+
+        <section v-if="mobileGameChannels.length">
+          <p class="mb-2 px-1 text-[11px] font-semibold tracking-wide text-faint">游戏分区（{{ mobileGameChannels.length }}）</p>
+          <div class="grid grid-cols-2 gap-1.5">
+            <NuxtLink
+              v-for="ch in mobileGameChannels"
+              :key="ch.key"
+              :to="ch.to"
+              class="flex h-10 items-center gap-2 rounded-xl border px-2.5 text-[13px] transition-colors"
+              :class="activeChannel === ch.key ? 'border-brand/40 bg-brand-soft font-semibold text-brand-ink' : 'border-line-soft bg-canvas/50 text-ink-2 hover:bg-chip hover:text-ink'"
+            >
+              <span class="size-2 shrink-0 rounded-full" :class="ch.dot" aria-hidden="true" />
+              <span class="truncate">{{ ch.label }}</span>
+            </NuxtLink>
+          </div>
+        </section>
+
+        <section>
+          <p class="mb-2 px-1 text-[11px] font-semibold tracking-wide text-faint">更多栏目</p>
+          <div class="grid grid-cols-2 gap-1.5">
+            <NuxtLink
+              v-for="item in MOBILE_SECTIONS"
+              :key="item.to"
+              :to="item.to"
+              class="flex h-10 items-center gap-2 rounded-xl border px-2.5 text-[13px] transition-colors"
+              :class="route.path.startsWith(item.to) ? 'border-brand/40 bg-brand-soft font-semibold text-brand-ink' : 'border-line-soft bg-canvas/50 text-ink-2 hover:bg-chip hover:text-ink'"
+            >
+              <component :is="item.icon" :size="15" class="shrink-0 opacity-80" aria-hidden="true" />
+              <span class="truncate">{{ item.label }}</span>
+            </NuxtLink>
+          </div>
+        </section>
+
+        <section>
+          <p class="mb-2 px-1 text-[11px] font-semibold tracking-wide text-faint">全站工具</p>
+          <div class="grid grid-cols-2 gap-1.5">
+            <NuxtLink
+              v-for="tool in MOBILE_TOOLS"
+              :key="tool.to"
+              :to="tool.to"
+              class="flex h-10 items-center gap-2 rounded-xl border px-2.5 text-[13px] transition-colors"
+              :class="route.path === tool.to ? 'border-brand/40 bg-brand-soft font-semibold text-brand-ink' : 'border-line-soft bg-canvas/50 text-ink-2 hover:bg-chip hover:text-ink'"
+            >
+              <component :is="tool.icon" :size="15" class="shrink-0 opacity-80" aria-hidden="true" />
+              <span class="truncate">{{ tool.label }}</span>
+            </NuxtLink>
+          </div>
+        </section>
+      </div>
+
+      <template v-if="!user && !route.path.startsWith('/admin')" #footer>
+        <NuxtLink :to="loginRoute(route.fullPath)" class="btn-primary inline-flex h-10 w-full items-center justify-center text-sm">
+          登录 / 注册账号
+        </NuxtLink>
+      </template>
+    </UiDrawer>
   </header>
 </template>

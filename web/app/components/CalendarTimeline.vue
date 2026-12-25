@@ -152,7 +152,11 @@ function isCompleted(entry: CalendarEntry) {
         <h2 class="num text-lg font-bold text-ink sm:text-xl">{{ rangeLabel }}</h2>
         <span class="rounded-md bg-chip px-1.5 py-0.5 text-[11px] font-medium text-muted">{{ tzShortLabel }}</span>
         <span class="text-xs text-muted">
-          {{ loading ? '加载中…' : `共 ${model.totalBars} 项` }}
+          <template v-if="loading && !model.totalBars">
+            <span class="sd-skeleton inline-block h-3 w-12 rounded align-middle" aria-hidden="true" />
+            <span class="sr-only">正在同步日程…</span>
+          </template>
+          <template v-else>共 {{ model.totalBars }} 项</template>
         </span>
       </div>
       <div class="flex shrink-0 flex-wrap items-center gap-2">
@@ -216,7 +220,7 @@ function isCompleted(entry: CalendarEntry) {
       </div>
     </div>
 
-    <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-y border-line-soft bg-chip/25 px-4 py-2 text-[11px] text-muted sm:px-5">
+    <div class="hidden flex-wrap items-center gap-x-4 gap-y-1.5 border-y border-line-soft bg-chip/25 px-4 py-2 text-[11px] text-muted sm:flex sm:px-5">
       <span class="inline-flex items-center gap-1.5">
         <span class="h-2.5 w-5 rounded-sm bg-brand-soft ring-1 ring-inset ring-brand/40" aria-hidden="true" />
         区间日程（底边为进度）
@@ -246,7 +250,7 @@ function isCompleted(entry: CalendarEntry) {
       <div :class="minGridWidth">
         <!-- 日期刻度头 -->
         <div class="flex border-b border-line bg-card">
-          <div class="sticky left-0 z-40 flex w-[116px] shrink-0 items-center border-r border-line bg-card px-3 py-2 text-xs font-semibold text-muted sm:w-[148px] sm:px-4">
+          <div class="sticky left-0 z-40 flex w-[88px] shrink-0 items-center border-r border-line bg-card px-2.5 py-2 text-xs font-semibold text-muted sm:w-[148px] sm:px-4">
             游戏分区
           </div>
           <div class="relative flex-1 overflow-hidden">
@@ -302,7 +306,7 @@ function isCompleted(entry: CalendarEntry) {
         <div v-if="loading && !model.lanes.length" role="status" class="divide-y divide-line">
           <span class="sr-only">正在加载时间轴日程…</span>
           <div v-for="i in 4" :key="i" class="flex items-center" aria-hidden="true">
-            <div class="w-[116px] shrink-0 border-r border-line px-3 py-5 sm:w-[148px] sm:px-4">
+            <div class="w-[88px] shrink-0 border-r border-line px-2.5 py-5 sm:w-[148px] sm:px-4">
               <div class="sd-skeleton h-4 w-20 rounded" />
             </div>
             <div class="flex flex-1 items-center gap-6 px-4 py-5">
@@ -323,7 +327,7 @@ function isCompleted(entry: CalendarEntry) {
             class="flex"
           >
             <!-- 左侧粘性游戏名与折叠控制 -->
-            <div class="sticky left-0 z-30 flex w-[116px] shrink-0 flex-col justify-center gap-1 border-r border-line bg-card px-3 py-2.5 sm:w-[148px] sm:px-4">
+            <div class="sticky left-0 z-30 flex w-[88px] shrink-0 flex-col justify-center gap-1 border-r border-line bg-card px-2.5 py-2.5 sm:w-[148px] sm:px-4">
               <div class="flex min-w-0 items-center gap-2">
                 <span class="size-2 shrink-0 rounded-full" :class="laneMeta(lane.community).classes.dot" aria-hidden="true" />
                 <span class="min-w-0 truncate text-[13px] font-semibold text-ink">{{ laneMeta(lane.community).label }}</span>

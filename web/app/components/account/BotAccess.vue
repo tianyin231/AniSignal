@@ -136,7 +136,7 @@ async function copyToken() {
       <span>今日通知 {{ quota.notifications_used }}/{{ quota.daily_notifications }} 次</span>
     </div>
 
-    <p v-if="loading && !clients.length" role="status" class="mt-4 text-sm text-faint">正在加载接入…</p>
+    <UiSkeleton v-if="loading && !clients.length" variant="lines" :rows="2" label="正在加载接入…" class="mt-4" />
     <ul v-else-if="clients.length" class="mt-4 divide-y divide-line-soft border-y border-line-soft">
       <li v-for="row in [...active, ...revoked]" :key="row.id" class="flex flex-wrap items-center gap-x-3 gap-y-1 py-3" :class="row.enabled ? '' : 'opacity-60'">
         <span class="size-2 shrink-0 rounded-full" :class="!row.enabled ? 'bg-faint' : row.online ? 'bg-ok' : 'bg-warn'" aria-hidden="true" />

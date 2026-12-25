@@ -47,7 +47,7 @@ defineExpose({ focus: () => input.value?.focus() })
     </form>
     <UiNotice v-if="keywordError" tone="error" class="mt-3">{{ keywordError }}</UiNotice>
 
-    <p v-if="loading.keywords" role="status" class="mt-4 text-xs text-faint">正在加载关键词…</p>
+    <UiSkeleton v-if="loading.keywords" variant="lines" :rows="2" label="正在加载关键词…" class="mt-4" />
     <UiNotice v-else-if="errors.keywords" tone="warn" class="mt-3">
       {{ errors.keywords }}<button type="button" class="ml-2 font-semibold underline" @click="center.fetchKeywords()">重试</button>
     </UiNotice>

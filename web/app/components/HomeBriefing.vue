@@ -19,10 +19,10 @@ const pill = 'panel flex flex-col gap-0.5 rounded-xl px-3 py-2.5 sm:flex-row sm:
 </script>
 
 <template>
-  <section class="mb-5 flex flex-wrap items-end justify-between gap-4">
+  <section class="mb-3 flex flex-wrap items-end justify-between gap-3 md:mb-5 md:gap-4">
     <div class="wall-heading">
-      <p class="mono mb-1.5 text-xs tracking-wide text-muted">{{ dateLine }}</p>
-      <h1 class="text-[28px] font-bold leading-tight text-ink sm:text-[32px]">今日信号</h1>
+      <p class="mono mb-1 text-[11px] tracking-wide text-muted sm:mb-1.5 sm:text-xs">{{ dateLine }}</p>
+      <h1 class="text-2xl font-bold leading-tight text-ink sm:text-[32px]">今日信号</h1>
     </div>
     <div class="grid w-full grid-cols-3 gap-2 sm:flex sm:w-auto sm:gap-2.5">
       <NuxtLink to="/stats" :class="[pill, 'transition-colors hover:border-faint/60']" title="查看每日入库统计">

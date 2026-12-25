@@ -54,7 +54,7 @@ const links = computed(() => [
 </script>
 
 <template>
-  <div class="wall-surface mb-5 flex items-center justify-between gap-3">
+  <div class="wall-surface mb-3 flex items-center justify-between gap-2 md:mb-5 md:gap-3">
     <nav ref="nav" class="scroll-hint flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]" aria-label="站点栏目">
       <NuxtLink
         v-for="link in links"

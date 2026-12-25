@@ -605,7 +605,7 @@ const deliveryStatusLabel: Record<string, string> = {
           <p v-if="detail?.status === 'banned'" class="mt-3 rounded-md bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400">
             已封禁{{ detail?.banned_at ? `（${fmtTime(detail.banned_at)}）` : '' }}{{ detail?.banned_reason ? `：${detail.banned_reason}` : '' }}
           </p>
-          <p v-if="detailLoading" class="mt-4 text-sm text-muted">正在加载用户详情…</p>
+          <UiSkeleton v-if="detailLoading" variant="lines" :rows="4" label="正在加载用户详情…" class="mt-4" />
           <form v-if="detail && !detailLoading" class="mt-4 rounded-lg border border-line p-3.5" aria-label="机器人推送容量" @submit.prevent="saveBotCapacity()">
             <h3 class="text-sm font-medium text-ink">机器人推送容量</h3>
             <p class="mt-1 text-xs text-muted">留空使用默认配额；会话数为该用户所有接入合计。</p>

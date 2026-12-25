@@ -466,7 +466,7 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
       <UiNotice v-if="customMessage" tone="ok" class="mt-4">{{ customMessage }}</UiNotice>
     </section>
 
-    <p v-if="loading.custom && !customFeeds.length" role="status" class="px-1 text-sm text-faint">正在加载监控…</p>
+    <UiSkeleton v-if="loading.custom && !customFeeds.length" variant="reports" :rows="2" label="正在加载监控…" />
     <UiNotice v-else-if="errors.custom" tone="warn">
       {{ errors.custom }}<button type="button" class="ml-2 font-semibold underline" @click="center.fetchCustom()">重试</button>
     </UiNotice>

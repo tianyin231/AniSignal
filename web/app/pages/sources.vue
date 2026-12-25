@@ -27,7 +27,48 @@ function communityBadge(community?: string) {
 
     <UiSkeleton v-if="status === 'pending'" variant="table" :rows="10" label="正在加载来源健康…" />
     <section v-else-if="error" role="alert" class="panel px-4 py-10 text-center text-sm text-warn">来源暂时加载失败。<button type="button" class="ml-1 underline" @click="refresh()">重新加载</button></section>
-    <section v-else class="panel overflow-x-auto">
+    <template v-else>
+      <!-- 手机端紧凑卡片清单（告别 720px 宽表格左右横滑找状态） -->
+      <section class="panel divide-y divide-line-soft overflow-hidden md:hidden" aria-label="来源健康清单">
+        <article
+          v-for="s in data?.items ?? []"
+          :key="`m-${s.platform}-${s.name}`"
+          class="space-y-1.5 px-3.5 py-3"
+          :class="s.consecutive_failures > 0 ? 'bg-amber-500/5' : ''"
+        >
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <p class="truncate text-sm font-semibold text-ink">{{ s.name }}</p>
+              <p class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
+                <span
+                  v-if="communityBadge(s.community)"
+                  class="chip px-1.5 py-0 text-[10px]"
+                  :class="communityBadge(s.community)!.chip"
+                >{{ communityBadge(s.community)!.label }}</span>
+                <span class="inline-flex items-center gap-1 text-ink-2">
+                  <span
+                    class="grid size-3.5 shrink-0 place-items-center rounded-full text-[7px] font-bold text-white"
+                    :class="platformInfo(s.platform).badge"
+                  >{{ platformInfo(s.platform).short }}</span>
+                  {{ platformInfo(s.platform).label }}
+                </span>
+                <span class="text-faint">{{ TARGET_TYPE_LABELS[s.target_type] ?? s.target_type }}</span>
+              </p>
+            </div>
+            <span v-if="!s.enabled" class="chip shrink-0 bg-zinc-500/10 font-medium text-zinc-500 dark:text-zinc-400">已停用</span>
+            <span v-else-if="s.consecutive_failures > 0" class="chip shrink-0 bg-amber-500/15 font-medium text-amber-700 dark:text-amber-300">异常</span>
+            <span v-else class="chip shrink-0 bg-emerald-500/10 font-medium text-emerald-700 dark:text-emerald-300">正常</span>
+          </div>
+          <div class="flex items-center justify-between gap-2 text-[11px] text-faint">
+            <span class="mono tabular-nums">最近成功：{{ s.last_success_at ? fmtTime(s.last_success_at) : '尚未成功' }}</span>
+            <span v-if="s.consecutive_failures > 0" class="text-warn">连续失败 {{ s.consecutive_failures }} 次</span>
+          </div>
+        </article>
+        <p v-if="!(data?.items ?? []).length" class="px-4 py-10 text-center text-sm text-faint">暂无已接入来源</p>
+      </section>
+
+      <!-- 桌面端（md+）保持原有完整表格不变 -->
+      <section class="panel hidden overflow-x-auto md:block">
       <table class="w-full min-w-[720px] text-left text-[13px]">
         <thead>
           <tr class="border-b border-line text-xs text-muted">
@@ -83,6 +124,7 @@ function communityBadge(community?: string) {
           </tr>
         </tbody>
       </table>
-    </section>
+      </section>
+    </template>
   </div>
 </template>

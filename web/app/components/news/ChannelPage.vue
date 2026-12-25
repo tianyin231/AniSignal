@@ -254,19 +254,19 @@ onBeforeUnmount(() => {
 <template>
   <div class="min-w-0 max-w-full overflow-x-clip">
     <SignalHero
-      class="mb-5"
+      class="mb-3 md:mb-5"
       :theme-class="heroTheme"
       :cover="leadCover"
       :aria-label="lead?.headline || copy.title"
     >
-      <div class="flex min-w-0 flex-col gap-3 sm:min-h-[260px] sm:justify-center">
-        <p class="mono text-xs tracking-wide text-white/55">{{ dateLine }}</p>
-        <p class="num text-xs font-medium uppercase tracking-[0.28em] text-accent-ink">{{ copy.en }}</p>
-        <h1 v-if="lead" class="min-w-0 max-w-full text-[26px] font-extrabold leading-[1.18] text-white sm:text-[34px]">
-          <NuxtLink :to="newsLink(lead)" class="line-clamp-3 block max-w-full hover:text-white/85">{{ lead.headline }}</NuxtLink>
+      <div class="flex min-w-0 flex-col gap-2.5 sm:min-h-[260px] sm:justify-center sm:gap-3">
+        <p class="mono text-[11px] tracking-wide text-white/55 sm:text-xs">{{ dateLine }}</p>
+        <p class="num text-[11px] font-medium uppercase tracking-[0.28em] text-accent-ink sm:text-xs">{{ copy.en }}</p>
+        <h1 v-if="lead" class="min-w-0 max-w-full text-[21px] font-extrabold leading-[1.22] text-white sm:text-[34px] sm:leading-[1.18]">
+          <NuxtLink :to="newsLink(lead)" class="line-clamp-2 block max-w-full hover:text-white/85 sm:line-clamp-3">{{ lead.headline }}</NuxtLink>
         </h1>
-        <h1 v-else-if="status !== 'pending'" class="text-[40px] font-extrabold leading-none tracking-wide text-white sm:text-[56px]">{{ copy.title }}</h1>
-        <p v-if="lead?.summary" class="line-clamp-3 min-w-0 max-w-full text-[15px] leading-relaxed text-white/75">{{ lead.summary }}</p>
+        <h1 v-else-if="status !== 'pending'" class="text-[32px] font-extrabold leading-none tracking-wide text-white sm:text-[56px]">{{ copy.title }}</h1>
+        <p v-if="lead?.summary" class="line-clamp-2 min-w-0 max-w-full text-sm leading-relaxed text-white/75 sm:line-clamp-3 sm:text-[15px]">{{ lead.summary }}</p>
         <div class="mt-1 grid grid-cols-3 gap-3">
           <p class="min-w-0"><span class="num block text-2xl font-bold text-accent-ink sm:text-3xl">{{ pulse?.day ?? '—' }}</span><span class="mt-0.5 block text-[11px] leading-tight text-white/70 sm:text-[13px]">条 · 24h</span></p>
           <p class="min-w-0"><span class="num block text-2xl font-bold text-accent-ink sm:text-3xl">{{ pulse?.week ?? '—' }}</span><span class="mt-0.5 block text-[11px] leading-tight text-white/70 sm:text-[13px]">条 · 7 天</span></p>

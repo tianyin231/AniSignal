@@ -57,9 +57,10 @@ onBeforeUnmount(() => controller.abort())
       </select>
       <span v-else-if="page > 1" class="mono">P{{ page }}</span>
       <span v-if="track">{{ subtitleLabel(track.language) }} · {{ track.cues.length }} 条</span>
-      <span v-else role="status">{{ loading ? '正在读取字幕…' : error }}</span>
-      <button v-if="error" type="button" class="link" @click="load">重新加载</button>
+      <span v-else-if="error && !loading" role="status">{{ error }}</span>
+      <button v-if="error && !loading" type="button" class="link" @click="load">重新加载</button>
     </div>
+    <UiSkeleton v-if="loading && !track" variant="lines" :rows="3" label="正在读取字幕…" class="px-4 pb-4 sm:px-5" />
     <SubtitleCues v-if="track" :bvid="bvid" :page="page" :cues="track.cues" />
   </details>
 </template>

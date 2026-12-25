@@ -81,7 +81,8 @@ const avatarFailed = (url: string) => { if (!failedAvatars.value.includes(url)) 
               <template v-if="repo.commits[0]"> · <time :datetime="repo.commits[0].committed_at" :title="fmtTime(repo.commits[0].committed_at)">{{ ago(repo.commits[0].committed_at) }}</time></template>
             </p>
             <a v-if="repo.commits[0]" :href="repo.commits[0].url" target="_blank" rel="noopener noreferrer" class="mt-1 line-clamp-2 break-words text-sm font-medium leading-snug text-ink transition-colors hover:text-brand-ink">{{ repo.commits[0].title }}</a>
-            <p v-else class="mt-1 text-sm text-faint">{{ status === 'pending' ? '正在读取提交记录…' : '暂时读不到提交记录' }}</p>
+            <UiSkeleton v-else-if="status === 'pending'" variant="lines" :rows="2" label="正在读取提交记录…" class="mt-2" />
+            <p v-else class="mt-1 text-sm text-faint">暂时读不到提交记录</p>
           </div>
 
           <div class="mt-auto flex items-center gap-4 pt-2 text-xs text-muted">
@@ -130,7 +131,7 @@ const avatarFailed = (url: string) => { if (!failedAvatars.value.includes(url)) 
 
         <div v-if="status === 'pending' && !data" role="status" class="space-y-5 px-5 py-7 sm:px-6">
           <span class="sr-only">正在加载 GitHub 更新记录…</span>
-          <div v-for="i in 4" :key="i" class="space-y-2.5 motion-safe:animate-pulse" aria-hidden="true"><div class="h-4 w-3/4 rounded bg-chip" /><div class="h-3 w-1/2 rounded bg-chip" /></div>
+          <div v-for="i in 4" :key="i" class="space-y-2.5" aria-hidden="true"><div class="sd-skeleton h-4 w-3/4 rounded" /><div class="sd-skeleton h-3 w-1/2 rounded" /></div>
         </div>
         <ol v-else-if="timeline.length" class="divide-y divide-line-soft">
           <li v-for="(commit, index) in timeline" :key="`${commit.repo.key}-${commit.sha}`" class="relative flex gap-3 px-5 py-5 sm:gap-4 sm:px-6">
@@ -195,7 +196,8 @@ const avatarFailed = (url: string) => { if (!failedAvatars.value.includes(url)) 
               </a>
             </li>
           </ul>
-          <p v-else class="px-5 py-7 text-sm text-muted">{{ status === 'pending' ? '正在读取贡献记录…' : '贡献记录暂时不可用。' }}</p>
+          <UiSkeleton v-else-if="status === 'pending'" variant="lines" :rows="3" label="正在读取贡献记录…" class="px-5 py-6" />
+          <p v-else class="px-5 py-7 text-sm text-muted">贡献记录暂时不可用。</p>
           <a :href="`${mainRepository.url}/graphs/contributors`" target="_blank" rel="noopener noreferrer" class="flex min-h-12 items-center justify-center gap-1.5 border-t border-line-soft text-xs text-muted transition-colors hover:bg-chip hover:text-ink">在 GitHub 查看全部 <ArrowUpRight :size="13" aria-hidden="true" /></a>
         </section>
 

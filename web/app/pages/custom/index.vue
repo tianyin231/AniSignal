@@ -139,9 +139,7 @@ const pill = 'panel flex flex-col gap-0.5 rounded-xl px-3 py-2.5 sm:flex-row sm:
 
     <div class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
       <div class="min-w-0">
-        <div v-if="status === 'pending' && !data" class="grid gap-4 sm:grid-cols-2" aria-hidden="true">
-          <div v-for="i in 4" :key="i" class="panel h-56 animate-pulse" />
-        </div>
+        <UiSkeleton v-if="status === 'pending' && !data" variant="reports" :rows="4" label="正在加载定制监控…" />
         <UiNotice v-else-if="error" tone="warn">
           监控列表暂时加载失败。<button type="button" class="ml-1 font-semibold underline" @click="refresh()">重新加载</button>
         </UiNotice>

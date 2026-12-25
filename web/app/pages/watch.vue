@@ -158,7 +158,9 @@ const signedIn = computed(() => loaded.value && !!user.value)
               {{ channel.state()!.text }}
             </template>
             <template v-else>
-              <span class="size-2 shrink-0 rounded-full bg-line" aria-hidden="true" />正在读取当前状态…
+              <span class="size-2 shrink-0 rounded-full bg-line" aria-hidden="true" />
+              <span class="sd-skeleton h-3.5 w-36 rounded" aria-hidden="true" />
+              <span class="sr-only">正在读取当前状态…</span>
             </template>
           </p>
           <div class="mt-3 flex items-center gap-4">

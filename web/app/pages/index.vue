@@ -390,8 +390,15 @@ onBeforeUnmount(() => {
     </div>
     <!-- 精选加载中：低干扰骨架，避免先闪"暂无"再替换 -->
     <div v-else-if="highlightsStatus === 'pending' && !highlightsData" class="grid items-start gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]" aria-hidden="true">
-      <div class="panel min-h-[300px] w-full animate-pulse sm:min-h-[400px] lg:aspect-video" />
-      <div class="panel min-h-[140px] animate-pulse" />
+      <div class="panel min-h-[220px] w-full overflow-hidden p-5 sm:min-h-[380px] lg:aspect-video">
+        <div class="sd-skeleton size-full rounded-xl" />
+      </div>
+      <div class="panel space-y-3 p-5">
+        <div class="sd-skeleton h-4 w-24 rounded" />
+        <div class="sd-skeleton h-3.5 w-full rounded" />
+        <div class="sd-skeleton h-3.5 w-4/5 rounded" />
+        <div class="sd-skeleton h-3.5 w-3/5 rounded" />
+      </div>
     </div>
     <!-- 精选缺位（无数据/加载失败）：不放大空框，右栏卡片双列补位 -->
     <div v-else class="grid items-start gap-5 md:grid-cols-2">
@@ -408,14 +415,14 @@ onBeforeUnmount(() => {
 
     <HomeChangesList
       :key="homeCommunity"
-      class="mt-10"
+      class="mt-6 lg:mt-10"
       :calendar="calendarData"
       :changes="changesData"
       :now="referenceTime"
       :show-community="aggregate"
     />
 
-    <div class="mt-10 grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+    <div class="mt-6 grid items-start gap-5 lg:mt-10 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:gap-6">
       <section
         ref="feedSection"
         class="panel min-w-0 scroll-mt-28 overflow-hidden md:scroll-mt-20"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronDown, LogOut, Menu, X } from 'lucide-vue-next'
+import { LogOut, Menu } from 'lucide-vue-next'
 import AppShell from '~/components/AppShell.vue'
 import { ADMIN_NAV_GROUPS } from '~/utils/lexicon'
 
@@ -34,22 +34,19 @@ function handleLogout() {
       </template>
 
       <div v-else class="space-y-4 lg:grid lg:grid-cols-[204px_minmax(0,1fr)] lg:items-start lg:gap-6 lg:space-y-0">
-        <!-- 移动端顶部栏与可折叠分组菜单 -->
+        <!-- 移动端顶部栏 + 左侧滑出分组抽屉（不再原地撑开挤走后台内容） -->
         <div class="wall-surface lg:hidden">
           <div class="flex items-center justify-between gap-2">
             <button
               type="button"
               class="inline-flex h-9 items-center gap-2 rounded-[10px] px-2 text-sm font-semibold text-ink hover:bg-chip"
               :aria-expanded="mobileOpen"
-              aria-controls="admin-mobile-nav"
-              @click="mobileOpen = !mobileOpen"
+              @click="mobileOpen = true"
             >
-              <X v-if="mobileOpen" :size="16" />
-              <Menu v-else :size="16" />
+              <Menu :size="16" />
               <span>管理看板</span>
               <span class="text-faint">/</span>
               <span class="text-brand-ink">{{ activeLabel }}</span>
-              <ChevronDown :size="14" class="text-muted transition-transform" :class="{ 'rotate-180': mobileOpen }" />
             </button>
             <div class="flex items-center gap-2 text-xs">
               <NuxtLink to="/" class="text-muted hover:text-ink">返回站点</NuxtLink>
@@ -64,25 +61,41 @@ function handleLogout() {
             </div>
           </div>
 
-          <nav v-if="mobileOpen" id="admin-mobile-nav" aria-label="管理功能" class="mt-3 space-y-3 border-t border-line pt-3">
-            <div v-for="group in ADMIN_NAV_GROUPS" :key="group.key">
-              <p class="mb-1.5 px-1 text-[11px] font-semibold text-faint">{{ group.label }}</p>
-              <div class="flex flex-wrap gap-1">
-                <NuxtLink
-                  v-for="item in group.items"
-                  :key="item.to"
-                  :to="item.to"
-                  class="inline-flex h-8 items-center whitespace-nowrap rounded-lg px-3 text-[13px] transition-colors"
-                  :aria-current="route.path === item.to ? 'page' : undefined"
-                  :class="route.path === item.to
-                    ? 'bg-brand-soft font-semibold text-brand-ink'
-                    : 'text-ink-2 hover:bg-chip hover:text-ink'"
-                >
-                  {{ item.label }}
-                </NuxtLink>
+          <UiDrawer v-model:open="mobileOpen" side="left" title="管理看板" :description="!token && user?.is_admin ? user.email : '系统与信源管理'">
+            <nav aria-label="管理功能" class="space-y-4">
+              <div v-for="group in ADMIN_NAV_GROUPS" :key="group.key">
+                <p class="mb-1.5 px-1 text-[11px] font-semibold tracking-wide text-faint">{{ group.label }}</p>
+                <div class="grid grid-cols-2 gap-1.5">
+                  <NuxtLink
+                    v-for="item in group.items"
+                    :key="item.to"
+                    :to="item.to"
+                    class="flex h-9 items-center rounded-xl border px-3 text-[13px] transition-colors"
+                    :aria-current="route.path === item.to ? 'page' : undefined"
+                    :class="route.path === item.to
+                      ? 'border-brand/40 bg-brand-soft font-semibold text-brand-ink'
+                      : 'border-line-soft bg-canvas/50 text-ink-2 hover:bg-chip hover:text-ink'"
+                    @click="mobileOpen = false"
+                  >
+                    {{ item.label }}
+                  </NuxtLink>
+                </div>
               </div>
-            </div>
-          </nav>
+            </nav>
+            <template #footer>
+              <NuxtLink to="/" class="inline-flex h-9 flex-1 items-center justify-center rounded-[10px] border border-line text-xs font-medium text-ink-2 hover:bg-chip" @click="mobileOpen = false">
+                返回站点
+              </NuxtLink>
+              <button
+                v-if="token"
+                type="button"
+                class="inline-flex h-9 flex-1 items-center justify-center gap-1 rounded-[10px] border border-hot/30 bg-hot/5 text-xs font-medium text-hot hover:bg-hot/10"
+                @click="handleLogout"
+              >
+                <LogOut :size="13" /> 退出管理
+              </button>
+            </template>
+          </UiDrawer>
         </div>
 
         <!-- 桌面端左侧轻量分组栏 -->

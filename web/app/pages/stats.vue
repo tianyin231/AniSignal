@@ -302,7 +302,7 @@ useSeoMeta({ title: '数据统计', description: '采集量、事件与商品追
 
     <template v-else-if="data">
       <section
-        class="grid gap-3 transition-opacity duration-200 sm:grid-cols-2 xl:grid-cols-4"
+        class="grid grid-cols-2 gap-2.5 transition-opacity duration-200 sm:gap-3 xl:grid-cols-4"
         :class="{ 'opacity-75': status === 'pending' }"
         aria-label="统计概览"
       >

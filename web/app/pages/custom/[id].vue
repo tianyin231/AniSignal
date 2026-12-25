@@ -126,9 +126,10 @@ const emptyText = computed(() => {
       <ArrowLeft :size="15" /> 定制监控
     </NuxtLink>
 
-    <div v-if="status === 'pending' && !data" class="space-y-4" aria-hidden="true">
-      <div class="h-20 w-2/3 animate-pulse rounded-2xl bg-chip" />
-      <div class="panel h-96 animate-pulse" />
+    <div v-if="status === 'pending' && !data" role="status" class="space-y-4">
+      <span class="sr-only">正在加载监控详情…</span>
+      <div class="sd-skeleton h-20 w-2/3 rounded-2xl" aria-hidden="true" />
+      <UiSkeleton variant="feed" :rows="5" label="正在加载监控动态…" />
     </div>
     <section v-else-if="error || !data" class="panel px-5 py-14 text-center">
       <p class="text-sm text-muted">{{ error ? '监控暂时加载失败，请稍后刷新。' : '监控不存在，或者是私有监控，需要登录所属账号后查看。' }}</p>

@@ -183,7 +183,7 @@ async function removeRow(row: WebhookRow) {
     <UiNotice v-if="error" tone="error" class="mt-4">{{ error }}</UiNotice>
     <UiNotice v-if="message" tone="ok" class="mt-4">{{ message }}</UiNotice>
 
-    <p v-if="loading && !items.length" role="status" class="mt-4 text-sm text-faint">正在加载 Webhook…</p>
+    <UiSkeleton v-if="loading && !items.length" variant="lines" :rows="2" label="正在加载 Webhook…" class="mt-4" />
     <ul v-else-if="items.length" class="mt-4 divide-y divide-line-soft border-y border-line-soft">
       <li v-for="row in items" :key="row.id" class="py-3" :class="row.enabled ? '' : 'opacity-65'">
         <div class="flex items-center gap-2.5">

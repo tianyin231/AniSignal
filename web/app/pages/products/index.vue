@@ -80,7 +80,7 @@ useVisibleRefresh(() => refresh({ dedupe: 'defer' }), () => status.value !== 'pe
     <div
       v-else-if="visibleProducts.length"
       :key="`${scope}-${filter}`"
-      class="sd-reveal grid grid-cols-1 gap-5 transition-opacity duration-200 sm:auto-rows-fr sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+      class="sd-reveal grid grid-cols-2 gap-2.5 transition-opacity duration-200 sm:auto-rows-fr sm:gap-5 lg:grid-cols-3 xl:grid-cols-4"
       :class="{ 'opacity-65': status === 'pending' }"
     >
       <NuxtLink
@@ -89,31 +89,31 @@ useVisibleRefresh(() => refresh({ dedupe: 'defer' }), () => status.value !== 'pe
         :to="{ path: `/products/${p.slug}`, query: { community: scope } }"
         class="panel group flex min-w-0 flex-col overflow-hidden transition-shadow hover:shadow-lg focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-brand [overflow-wrap:anywhere]"
       >
-        <ProductArtwork :src="p.images?.[0]" :name="p.name" :kind="p.product_type" cover class="aspect-[16/10] shrink-0 border-b border-line-soft" />
-        <div class="flex flex-1 flex-col p-4">
-        <div class="flex flex-wrap items-start justify-between gap-3">
+        <ProductArtwork :src="p.images?.[0]" :name="p.name" :kind="p.product_type" cover class="aspect-[4/3] shrink-0 border-b border-line-soft sm:aspect-[16/10]" />
+        <div class="flex flex-1 flex-col p-2.5 sm:p-4">
+        <div class="flex flex-wrap items-start justify-between gap-2 sm:gap-3">
           <div class="min-w-0 flex-1">
-            <div class="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-muted">
-              <span v-if="p.product_type">{{ p.product_type }}</span>
+            <div class="mb-1.5 flex flex-wrap items-center gap-1.5 text-[10px] text-muted sm:mb-2 sm:gap-2 sm:text-[11px]">
+              <span v-if="p.product_type" class="hidden sm:inline">{{ p.product_type }}</span>
               <span
                 v-if="isAll && communityChip(p.community)"
                 class="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
                 :class="communityChip(p.community)!.chip"
               >{{ communityChip(p.community)!.label }}</span>
-              <span class="ml-auto inline-flex items-center gap-1.5"><span class="size-1.5 rounded-full" :class="p.monitor_status === 'archived' ? 'bg-faint' : 'bg-ok'" />{{ p.monitor_status === 'archived' ? '已归档' : '追踪中' }}</span>
+              <span class="ml-auto inline-flex items-center gap-1"><span class="size-1.5 rounded-full" :class="p.monitor_status === 'archived' ? 'bg-faint' : 'bg-ok'" />{{ p.monitor_status === 'archived' ? '已归档' : '追踪中' }}</span>
             </div>
-            <h2 class="line-clamp-2 text-lg font-bold leading-6 text-ink group-hover:text-brand-ink sm:min-h-12">
+            <h2 class="line-clamp-2 text-sm font-bold leading-5 text-ink group-hover:text-brand-ink sm:min-h-12 sm:text-lg sm:leading-6">
               {{ p.name }}
             </h2>
-            <p v-if="p.price_note" class="num mt-2 line-clamp-2 text-base font-semibold leading-6 text-ink-2 sm:min-h-12" :title="p.price_note">{{ p.price_note }}</p>
+            <p v-if="p.price_note" class="num mt-1.5 line-clamp-2 text-[13px] font-semibold leading-5 text-ink-2 sm:mt-2 sm:min-h-12 sm:text-base sm:leading-6" :title="p.price_note">{{ p.price_note }}</p>
             <p v-else class="mt-2 hidden min-h-12 sm:block" aria-hidden="true" />
-            <p class="mt-1 truncate text-xs text-muted sm:min-h-4">
+            <p class="mt-1 hidden truncate text-xs text-muted sm:block sm:min-h-4">
               {{ [p.publisher, p.skus.join(' / ')].filter(Boolean).join(' · ') }}
             </p>
           </div>
         </div>
-        <p class="mb-3 mt-2 min-h-4 truncate text-xs text-muted">{{ briefLine(p) }}</p>
-        <div class="mt-auto flex items-center justify-between gap-2 border-t border-line-soft pt-2.5 text-xs"><span class="mono text-faint">{{ p.fulfillment.updated_at ? fmtTime(p.fulfillment.updated_at) : '' }}</span><span class="shrink-0 font-medium text-brand-ink">查看进展 →</span></div>
+        <p class="mb-2 mt-1.5 min-h-4 truncate text-[11px] text-muted sm:mb-3 sm:mt-2 sm:text-xs">{{ briefLine(p) }}</p>
+        <div class="mt-auto flex items-center justify-between gap-1.5 border-t border-line-soft pt-2 text-[11px] sm:gap-2 sm:pt-2.5 sm:text-xs"><span class="mono truncate text-faint">{{ p.fulfillment.updated_at ? fmtTime(p.fulfillment.updated_at).slice(5) : '' }}</span><span class="shrink-0 font-medium text-brand-ink">进展 →</span></div>
         </div>
       </NuxtLink>
     </div>

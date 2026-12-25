@@ -4,7 +4,7 @@
  * 避免页脚跳起与数据到达后的大幅跳变。
  */
 withDefaults(defineProps<{
-  variant?: 'feed' | 'cards' | 'stats' | 'steam' | 'table' | 'reports'
+  variant?: 'feed' | 'cards' | 'stats' | 'steam' | 'table' | 'reports' | 'lines' | 'agenda'
   rows?: number
   label?: string
 }>(), {
@@ -110,6 +110,31 @@ withDefaults(defineProps<{
         </div>
       </div>
     </section>
+
+    <!-- 嵌入式轻骨架条（侧栏卡片 / 账号中心子卡片 / 履约追踪） -->
+    <div v-else-if="variant === 'lines'" class="space-y-2.5" aria-hidden="true">
+      <div
+        v-for="i in rows"
+        :key="i"
+        class="sd-skeleton rounded-md"
+        :class="i === 1 ? 'h-4 w-4/5' : i === rows ? 'h-3 w-1/2' : 'h-3.5 w-11/12'"
+      />
+    </div>
+
+    <!-- 嵌入式日程清单骨架（活动日历重点面板 / 月历当日详情） -->
+    <div v-else-if="variant === 'agenda'" class="divide-y divide-line-soft" aria-hidden="true">
+      <div v-for="i in rows" :key="i" class="space-y-2 px-5 py-3.5">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-1.5">
+            <span class="sd-skeleton h-4 w-12 rounded" />
+            <span class="sd-skeleton h-3.5 w-10 rounded" />
+          </div>
+          <span class="sd-skeleton h-3.5 w-16 rounded" />
+        </div>
+        <div class="sd-skeleton h-4 rounded-md" :class="i % 2 === 0 ? 'w-3/4' : 'w-11/12'" />
+        <div class="sd-skeleton h-3 w-2/5 rounded" />
+      </div>
+    </div>
 
     <!-- 周期报告卡骨架 -->
     <div v-else class="grid gap-4 md:grid-cols-2" aria-hidden="true">

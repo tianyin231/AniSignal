@@ -407,7 +407,7 @@ async function saveSignal() {
         </div>
         <button class="min-h-11 px-2 text-xs text-faint hover:text-ink-2" @click="signalProduct = null; editingSignal = null">关闭</button>
       </div>
-      <p v-if="signalsBusy && !signals.length" class="py-8 text-center text-sm text-faint">读取中…</p>
+      <UiSkeleton v-if="signalsBusy && !signals.length" variant="lines" :rows="4" label="正在读取履约信号…" class="py-4" />
       <div v-else-if="signals.length" class="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
         <div class="max-h-[34rem] space-y-2 overflow-y-auto pr-1">
           <button

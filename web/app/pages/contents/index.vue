@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Flame, Hash, Search, SearchX } from 'lucide-vue-next'
+import { Flame, Hash, Search, SearchX, SlidersHorizontal, X } from 'lucide-vue-next'
 import type { FeedOverview, PublicContentList } from '~/composables/usePublicApi'
 import { toRawItem } from '~/utils/public-utils'
 import { communityMeta, platformsForCommunity, useCommunityScope } from '~/composables/useGameSection'
@@ -120,6 +120,9 @@ const totalPages = computed(() => Math.min(MAX_PAGE, Math.max(1, Math.ceil((data
 const visiblePlatformTabs = computed(() => platformsForCommunity(scope.value).filter(key => key in platformMeta))
 const overviewTopics = computed(() => overviewData.value?.topics ?? [])
 const hasActiveFilters = computed(() => Boolean(q.value || activeTopic.value || platform.value))
+const mobileFilterOpen = ref(false)
+const mobileDrawerFilterCount = computed(() => Number(Boolean(platform.value)) + Number(Boolean(activeTopic.value)))
+const hasMobileDrawerFilters = computed(() => (visiblePlatformTabs.value.length > 1 && tab.value !== 'trending') || (Boolean(topic.value) && overviewTopics.value.length > 1))
 
 watch(scope, () => {
   if (platform.value && !visiblePlatformTabs.value.includes(platform.value)) {
@@ -231,31 +234,69 @@ const customCreateTo = computed(() =>
               <button type="submit" class="btn-primary h-9 shrink-0 px-3.5 text-xs">搜索</button>
             </form>
 
-            <div class="flex gap-0.5 self-start rounded-[10px] bg-chip p-[3px] sm:self-auto" role="tablist" aria-label="排序">
+            <div class="flex items-center justify-between gap-2 sm:justify-end">
+              <div class="flex gap-0.5 rounded-[10px] bg-chip p-[3px]" role="tablist" aria-label="排序">
+                <button
+                  type="button"
+                  role="tab"
+                  :aria-selected="!isHotMode"
+                  class="h-8 rounded-lg px-3.5 text-[13px] transition-colors"
+                  :class="!isHotMode ? 'bg-card font-semibold text-ink shadow-sm' : 'text-muted hover:text-ink'"
+                  @click="selectMode(false)"
+                >
+                  最新
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  :aria-selected="isHotMode"
+                  class="inline-flex h-8 items-center gap-1 rounded-lg px-3.5 text-[13px] transition-colors"
+                  :class="isHotMode ? 'bg-card font-semibold text-ink shadow-sm' : 'text-muted hover:text-ink'"
+                  @click="selectMode(true)"
+                >
+                  <Flame :size="14" class="text-hot" aria-hidden="true" />{{ topic ? '热门' : '热度飙升' }}
+                </button>
+              </div>
               <button
+                v-if="hasMobileDrawerFilters"
                 type="button"
-                role="tab"
-                :aria-selected="!isHotMode"
-                class="h-8 rounded-lg px-3.5 text-[13px] transition-colors"
-                :class="!isHotMode ? 'bg-card font-semibold text-ink shadow-sm' : 'text-muted hover:text-ink'"
-                @click="selectMode(false)"
+                class="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] border px-3 text-xs font-semibold transition-colors md:hidden"
+                :class="mobileDrawerFilterCount > 0 ? 'border-brand/50 bg-brand-soft text-brand-ink' : 'border-line bg-card text-ink-2 hover:bg-chip'"
+                aria-label="打开内容筛选抽屉"
+                :aria-expanded="mobileFilterOpen"
+                @click="mobileFilterOpen = true"
               >
-                最新
-              </button>
-              <button
-                type="button"
-                role="tab"
-                :aria-selected="isHotMode"
-                class="inline-flex h-8 items-center gap-1 rounded-lg px-3.5 text-[13px] transition-colors"
-                :class="isHotMode ? 'bg-card font-semibold text-ink shadow-sm' : 'text-muted hover:text-ink'"
-                @click="selectMode(true)"
-              >
-                <Flame :size="14" class="text-hot" aria-hidden="true" />{{ topic ? '热门' : '热度飙升' }}
+                <SlidersHorizontal :size="14" aria-hidden="true" />
+                <span>筛选</span>
+                <span v-if="mobileDrawerFilterCount > 0" class="num grid size-4 place-items-center rounded-full bg-brand text-[10px] font-bold text-white">
+                  {{ mobileDrawerFilterCount }}
+                </span>
               </button>
             </div>
           </div>
 
-          <div v-if="visiblePlatformTabs.length > 1 && tab !== 'trending'" class="mt-3 flex flex-wrap gap-1.5 border-t border-line-soft pt-3" aria-label="平台筛选">
+          <!-- 手机端已选平台/话题速览条 -->
+          <div v-if="mobileDrawerFilterCount > 0" class="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] md:hidden">
+            <button
+              v-if="platform"
+              type="button"
+              class="inline-flex h-7 items-center gap-1 rounded-full bg-brand-soft px-2.5 font-medium text-brand-ink"
+              @click="applyQuery({ platform: undefined })"
+            >
+              {{ platformMeta[platform as Platform]?.label ?? platform }} <X :size="11" aria-hidden="true" />
+            </button>
+            <button
+              v-if="activeTopic"
+              type="button"
+              class="inline-flex h-7 items-center gap-1 rounded-full bg-brand-soft px-2.5 font-medium text-brand-ink"
+              @click="applyQuery({ topic: undefined })"
+            >
+              #{{ activeTopic }} <X :size="11" aria-hidden="true" />
+            </button>
+          </div>
+
+          <!-- 桌面端（md+）保持原有内联平台与话题筛选 -->
+          <div v-if="visiblePlatformTabs.length > 1 && tab !== 'trending'" class="mt-3 hidden flex-wrap gap-1.5 border-t border-line-soft pt-3 md:flex" aria-label="平台筛选">
             <button
               type="button"
               class="h-7 rounded-full px-3 text-xs transition-colors"
@@ -278,7 +319,7 @@ const customCreateTo = computed(() =>
             </button>
           </div>
 
-          <div v-if="topic && overviewTopics.length > 1" class="mt-3 flex flex-wrap items-center gap-1.5 border-t border-line-soft pt-3" aria-label="话题筛选">
+          <div v-if="topic && overviewTopics.length > 1" class="mt-3 hidden flex-wrap items-center gap-1.5 border-t border-line-soft pt-3 md:flex" aria-label="话题筛选">
             <button
               type="button"
               class="h-7 rounded-full px-3 text-xs transition-colors"
@@ -403,5 +444,81 @@ const customCreateTo = computed(() =>
         />
       </aside>
     </div>
+
+    <!-- 手机端右侧内容筛选抽屉 -->
+    <UiDrawer v-if="hasMobileDrawerFilters" v-model:open="mobileFilterOpen" side="right" title="筛选内容">
+      <div class="space-y-5">
+        <section v-if="visiblePlatformTabs.length > 1 && tab !== 'trending'">
+          <p class="mb-2 text-xs font-semibold text-muted">来源平台</p>
+          <div class="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              class="flex h-9 items-center justify-center rounded-xl border px-2.5 text-xs transition-colors"
+              :class="!platform ? 'border-brand/50 bg-brand-soft font-semibold text-brand-ink' : 'border-line bg-card text-ink-2 hover:bg-chip'"
+              :aria-pressed="!platform"
+              @click="applyQuery({ platform: undefined })"
+            >
+              全部平台
+            </button>
+            <button
+              v-for="key in visiblePlatformTabs"
+              :key="key"
+              type="button"
+              class="flex h-9 items-center justify-center rounded-xl border px-2.5 text-xs transition-colors"
+              :class="platform === key ? 'border-brand/50 bg-brand-soft font-semibold text-brand-ink' : 'border-line bg-card text-ink-2 hover:bg-chip'"
+              :aria-pressed="platform === key"
+              @click="applyQuery({ platform: key })"
+            >
+              {{ platformMeta[key as Platform]?.label }}
+            </button>
+          </div>
+        </section>
+
+        <section v-if="topic && overviewTopics.length > 1">
+          <p class="mb-2 text-xs font-semibold text-muted">热门话题</p>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              class="h-8 rounded-full border px-3 text-xs font-medium transition-colors"
+              :class="!activeTopic ? 'border-brand/50 bg-brand-soft text-brand-ink' : 'border-line bg-card text-ink-2 hover:bg-chip'"
+              :aria-pressed="!activeTopic"
+              @click="applyQuery({ topic: undefined })"
+            >
+              全部话题
+            </button>
+            <button
+              v-for="t in overviewTopics.slice(0, 12)"
+              :key="t.name"
+              type="button"
+              class="inline-flex h-8 items-center gap-1 rounded-full border px-3 text-xs font-medium transition-colors"
+              :class="activeTopic === t.name ? 'border-brand/50 bg-brand-soft text-brand-ink' : 'border-line bg-card text-ink-2 hover:bg-chip'"
+              :aria-pressed="activeTopic === t.name"
+              @click="toggleTopic(t.name)"
+            >
+              <span>{{ t.name }}</span>
+              <span class="num text-[11px] opacity-70">{{ t.count }}</span>
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <template #footer>
+        <button
+          type="button"
+          class="h-10 flex-1 rounded-[10px] border border-line text-xs font-semibold text-ink-2 transition-colors hover:bg-chip disabled:opacity-40"
+          :disabled="mobileDrawerFilterCount === 0"
+          @click="applyQuery({ platform: undefined, topic: undefined })"
+        >
+          重置筛选
+        </button>
+        <button
+          type="button"
+          class="btn-primary h-10 flex-[1.5] text-xs"
+          @click="mobileFilterOpen = false"
+        >
+          查看结果
+        </button>
+      </template>
+    </UiDrawer>
   </div>
 </template>
