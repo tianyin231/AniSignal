@@ -308,7 +308,10 @@ const allTimelineHighlights = computed(() => {
         : entry.kind === 'deadline'
           ? `${fmtRemaining(start - now)}后截止`
           : `${fmtRemaining(start - now)}后开始`
-      return { entry, rank, urgentMs, endingSoon, badge, completed }
+      const progress = isOngoing && end !== null && end > start
+        ? Math.min(100, Math.max(0, Math.round(((now - start) / (end - start)) * 100)))
+        : null
+      return { entry, rank, urgentMs, endingSoon, badge, progress, completed }
     })
     .filter((item): item is NonNullable<typeof item> => item !== null)
     .sort((a, b) => a.rank - b.rank || a.urgentMs - b.urgentMs || a.entry.id - b.entry.id)
@@ -1085,89 +1088,116 @@ async function copyIcsUrl() {
               返回重点
             </button>
           </header>
-          <div class="min-h-0 overflow-y-auto divide-y divide-line-soft">
+          <div class="min-h-0 overflow-y-auto divide-y divide-line-soft min-[560px]:grid min-[560px]:grid-cols-2 min-[560px]:divide-y-0 xl:block xl:divide-y">
             <article
               v-for="item in selectedCluster.entries"
               :key="item.id"
-              class="px-5 py-3 transition-colors hover:bg-chip/30"
+              class="flex items-start justify-between gap-2.5 px-3.5 py-2.5 transition-colors hover:bg-chip/30 min-[560px]:border-b min-[560px]:border-line-soft min-[560px]:odd:border-r md:px-4 xl:border-0 xl:px-5 xl:py-3"
               :class="{ 'opacity-55': isScheduleCompleted(item.id) }"
             >
-              <div class="mb-1 flex items-center gap-2 text-[11px] text-muted">
-                <span class="rounded bg-chip px-1.5 py-0.5 font-medium text-ink-2">{{ kindLabels[item.kind] ?? '节点' }}</span>
-                <span class="mono">{{ timeRange(item) }}</span>
+              <div class="min-w-0 flex-1">
+                <div class="mb-1 flex items-center gap-1.5 text-[11px] text-muted">
+                  <span class="rounded bg-chip px-1.5 py-0.5 font-medium text-ink-2">{{ kindLabels[item.kind] ?? '节点' }}</span>
+                  <span class="mono truncate">{{ timeRange(item) }}</span>
+                </div>
+                <button
+                  type="button"
+                  class="block w-full break-words text-left text-[13px] font-semibold leading-snug text-ink hover:text-brand-ink"
+                  :class="{ 'line-through': isScheduleCompleted(item.id) }"
+                  @click="selectTimelineEntry(item)"
+                >
+                  {{ displayTitle(item) }}
+                </button>
               </div>
               <button
                 type="button"
-                class="block w-full break-words text-left text-[13px] font-semibold leading-snug text-ink hover:text-brand-ink"
-                :class="{ 'line-through': isScheduleCompleted(item.id) }"
-                @click="selectTimelineEntry(item)"
+                class="mt-0.5 grid size-7 shrink-0 place-items-center rounded-full border transition-colors"
+                :class="isScheduleCompleted(item.id)
+                  ? 'border-ok/40 bg-ok/10 text-ok'
+                  : 'border-line text-muted hover:border-brand/40 hover:bg-chip hover:text-ink'"
+                :aria-pressed="isScheduleCompleted(item.id)"
+                :aria-label="isScheduleCompleted(item.id) ? `取消 ${displayTitle(item)} 已完成标记` : `标记 ${displayTitle(item)} 为已完成`"
+                @click="toggleScheduleCompleted(item.id)"
               >
-                {{ displayTitle(item) }}
+                <CheckCircle2 v-if="isScheduleCompleted(item.id)" :size="14" aria-hidden="true" />
+                <Circle v-else :size="14" aria-hidden="true" />
               </button>
             </article>
           </div>
         </template>
 
         <template v-else>
-          <header class="shrink-0 border-b border-line px-3.5 py-3 md:px-5 md:py-4">
-            <h2 class="text-base font-bold text-ink">近期重点与临期提醒</h2>
-            <p class="mt-0.5 text-xs text-muted md:mt-1">
-              <template v-if="status === 'pending' && !rawItems.length">
-                <span class="sd-skeleton inline-block h-3 w-36 rounded align-middle" aria-hidden="true" />
-                <span class="sr-only">正在同步日程…</span>
-              </template>
-              <template v-else>{{ `窗口内 ${allTimelineHighlights.length} 项进行中 / 即将开启 · ${tzInfo.shortLabel}` }}</template>
-            </p>
+          <header class="flex shrink-0 items-baseline justify-between gap-2 border-b border-line px-3.5 py-3 md:px-5 md:py-3.5">
+            <div class="min-w-0">
+              <h2 class="text-base font-bold text-ink">近期重点与临期提醒</h2>
+              <p class="mt-0.5 text-xs text-muted">
+                <template v-if="status === 'pending' && !rawItems.length">
+                  <span class="sd-skeleton inline-block h-3 w-36 rounded align-middle" aria-hidden="true" />
+                  <span class="sr-only">正在同步日程…</span>
+                </template>
+                <template v-else>{{ `窗口内 ${allTimelineHighlights.length} 项进行中 / 即将开启 · ${tzInfo.shortLabel}` }}</template>
+              </p>
+            </div>
           </header>
-          <div class="min-h-0 overflow-y-auto divide-y divide-line-soft">
+          <div class="min-h-0 overflow-y-auto">
             <UiSkeleton v-if="status === 'pending' && !rawItems.length" variant="agenda" :rows="4" label="正在加载日程…" />
             <p v-else-if="!timelineHighlights.length" class="px-4 py-10 text-sm text-muted md:px-5">当前筛选窗口内暂无进行中或即将开始的日程。</p>
-            <article
-              v-for="item in timelineHighlights"
-              :key="item.entry.id"
-              class="px-3.5 py-2.5 transition-colors hover:bg-chip/30 md:px-5 md:py-3.5"
-              :class="{ 'opacity-55': item.completed }"
-            >
-              <div class="flex items-start gap-2.5">
-                <div class="min-w-0 flex-1">
-                  <div class="mb-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted">
-                    <span v-if="community === 'all' && communityMeta(item.entry.community)" class="rounded px-1.5 py-0.5 font-semibold" :class="itemColor(item.entry)">
-                      {{ communityMeta(item.entry.community)!.label }}
-                    </span>
-                    <span class="font-medium text-ink-2">{{ KIND_LABELS[item.entry.kind] ?? '活动' }}</span>
-                    <span class="font-semibold tabular-nums" :class="item.endingSoon && !item.completed ? 'text-hot' : 'text-ink-2'">
-                      {{ item.badge }}
-                    </span>
-                    <span class="mono text-faint">{{ timeRange(item.entry) }}</span>
-                  </div>
+            <!-- 手机单列左右均衡排布；宽屏手机/平板/分屏(560px-1279px)双列网格消除右侧大块留白；xl+ 回归右侧窄栏单列 -->
+            <div v-else class="divide-y divide-line-soft min-[560px]:grid min-[560px]:grid-cols-2 min-[560px]:divide-y-0 xl:block xl:divide-y">
+              <article
+                v-for="item in timelineHighlights"
+                :key="item.entry.id"
+                class="flex flex-col justify-between gap-1.5 px-3.5 py-2.5 transition-colors hover:bg-chip/30 min-[560px]:border-b min-[560px]:border-line-soft min-[560px]:odd:border-r md:px-4 xl:border-0 xl:px-4 xl:py-3"
+                :class="{ 'opacity-55': item.completed }"
+              >
+                <div class="flex items-center gap-1.5 text-[11px] text-muted">
+                  <span v-if="community === 'all' && communityMeta(item.entry.community)" class="shrink-0 rounded px-1.5 py-px font-semibold" :class="itemColor(item.entry)">
+                    {{ communityMeta(item.entry.community)!.label }}
+                  </span>
+                  <span class="shrink-0 rounded bg-chip px-1.5 py-px text-[10px] font-medium text-ink-2">{{ KIND_LABELS[item.entry.kind] ?? '活动' }}</span>
+                  <span class="mono min-w-0 truncate text-faint">{{ timeRange(item.entry) }}</span>
+                  <span
+                    class="ml-auto inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-full px-2 text-[11px] font-semibold tabular-nums"
+                    :class="item.endingSoon && !item.completed ? 'bg-hot/12 text-hot' : 'bg-chip text-ink-2'"
+                  >
+                    {{ item.badge }}
+                  </span>
                   <button
                     type="button"
-                    class="block w-full text-left text-sm font-semibold leading-snug text-ink hover:text-brand-ink"
-                    :class="{ 'line-through': item.completed }"
-                    @click="selectTimelineEntry(item.entry)"
+                    class="grid size-6 shrink-0 place-items-center rounded-full border transition-colors"
+                    :class="item.completed
+                      ? 'border-ok/40 bg-ok/10 text-ok'
+                      : 'border-line text-muted hover:border-brand/40 hover:bg-chip hover:text-ink'"
+                    :aria-pressed="item.completed"
+                    :aria-label="item.completed ? `取消 ${displayTitle(item.entry)} 已完成标记` : `标记 ${displayTitle(item.entry)} 为已完成`"
+                    @click="toggleScheduleCompleted(item.entry.id)"
                   >
-                    {{ displayTitle(item.entry) }}
+                    <CheckCircle2 v-if="item.completed" :size="13" aria-hidden="true" />
+                    <Circle v-else :size="13" aria-hidden="true" />
                   </button>
                 </div>
                 <button
                   type="button"
-                  class="mt-0.5 grid size-8 shrink-0 place-items-center rounded-full border transition-colors"
-                  :class="item.completed
-                    ? 'border-ok/40 bg-ok/10 text-ok'
-                    : 'border-line text-muted hover:border-brand/40 hover:bg-chip hover:text-ink'"
-                  :aria-pressed="item.completed"
-                  :aria-label="item.completed ? `取消 ${displayTitle(item.entry)} 已完成标记` : `标记 ${displayTitle(item.entry)} 为已完成`"
-                  @click="toggleScheduleCompleted(item.entry.id)"
+                  class="line-clamp-2 w-full text-left text-[13.5px] font-semibold leading-snug text-ink hover:text-brand-ink"
+                  :class="{ 'line-through': item.completed }"
+                  :title="displayTitle(item.entry)"
+                  @click="selectTimelineEntry(item.entry)"
                 >
-                  <CheckCircle2 v-if="item.completed" :size="15" aria-hidden="true" />
-                  <Circle v-else :size="15" aria-hidden="true" />
+                  {{ displayTitle(item.entry) }}
                 </button>
-              </div>
-            </article>
+                <div v-if="item.progress !== null" class="h-1 w-full overflow-hidden rounded-full bg-line-soft" aria-hidden="true">
+                  <div
+                    class="h-full rounded-full"
+                    :class="item.endingSoon && !item.completed ? 'bg-hot' : itemDot(item.entry)"
+                    :style="{ width: `${item.progress}%` }"
+                  />
+                </div>
+              </article>
+            </div>
             <button
               v-if="allTimelineHighlights.length > 10"
               type="button"
-              class="w-full py-2.5 text-center text-xs font-medium text-brand-ink transition-colors hover:bg-chip/40"
+              class="w-full border-t border-line-soft py-2.5 text-center text-xs font-medium text-brand-ink transition-colors hover:bg-chip/40"
               @click="highlightsExpanded = !highlightsExpanded"
             >
               {{ highlightsExpanded ? '收起部分日程' : `展开全部 ${allTimelineHighlights.length} 项进行中 / 即将开启` }}
@@ -1271,27 +1301,31 @@ async function copyIcsUrl() {
                 <span>持续进行 <span class="num ml-1 font-semibold">{{ group.items.length }}</span></span>
                 <ChevronDown :size="16" class="transition-transform" :class="{ 'rotate-180': ongoingOpen }" aria-hidden="true" />
               </button>
-              <div v-if="!group.collapsible || ongoingOpen" :id="group.collapsible ? 'ongoing-schedules' : undefined" class="divide-y divide-line-soft">
+              <div
+                v-if="!group.collapsible || ongoingOpen"
+                :id="group.collapsible ? 'ongoing-schedules' : undefined"
+                class="divide-y divide-line-soft min-[560px]:grid min-[560px]:grid-cols-2 min-[560px]:divide-y-0 xl:block xl:divide-y"
+              >
                 <article
                   v-for="point in group.items"
                   :key="`${point.entry.id}-${point.phase}`"
-                  class="px-5 pb-2 pt-4 transition-opacity"
+                  class="px-3.5 pb-2 pt-3 transition-opacity min-[560px]:border-b min-[560px]:border-line-soft min-[560px]:odd:border-r md:px-4 xl:border-0 xl:px-5 xl:pt-3.5"
                   :class="{ 'opacity-60': isScheduleCompleted(point.entry.id) }"
                 >
-                  <div class="mb-2 flex flex-wrap items-center gap-2 text-[11px] text-muted">
-                    <span v-if="communityMeta(point.entry.community)" class="rounded-md px-1.5 py-0.5 font-medium" :class="itemColor(point.entry)">{{ communityMeta(point.entry.community)!.label }}</span>
+                  <div class="mb-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
+                    <span v-if="community === 'all' && communityMeta(point.entry.community)" class="rounded-md px-1.5 py-0.5 font-medium" :class="itemColor(point.entry)">{{ communityMeta(point.entry.community)!.label }}</span>
                     <span :class="{ 'font-semibold text-hot': ['end', 'deadline'].includes(point.phase) }">{{ pointLabel(point) }}</span>
                     <span v-if="point.entry.delayed" class="text-warn">时间已调整</span>
                     <span v-if="point.phase !== 'ongoing'" class="mono ml-auto text-xs text-ink-2">{{ pointTime(point) }}</span>
                   </div>
                   <NuxtLink
                     :to="`/contents/${point.entry.content_id}`"
-                    class="block break-words text-sm font-semibold leading-relaxed text-ink hover:text-brand-ink"
+                    class="block break-words text-sm font-semibold leading-snug text-ink hover:text-brand-ink"
                     :class="{ 'line-through': isScheduleCompleted(point.entry.id) }"
                   >
                     {{ displayTitle(point.entry) }}
                   </NuxtLink>
-                  <p class="mt-1.5 text-xs leading-relaxed tabular-nums text-muted">{{ timeRange(point.entry) }}</p>
+                  <p class="mt-1 text-xs leading-relaxed tabular-nums text-muted">{{ timeRange(point.entry) }}</p>
                   <div class="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
                     <button
                       type="button"
@@ -1306,11 +1340,11 @@ async function copyIcsUrl() {
                       <Circle v-else :size="13" aria-hidden="true" />
                       {{ isScheduleCompleted(point.entry.id) ? '已完成' : '标记完成' }}
                     </button>
-                    <a v-if="point.entry.url" :href="point.entry.url" target="_blank" rel="noopener noreferrer" class="link inline-flex min-h-10 items-center gap-1">原文<ArrowUpRight :size="12" aria-hidden="true" /></a>
-                    <a :href="`/api/calendar/${point.entry.id}.ics`" class="link inline-flex min-h-10 items-center" :aria-label="`将${displayTitle(point.entry)}加入日历`">加入日历</a>
+                    <a v-if="point.entry.url" :href="point.entry.url" target="_blank" rel="noopener noreferrer" class="link inline-flex min-h-9 items-center gap-1">原文<ArrowUpRight :size="12" aria-hidden="true" /></a>
+                    <a :href="`/api/calendar/${point.entry.id}.ics`" class="link inline-flex min-h-9 items-center" :aria-label="`将${displayTitle(point.entry)}加入日历`">加入日历</a>
                   </div>
                 </article>
-                <p v-if="!group.collapsible && !group.items.length" class="px-5 py-10 text-sm leading-relaxed text-muted">这一天没有开始或结束的安排。</p>
+                <p v-if="!group.collapsible && !group.items.length" class="col-span-full px-5 py-10 text-sm leading-relaxed text-muted">这一天没有开始或结束的安排。</p>
               </div>
             </section>
           </template>
