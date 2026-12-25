@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { LayoutGroup, motion } from 'motion-v'
 import { RefreshCw } from 'lucide-vue-next'
 import { communityHomeTo, communityMeta } from '~/composables/useGameSection'
 import type { ApiEventBrief, ApiEventList, PublicContentList, PublicContentItem, CalendarDto, CodesDto, HomeChanges, PublicSource } from '~/composables/usePublicApi'
 import { toRawItem, utcTimestamp } from '~/utils/public-utils'
 import { ongoingActivities, upNextItems } from '~/utils/schedule'
+import { SPRING_PILL } from '~/utils/motion'
 
 useSeoMeta({ title: '首页 · AniSignal' })
 definePageMeta({
@@ -163,7 +165,8 @@ const { fetchOnce: fetchOfficialLinks } = useOfficialLinks(homeCommunity)
 const officialLinksRequest = import.meta.server && !aggregate.value ? fetchOfficialLinks() : Promise.resolve()
 // 服务端首屏等全部数据；客户端切换频道时先渲染结构、各区块随数据到达再填充
 await Promise.all([...requests, officialLinksRequest])
-const { data: feedData, status: feedStatus } = feedRequest
+const { data: rawFeedData, status: feedStatus } = feedRequest
+const feedData = useKeepPrevious(rawFeedData)
 const { data: eventsData } = eventsRequest
 const { data: highlightsData, status: highlightsStatus } = highlightsRequest
 const { data: trendingData } = trendingRequest
@@ -397,20 +400,29 @@ onBeforeUnmount(() => {
       <section ref="feedSection" class="panel min-w-0 scroll-mt-28 overflow-hidden md:scroll-mt-20" aria-labelledby="feed-title">
         <header class="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-5">
           <h2 id="feed-title" class="text-lg font-bold text-ink">最新 · 最热</h2>
-          <div role="tablist" aria-label="内容筛选" class="flex gap-0.5 rounded-[10px] bg-chip p-[3px]">
-            <button
-              v-for="tab in FEED_TABS"
-              :key="tab.key"
-              type="button"
-              role="tab"
-              :aria-selected="feedTab === tab.key"
-              class="h-8 rounded-lg px-3.5 text-[13px] transition-colors"
-              :class="feedTab === tab.key ? 'bg-card font-semibold text-ink shadow-sm' : 'text-muted hover:text-ink'"
-              @click="selectTab(tab.key)"
-            >
-              {{ tab.label }}
-            </button>
-          </div>
+          <LayoutGroup id="home-feed-tabs">
+            <div role="tablist" aria-label="内容筛选" class="flex gap-0.5 rounded-[10px] bg-chip p-[3px]">
+              <button
+                v-for="tab in FEED_TABS"
+                :key="tab.key"
+                type="button"
+                role="tab"
+                :aria-selected="feedTab === tab.key"
+                class="relative isolate h-8 rounded-lg px-3.5 text-[13px] transition-colors"
+                :class="feedTab === tab.key ? 'font-semibold text-ink' : 'text-muted hover:text-ink'"
+                @click="selectTab(tab.key)"
+              >
+                <motion.span
+                  v-if="feedTab === tab.key"
+                  layout-id="home-feed-pill"
+                  :transition="SPRING_PILL"
+                  class="pointer-events-none absolute inset-0 rounded-lg bg-card shadow-sm"
+                  aria-hidden="true"
+                />
+                <span class="relative z-10">{{ tab.label }}</span>
+              </button>
+            </div>
+          </LayoutGroup>
         </header>
         <p v-if="feedStatus === 'pending' && !feedItems.length" class="px-4 py-16 text-center text-sm text-muted">加载中…</p>
         <div v-else :class="{ 'opacity-60 transition-opacity': feedStatus === 'pending' }">

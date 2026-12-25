@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { LayoutGroup, motion } from 'motion-v'
 import { Activity, Clock3, Database, Gauge, RefreshCw, ShieldCheck } from 'lucide-vue-next'
 import type { EChartsCoreOption } from 'echarts/core'
 import type { StatisticsOverview } from '~/composables/usePublicApi'
 import { platformMeta } from '~/utils/data'
 import { fmtTime } from '~/utils/admin-types'
+import { SPRING_PILL } from '~/utils/motion'
 
 const ranges = [
   { value: 7, label: '7 天' },
@@ -21,7 +23,8 @@ const request = useLazyAsyncData(
   (_app, { signal }) => api<StatisticsOverview>('/api/statistics', { query: { days: range.value }, signal }),
   { watch: [range] },
 )
-const { data, status, error } = await request
+const { data: rawData, status, error } = await request
+const data = useKeepPrevious(rawData)
 
 const muted = computed(() => theme.value === 'dark' ? '#a1a1aa' : '#64748b')
 const grid = { left: 12, right: 16, top: 38, bottom: 12, containLabel: true }
@@ -258,19 +261,28 @@ useSeoMeta({ title: '数据统计', description: '采集量、事件与商品追
         <h1 class="text-[28px] font-bold leading-tight text-ink sm:text-[32px]">数据统计</h1>
       </div>
       <div class="flex flex-wrap items-center gap-2">
-        <div class="wall-surface flex gap-1 rounded-xl bg-chip p-1" role="group" aria-label="统计时间范围">
-          <button
-            v-for="item in ranges"
-            :key="item.value"
-            type="button"
-            class="h-8 rounded-[9px] px-3 text-[13px] transition-colors"
-            :class="range === item.value ? 'bg-card font-semibold text-ink shadow-card' : 'text-muted hover:text-ink'"
-            :aria-pressed="range === item.value"
-            @click="range = item.value"
-          >
-            {{ item.label }}
-          </button>
-        </div>
+        <LayoutGroup id="stats-range">
+          <div class="wall-surface flex gap-1 rounded-xl bg-chip p-1" role="group" aria-label="统计时间范围">
+            <button
+              v-for="item in ranges"
+              :key="item.value"
+              type="button"
+              class="relative isolate h-8 rounded-[9px] px-3 text-[13px] transition-colors"
+              :class="range === item.value ? 'font-semibold text-ink' : 'text-muted hover:text-ink'"
+              :aria-pressed="range === item.value"
+              @click="range = item.value"
+            >
+              <motion.span
+                v-if="range === item.value"
+                layout-id="stats-range-pill"
+                :transition="SPRING_PILL"
+                class="pointer-events-none absolute inset-0 rounded-[9px] bg-card shadow-card"
+                aria-hidden="true"
+              />
+              <span class="relative z-10">{{ item.label }}</span>
+            </button>
+          </div>
+        </LayoutGroup>
         <button
           type="button"
           :disabled="refreshing"
@@ -278,7 +290,7 @@ useSeoMeta({ title: '数据统计', description: '采集量、事件与商品追
           aria-label="刷新统计"
           @click="refresh(true)"
         >
-          <RefreshCw :size="17" :class="{ 'animate-spin': refreshing }" aria-hidden="true" />
+          <RefreshCw :size="17" :class="{ 'animate-spin': refreshing || status === 'pending' }" aria-hidden="true" />
         </button>
       </div>
     </header>
@@ -291,8 +303,11 @@ useSeoMeta({ title: '数据统计', description: '采集量、事件与商品追
     </section>
 
     <template v-else-if="data">
-      <p v-if="data.range_days !== range" class="wall-surface text-sm text-muted" role="status">正在更新统计…</p>
-      <section class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="统计概览">
+      <section
+        class="grid gap-3 transition-opacity duration-200 sm:grid-cols-2 xl:grid-cols-4"
+        :class="{ 'opacity-75': status === 'pending' }"
+        aria-label="统计概览"
+      >
         <article class="panel p-4">
           <div class="flex items-center justify-between text-muted">
             <span class="text-xs">累计入库</span><Database :size="16" aria-hidden="true" />
@@ -333,11 +348,22 @@ useSeoMeta({ title: '数据统计', description: '采集量、事件与商品追
       <section v-if="data.ai.lifetime_calls" class="panel min-w-0 p-4">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <h2 class="text-base font-bold text-ink">AI 处理</h2>
-          <div class="flex gap-1 rounded-lg bg-chip p-1 text-xs">
-            <button v-for="item in (['tokens', 'calls'] as const)" :key="item" type="button"
-              class="rounded-md px-3 py-2" :class="aiMetric === item ? 'bg-card text-brand-ink' : 'text-muted'"
-              :aria-pressed="aiMetric === item" @click="aiMetric = item">{{ item === 'tokens' ? 'Token 用量' : '调用次数' }}</button>
-          </div>
+          <LayoutGroup id="stats-ai-metric">
+            <div class="flex gap-1 rounded-lg bg-chip p-1 text-xs">
+              <button v-for="item in (['tokens', 'calls'] as const)" :key="item" type="button"
+                class="relative isolate rounded-md px-3 py-2 transition-colors" :class="aiMetric === item ? 'font-medium text-brand-ink' : 'text-muted hover:text-ink'"
+                :aria-pressed="aiMetric === item" @click="aiMetric = item">
+                <motion.span
+                  v-if="aiMetric === item"
+                  layout-id="stats-ai-metric-pill"
+                  :transition="SPRING_PILL"
+                  class="pointer-events-none absolute inset-0 rounded-md bg-card shadow-2xs"
+                  aria-hidden="true"
+                />
+                <span class="relative z-10">{{ item === 'tokens' ? 'Token 用量' : '调用次数' }}</span>
+              </button>
+            </div>
+          </LayoutGroup>
         </div>
         <dl class="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-4">
           <div>

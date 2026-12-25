@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { MotionConfig } from 'motion-v'
 import type { PublicSiteConfig } from '~/composables/useSiteConfig'
 import { buildDynamicColorCss } from '~/utils/community-palette'
 
@@ -39,11 +40,13 @@ useSeoMeta({
 </script>
 
 <template>
-  <NuxtLoadingIndicator color="#3b82f6" :height="2" />
-  <!-- 壁纸与材质状态属于应用，切换布局时不能卸载重建。 -->
-  <WallpaperBackdrop />
-  <NuxtLayout>
-    <NuxtPage />
-  </NuxtLayout>
-  <AppToaster />
+  <MotionConfig reduced-motion="user">
+    <NuxtLoadingIndicator color="#3b82f6" :height="2" />
+    <!-- 壁纸与材质状态属于应用，切换布局时不能卸载重建。 -->
+    <WallpaperBackdrop />
+    <NuxtLayout>
+      <NuxtPage />
+    </NuxtLayout>
+    <AppToaster />
+  </MotionConfig>
 </template>

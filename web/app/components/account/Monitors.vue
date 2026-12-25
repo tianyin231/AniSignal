@@ -399,19 +399,20 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
         </template>
 
         <!-- 折叠高级选项 -->
-        <div v-if="!isHotPosts" v-auto-animate class="border-t border-line-soft pt-3">
+        <div v-if="!isHotPosts" class="border-t border-line-soft pt-3">
           <button
             type="button"
             class="inline-flex items-center gap-1.5 text-xs font-medium text-muted transition-colors hover:text-ink"
             :aria-expanded="advancedOpen"
             @click="advancedOpen = !advancedOpen"
           >
-            <ChevronDown :size="14" class="transition-transform" :class="{ 'rotate-180': advancedOpen }" />
+            <ChevronDown :size="14" class="transition-transform duration-200" :class="{ 'rotate-180': advancedOpen }" />
             高级选项
             <span v-if="advancedConfiguredCount" class="rounded bg-brand-soft px-1.5 py-0.5 text-[11px] text-brand-ink">已设 {{ advancedConfiguredCount }} 项</span>
           </button>
 
-          <div v-if="advancedOpen" class="mt-3 grid gap-3 sm:grid-cols-2">
+          <SmoothCollapse :open="advancedOpen">
+            <div class="mt-3 grid gap-3 sm:grid-cols-2">
             <label class="text-xs font-medium text-ink-2">采集间隔（分钟）
               <input v-model.number="form.interval_minutes" type="number" required :min="customQuota.min_interval_minutes" max="1440" class="input mt-1.5 h-9 w-full font-normal">
             </label>
@@ -445,7 +446,8 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
               <input v-model="form.includePrerelease" type="checkbox" class="checkbox">
               <span>包含预发布版本（alpha / beta / rc）</span>
             </label>
-          </div>
+            </div>
+          </SmoothCollapse>
         </div>
 
         <div class="flex flex-wrap gap-x-5 gap-y-2">

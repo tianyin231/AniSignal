@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { LayoutGroup, motion } from 'motion-v'
 import {
   ArrowUpRight,
   CalendarDays,
@@ -35,6 +36,7 @@ import { codeServerLabel, codeSourceBadge, formatCodeExpiry } from '~/utils/cale
 import { ENDING_SOON_MS, KIND_LABELS, fmtRemaining } from '~/utils/schedule'
 import { decodeEntities } from '~/utils/text'
 import { buildTimeline, effectiveScheduleBounds } from '~/utils/timeline'
+import { SPRING_PILL } from '~/utils/motion'
 
 useSeoMeta({
   title: '活动日历 · AniSignal',
@@ -124,7 +126,7 @@ const querySignature = computed(() => (
     : `range-${community.value}-${timelineOffsetDays.value === 0 ? 'default' : timelineStartDay.value}-${spanDays.value}`
 ))
 
-const { data, status, error, refresh } = await useLazyAsyncData(
+const { data: rawData, status, error, refresh } = await useLazyAsyncData(
   () => `calendar-${querySignature.value}`,
   (_app, { signal }) => {
     if (viewMode.value === 'month') {
@@ -145,15 +147,17 @@ const { data, status, error, refresh } = await useLazyAsyncData(
   },
   { watch: [querySignature] },
 )
+const data = useKeepPrevious(rawData)
 
 // ── 拉取当前范围有效兑换码 ──
-const { data: codesData, refresh: refreshCodes } = await useLazyAsyncData(
+const { data: rawCodesData, refresh: refreshCodes } = await useLazyAsyncData(
   () => `calendar-codes-${community.value}`,
   (_app, { signal }) => api<CodesDto>('/api/codes', { query: { community: community.value }, signal }),
   { watch: [community] },
 )
+const codesData = useKeepPrevious(rawCodesData)
 
-const rawItems = computed<CalendarEntry[]>(() => (status.value === 'success' ? data.value?.items ?? [] : []))
+const rawItems = computed<CalendarEntry[]>(() => data.value?.items ?? [])
 const completedIdSet = computed(() => new Set(completedSchedules.value))
 
 const kindCounts = computed<Record<string, number>>(() => {
@@ -328,6 +332,26 @@ const unclaimedCodesCount = computed(() => codeRows.value.length - claimedCodesC
 const filteredCodeRows = computed(() => hideClaimedCodes.value ? codeRows.value.filter(c => !c.claimed) : codeRows.value)
 const displayedCodeRows = computed(() => codesExpanded.value ? filteredCodeRows.value : filteredCodeRows.value.slice(0, 6))
 
+// 切换到无兑换码的版块时，在收起过渡期间保留上一帧卡片内容，避免高度瞬间归零跳变。
+const retainedCodeRows = shallowRef(displayedCodeRows.value)
+const retainedCodeMeta = ref({
+  unclaimed: unclaimedCodesCount.value,
+  claimed: claimedCodesCount.value,
+  total: codeRows.value.length,
+  filtered: filteredCodeRows.value.length,
+})
+watch([displayedCodeRows, codeRows, unclaimedCodesCount, claimedCodesCount, filteredCodeRows], () => {
+  if (codeRows.value.length > 0) {
+    retainedCodeRows.value = displayedCodeRows.value
+    retainedCodeMeta.value = {
+      unclaimed: unclaimedCodesCount.value,
+      claimed: claimedCodesCount.value,
+      total: codeRows.value.length,
+      filtered: filteredCodeRows.value.length,
+    }
+  }
+}, { immediate: true })
+
 async function copyRedeemCode(code: string) {
   if (await copyText(code)) {
     copiedCode.value = code
@@ -449,28 +473,48 @@ async function copyIcsUrl() {
         <div class="wall-heading">
           <h1 class="text-2xl font-bold text-ink">活动日历</h1>
         </div>
-        <div class="inline-flex rounded-full bg-chip/75 p-1" role="group" aria-label="日历视图切换">
-          <button
-            type="button"
-            class="inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors"
-            :class="viewMode === 'timeline' ? 'bg-ink text-card shadow-2xs' : 'text-ink-2 hover:text-ink'"
-            :aria-pressed="viewMode === 'timeline'"
-            @click="viewMode = 'timeline'"
-          >
-            <GanttChart :size="14" aria-hidden="true" />
-            时间轴
-          </button>
-          <button
-            type="button"
-            class="inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors"
-            :class="viewMode === 'month' ? 'bg-ink text-card shadow-2xs' : 'text-ink-2 hover:text-ink'"
-            :aria-pressed="viewMode === 'month'"
-            @click="viewMode = 'month'"
-          >
-            <CalendarDays :size="14" aria-hidden="true" />
-            月历
-          </button>
-        </div>
+        <LayoutGroup id="calendar-view-mode">
+          <div class="inline-flex rounded-full bg-chip/75 p-1" role="group" aria-label="日历视图切换">
+            <button
+              type="button"
+              class="relative isolate inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors"
+              :class="viewMode === 'timeline' ? 'text-card' : 'text-ink-2 hover:text-ink'"
+              :aria-pressed="viewMode === 'timeline'"
+              @click="viewMode = 'timeline'"
+            >
+              <motion.span
+                v-if="viewMode === 'timeline'"
+                layout-id="calendar-view-pill"
+                :transition="SPRING_PILL"
+                class="pointer-events-none absolute inset-0 rounded-full bg-ink shadow-2xs"
+                aria-hidden="true"
+              />
+              <span class="relative z-10 inline-flex items-center gap-1.5">
+                <GanttChart :size="14" aria-hidden="true" />
+                时间轴
+              </span>
+            </button>
+            <button
+              type="button"
+              class="relative isolate inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors"
+              :class="viewMode === 'month' ? 'text-card' : 'text-ink-2 hover:text-ink'"
+              :aria-pressed="viewMode === 'month'"
+              @click="viewMode = 'month'"
+            >
+              <motion.span
+                v-if="viewMode === 'month'"
+                layout-id="calendar-view-pill"
+                :transition="SPRING_PILL"
+                class="pointer-events-none absolute inset-0 rounded-full bg-ink shadow-2xs"
+                aria-hidden="true"
+              />
+              <span class="relative z-10 inline-flex items-center gap-1.5">
+                <CalendarDays :size="14" aria-hidden="true" />
+                月历
+              </span>
+            </button>
+          </div>
+        </LayoutGroup>
       </div>
 
       <!-- 右侧操作组：时区切换 + 订阅 + 刷新 -->
@@ -481,7 +525,7 @@ async function copyIcsUrl() {
           <select
             :value="timezone"
             aria-label="显示时区"
-            class="h-full cursor-pointer whitespace-nowrap bg-transparent pr-1 text-xs font-medium text-ink focus:outline-none"
+            class="cursor-pointer whitespace-nowrap bg-transparent py-0 pr-1 text-xs font-medium leading-normal text-ink focus:outline-none"
             @change="onTimezoneChange"
           >
             <option v-for="opt in CALENDAR_TIMEZONES" :key="opt.id" :value="opt.id" class="bg-card text-ink">
@@ -512,39 +556,61 @@ async function copyIcsUrl() {
     </header>
 
     <!-- 游戏分区筛选：桌面端自然换行展示全部分区，移动端单行横滑 -->
-    <div class="mb-3 flex min-w-0 items-center gap-1 overflow-x-auto rounded-2xl bg-chip/65 p-1 [scrollbar-width:none] sm:flex-wrap sm:overflow-visible" role="group" aria-label="游戏范围">
-      <button
-        v-for="filter in filters"
-        :key="filter.key"
-        type="button"
-        class="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[13px] transition-colors"
-        :class="community === filter.key ? 'bg-ink font-semibold text-card' : 'text-ink-2 hover:bg-card/60 hover:text-ink'"
-        :aria-pressed="community === filter.key"
-        @click="community = filter.key"
-      >
-        <span v-if="filter.key !== 'all'" class="size-1.5 rounded-full" :class="communityClasses(filter.color).dot" aria-hidden="true" />
-        {{ filter.label }}
-      </button>
-    </div>
+    <LayoutGroup id="calendar-community-filter">
+      <div class="mb-3 flex min-w-0 items-center gap-1 overflow-x-auto rounded-2xl bg-chip/65 p-1 [scrollbar-width:none] sm:flex-wrap sm:overflow-visible" role="group" aria-label="游戏范围">
+        <button
+          v-for="filter in filters"
+          :key="filter.key"
+          type="button"
+          class="relative isolate inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[13px] transition-colors"
+          :class="community === filter.key ? 'font-semibold text-card' : 'text-ink-2 hover:bg-card/60 hover:text-ink'"
+          :aria-pressed="community === filter.key"
+          @click="community = filter.key"
+        >
+          <motion.span
+            v-if="community === filter.key"
+            layout-id="calendar-community-pill"
+            :transition="SPRING_PILL"
+            class="pointer-events-none absolute inset-0 rounded-full bg-ink shadow-2xs"
+            aria-hidden="true"
+          />
+          <span class="relative z-10 inline-flex items-center gap-1.5">
+            <span v-if="filter.key !== 'all'" class="size-1.5 rounded-full" :class="communityClasses(filter.color).dot" aria-hidden="true" />
+            {{ filter.label }}
+          </span>
+        </button>
+      </div>
+    </LayoutGroup>
 
     <!-- 分类筛选与个人打卡状态栏 -->
     <div class="mb-4 flex flex-wrap items-center justify-between gap-2.5">
-      <div class="flex min-w-0 flex-wrap items-center gap-1.5" role="group" aria-label="日程类型筛选">
-        <button
-          v-for="item in kindFilters"
-          :key="item.key"
-          type="button"
-          class="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors"
-          :class="selectedKind === item.key
-            ? 'border-brand/50 bg-brand-soft text-brand-ink'
-            : 'border-line bg-card text-ink-2 hover:bg-chip hover:text-ink'"
-          :aria-pressed="selectedKind === item.key"
-          @click="selectedKind = item.key"
-        >
-          <span>{{ item.label }}</span>
-          <span v-if="kindCounts[item.key]" class="num text-[11px] opacity-70">{{ kindCounts[item.key] }}</span>
-        </button>
-      </div>
+      <LayoutGroup id="calendar-kind-filter">
+        <div class="flex min-w-0 flex-wrap items-center gap-1.5" role="group" aria-label="日程类型筛选">
+          <button
+            v-for="item in kindFilters"
+            :key="item.key"
+            type="button"
+            class="relative isolate inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors"
+            :class="selectedKind === item.key
+              ? 'border-transparent text-brand-ink'
+              : 'border-line bg-card text-ink-2 hover:bg-chip hover:text-ink'"
+            :aria-pressed="selectedKind === item.key"
+            @click="selectedKind = item.key"
+          >
+            <motion.span
+              v-if="selectedKind === item.key"
+              layout-id="calendar-kind-pill"
+              :transition="SPRING_PILL"
+              class="pointer-events-none absolute -inset-px rounded-full border border-brand/50 bg-brand-soft"
+              aria-hidden="true"
+            />
+            <span class="relative z-10 inline-flex items-center gap-1.5">
+              <span>{{ item.label }}</span>
+              <span v-if="kindCounts[item.key]" class="num text-[11px] opacity-70">{{ kindCounts[item.key] }}</span>
+            </span>
+          </button>
+        </div>
+      </LayoutGroup>
       <div class="flex flex-wrap items-center gap-2.5 text-xs">
         <button
           type="button"
@@ -568,67 +634,70 @@ async function copyIcsUrl() {
       </div>
     </div>
 
-    <!-- 订阅日历折叠栏 -->
-    <section v-if="subscribeOpen" id="calendar-subscribe-bar" class="panel mb-4 flex flex-wrap items-center gap-2.5 px-4 py-3" aria-label="日历订阅地址">
-      <span class="shrink-0 text-xs font-semibold text-ink">{{ activeFilterLabel }} · .ics</span>
-      <input
-        :value="icsHttpUrl || icsPath"
-        readonly
-        aria-label="日历订阅地址"
-        class="input mono h-9 min-w-[200px] flex-1 text-xs"
-        @focus="($event.target as HTMLInputElement).select()"
-      >
-      <div class="flex shrink-0 items-center gap-2">
-        <button type="button" class="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-line px-3 text-xs font-semibold text-ink-2 transition-colors hover:bg-chip hover:text-ink" @click="copyIcsUrl">
-          <Check v-if="icsCopied" :size="14" /><Copy v-else :size="14" />{{ icsCopied ? '已复制' : '复制地址' }}
-        </button>
-        <a :href="webcalUrl" class="btn-primary inline-flex h-9 items-center gap-1.5 px-3 text-xs">
-          <CalendarPlus :size="14" aria-hidden="true" />系统日历打开
-        </a>
-      </div>
-    </section>
-
-    <!-- 可用兑换码快捷打卡栏 -->
-    <section v-if="codeRows.length" class="panel mb-5 px-4 py-3 sm:px-5" aria-label="可用兑换码">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <Ticket :size="15" class="text-brand-ink" aria-hidden="true" />
-          <h2 class="text-sm font-bold text-ink">可用兑换码</h2>
-          <span class="rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-semibold tabular-nums text-brand-ink">
-            {{ unclaimedCodesCount > 0 ? `${unclaimedCodesCount} 个待领` : '已全部标记' }}
-          </span>
-          <span v-if="claimedCodesCount > 0" class="text-[11px] tabular-nums text-muted">
-            已领 {{ claimedCodesCount }} / {{ codeRows.length }}
-          </span>
-        </div>
-        <div class="flex items-center gap-2">
-          <button
-            v-if="claimedCodesCount > 0"
-            type="button"
-            class="rounded-md px-2 py-1 text-xs font-medium text-muted transition-colors hover:bg-chip hover:text-ink"
-            :aria-pressed="hideClaimedCodes"
-            @click="hideClaimedCodes = !hideClaimedCodes"
-          >
-            {{ hideClaimedCodes ? `显示已领 (${claimedCodesCount})` : '隐藏已领' }}
+    <!-- 订阅日历折叠栏（平滑高度展开/收起） -->
+    <SmoothCollapse :open="subscribeOpen">
+      <section id="calendar-subscribe-bar" class="panel mb-4 flex flex-wrap items-center gap-2.5 px-4 py-3" aria-label="日历订阅地址">
+        <span class="shrink-0 text-xs font-semibold text-ink">{{ activeFilterLabel }} · .ics</span>
+        <input
+          :value="icsHttpUrl || icsPath"
+          readonly
+          aria-label="日历订阅地址"
+          class="input mono h-9 min-w-[200px] flex-1 text-xs"
+          @focus="($event.target as HTMLInputElement).select()"
+        >
+        <div class="flex shrink-0 items-center gap-2">
+          <button type="button" class="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-line px-3 text-xs font-semibold text-ink-2 transition-colors hover:bg-chip hover:text-ink" @click="copyIcsUrl">
+            <Check v-if="icsCopied" :size="14" /><Copy v-else :size="14" />{{ icsCopied ? '已复制' : '复制地址' }}
           </button>
-          <button
-            v-if="filteredCodeRows.length > 6"
-            type="button"
-            class="rounded-md px-2 py-1 text-xs font-medium text-brand-ink transition-colors hover:bg-brand-soft"
-            @click="codesExpanded = !codesExpanded"
-          >
-            {{ codesExpanded ? '收起' : `展开全部 (${filteredCodeRows.length})` }}
-          </button>
+          <a :href="webcalUrl" class="btn-primary inline-flex h-9 items-center gap-1.5 px-3 text-xs">
+            <CalendarPlus :size="14" aria-hidden="true" />系统日历打开
+          </a>
         </div>
-      </div>
+      </section>
+    </SmoothCollapse>
 
-      <p v-if="!displayedCodeRows.length" class="mt-2.5 text-xs text-muted">
-        当前范围的有效兑换码已全部标记已领。
-      </p>
-      <div v-else v-auto-animate class="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        <div
-          v-for="item in displayedCodeRows"
-          :key="`${item.community}-${item.code}`"
+    <!-- 可用兑换码快捷打卡栏（切换无兑换码版块时平滑收起高度，消除页面整体跳变） -->
+    <SmoothCollapse :open="codeRows.length > 0">
+      <section class="panel mb-5 px-4 py-3 sm:px-5" aria-label="可用兑换码">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <Ticket :size="15" class="text-brand-ink" aria-hidden="true" />
+            <h2 class="text-sm font-bold text-ink">可用兑换码</h2>
+            <span class="rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-semibold tabular-nums text-brand-ink">
+              {{ retainedCodeMeta.unclaimed > 0 ? `${retainedCodeMeta.unclaimed} 个待领` : '已全部标记' }}
+            </span>
+            <span v-if="retainedCodeMeta.claimed > 0" class="text-[11px] tabular-nums text-muted">
+              已领 {{ retainedCodeMeta.claimed }} / {{ retainedCodeMeta.total }}
+            </span>
+          </div>
+          <div class="flex items-center gap-2">
+            <button
+              v-if="retainedCodeMeta.claimed > 0"
+              type="button"
+              class="rounded-md px-2 py-1 text-xs font-medium text-muted transition-colors hover:bg-chip hover:text-ink"
+              :aria-pressed="hideClaimedCodes"
+              @click="hideClaimedCodes = !hideClaimedCodes"
+            >
+              {{ hideClaimedCodes ? `显示已领 (${retainedCodeMeta.claimed})` : '隐藏已领' }}
+            </button>
+            <button
+              v-if="retainedCodeMeta.filtered > 6"
+              type="button"
+              class="rounded-md px-2 py-1 text-xs font-medium text-brand-ink transition-colors hover:bg-brand-soft"
+              @click="codesExpanded = !codesExpanded"
+            >
+              {{ codesExpanded ? '收起' : `展开全部 (${retainedCodeMeta.filtered})` }}
+            </button>
+          </div>
+        </div>
+
+        <p v-if="!retainedCodeRows.length" class="mt-2.5 text-xs text-muted">
+          当前范围的有效兑换码已全部标记已领。
+        </p>
+        <div v-else class="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          <div
+            v-for="item in retainedCodeRows"
+            :key="`${item.community}-${item.code}`"
           class="flex flex-col gap-1.5 rounded-xl border px-3 py-2.5 transition-all"
           :class="item.claimed
             ? 'border-line-soft bg-chip/35 opacity-60'
@@ -692,11 +761,18 @@ async function copyIcsUrl() {
             </span>
           </div>
         </div>
-      </div>
-    </section>
+        </div>
+      </section>
+    </SmoothCollapse>
 
-    <!-- 主内容区：横向甘特时间轴视图 -->
-    <div v-if="viewMode === 'timeline'" class="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
+    <!-- 主内容区：横向甘特时间轴 / 经典月历视图平滑切换 -->
+    <Transition name="sd-view-fade" mode="out-in">
+      <div
+        v-if="viewMode === 'timeline'"
+        key="timeline"
+        class="grid items-start gap-5 transition-opacity duration-200 xl:grid-cols-[minmax(0,1fr)_340px]"
+        :class="{ 'opacity-65': status === 'pending' && rawItems.length > 0 }"
+      >
       <CalendarTimeline
         :model="timelineModel"
         :selected-id="selectedTimelineId"
@@ -804,8 +880,8 @@ async function copyIcsUrl() {
               {{ status === 'pending' ? '正在整理日程…' : `窗口内 ${timelineHighlights.length} 项进行中 / 即将开启 · ${tzInfo.shortLabel}` }}
             </p>
           </header>
-          <div v-auto-animate class="min-h-0 overflow-y-auto divide-y divide-line-soft">
-            <p v-if="status === 'pending'" role="status" class="px-5 py-10 text-center text-sm text-muted">正在加载日程…</p>
+          <div class="min-h-0 overflow-y-auto divide-y divide-line-soft">
+            <p v-if="status === 'pending' && !rawItems.length" role="status" class="px-5 py-10 text-center text-sm text-muted">正在加载日程…</p>
             <p v-else-if="!timelineHighlights.length" class="px-5 py-10 text-sm text-muted">当前筛选窗口内暂无进行中或即将开始的日程。</p>
             <article
               v-for="item in timelineHighlights"
@@ -853,7 +929,12 @@ async function copyIcsUrl() {
     </div>
 
     <!-- 主内容区：经典月历视图（同样支持时区切换、分类过滤与已完成打卡） -->
-    <div v-else class="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
+      <div
+        v-else
+        key="month"
+        class="grid items-start gap-5 transition-opacity duration-200 xl:grid-cols-[minmax(0,1fr)_340px]"
+        :class="{ 'opacity-65': status === 'pending' && rawItems.length > 0 }"
+      >
       <section class="panel min-w-0 overflow-hidden" :aria-label="`${monthLabel}月历`" :aria-busy="status === 'pending'">
         <div class="flex items-center justify-between gap-2 px-3 py-3 sm:px-5">
           <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -980,6 +1061,7 @@ async function copyIcsUrl() {
           </template>
         </div>
       </section>
-    </div>
+      </div>
+    </Transition>
   </div>
 </template>

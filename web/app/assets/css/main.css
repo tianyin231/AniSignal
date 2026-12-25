@@ -487,11 +487,50 @@ html[data-wallpaper] .wall-heading::before {
   z-index: 9999;
 }
 
+/* 平滑高度展开/收起容器（SmoothCollapse） */
+.sd-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.22s ease;
+}
+.sd-collapse[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.sd-collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+  transform: translateY(-4px);
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.sd-collapse[data-open='true'] > .sd-collapse-inner {
+  transform: translateY(0);
+}
+
+/* 视图与子面板柔和切换过渡 */
+.sd-view-fade-enter-active {
+  transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.sd-view-fade-leave-active {
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.sd-view-fade-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+.sd-view-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
 /* Reka UI 弹出菜单与命令面板微动效 */
 @keyframes sd-pop-in {
   from {
     opacity: 0;
-    transform: translateY(-4px) scale(0.97);
+    transform: translateY(-8px) scale(0.95);
   }
   to {
     opacity: 1;
@@ -505,34 +544,47 @@ html[data-wallpaper] .wall-heading::before {
   }
   to {
     opacity: 0;
-    transform: translateY(-3px) scale(0.98);
+    transform: translateY(-6px) scale(0.96);
   }
 }
 .sd-menu-content {
   transform-origin: var(--reka-dropdown-menu-content-transform-origin, top right);
 }
 .sd-menu-content[data-state='open'] {
-  animation: sd-pop-in 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: sd-pop-in 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .sd-menu-content[data-state='closed'] {
-  animation: sd-pop-out 0.11s ease-in forwards;
+  animation: sd-pop-out 0.13s ease-in forwards;
 }
 
-/* 搜索命令面板原生 <dialog> 平滑进场（支持 @starting-style 的浏览器自动生效） */
+/* 搜索命令面板原生 <dialog> 平滑进出场（支持 @starting-style 的浏览器自动生效） */
 dialog.sd-command-dialog {
-  transition: opacity 0.16s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), overlay 0.16s allow-discrete, display 0.16s allow-discrete;
+  opacity: 0;
+  transform: translateY(-12px) scale(0.96);
+  transition:
+    opacity 0.18s ease,
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    overlay 0.18s allow-discrete,
+    display 0.18s allow-discrete;
 }
 dialog.sd-command-dialog[open] {
   opacity: 1;
   transform: translateY(0) scale(1);
 }
 dialog.sd-command-dialog::backdrop {
-  transition: opacity 0.16s ease, overlay 0.16s allow-discrete, display 0.16s allow-discrete;
+  opacity: 0;
+  transition:
+    opacity 0.18s ease,
+    overlay 0.18s allow-discrete,
+    display 0.18s allow-discrete;
+}
+dialog.sd-command-dialog[open]::backdrop {
+  opacity: 1;
 }
 @starting-style {
   dialog.sd-command-dialog[open] {
     opacity: 0;
-    transform: translateY(-8px) scale(0.98);
+    transform: translateY(-12px) scale(0.96);
   }
   dialog.sd-command-dialog[open]::backdrop {
     opacity: 0;
@@ -542,6 +594,12 @@ dialog.sd-command-dialog::backdrop {
 /* vue-sonner 信号台语义化外观：同步 --sd-* 变量与壁纸毛玻璃 */
 .sd-toaster {
   font-family: var(--font-sans);
+}
+/* MobileTabBar 在 <1024px 常驻底部，覆盖 vue-sonner 默认仅 ≤600px 生效的避让断点 */
+@media (max-width: 1023px) {
+  [data-sonner-toaster].sd-toaster[data-y-position='bottom'] {
+    bottom: calc(76px + max(env(safe-area-inset-bottom), 0px));
+  }
 }
 [data-sonner-toaster].sd-toaster [data-sonner-toast].sd-toast {
   background: var(--sd-card);

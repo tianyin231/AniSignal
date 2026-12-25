@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { motion } from 'motion-v'
 import { communityHomeTo, communityMeta, newsRouteCommunity } from '~/composables/useGameSection'
+import { SPRING_PILL } from '~/utils/motion'
 
 /**
  * 频道栏目导航。
@@ -58,11 +60,18 @@ const links = computed(() => [
         v-for="link in links"
         :key="link.key"
         :to="link.to"
-        class="inline-flex h-9 shrink-0 items-center whitespace-nowrap rounded-full px-3.5 text-sm transition-colors"
-        :class="link.active ? 'bg-ink font-semibold text-card' : 'text-ink-2 hover:bg-chip hover:text-ink'"
+        class="relative isolate inline-flex h-9 shrink-0 items-center whitespace-nowrap rounded-full px-3.5 text-sm transition-colors"
+        :class="link.active ? 'font-semibold text-card' : 'text-ink-2 hover:bg-chip hover:text-ink'"
         :aria-current="link.active ? 'page' : undefined"
       >
-        {{ link.label }}
+        <motion.span
+          v-if="link.active"
+          layout-id="section-nav-active-pill"
+          :transition="SPRING_PILL"
+          class="pointer-events-none absolute inset-0 rounded-full bg-ink"
+          aria-hidden="true"
+        />
+        <span class="relative z-10">{{ link.label }}</span>
       </NuxtLink>
     </nav>
     <div v-if="$slots.default" class="flex shrink-0 items-center gap-2">

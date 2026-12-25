@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { LayoutGroup, motion } from 'motion-v'
 import { Activity, ArrowUpRight, Plus, RefreshCw } from 'lucide-vue-next'
 import type { EChartsCoreOption } from 'echarts/core'
 import { communityClasses, communityMeta, useCommunityScope } from '~/composables/useGameSection'
 import type { PublicContentList, SteamPulseApp, SteamPulseResponse } from '~/composables/usePublicApi'
 import { fmtTime } from '~/utils/admin-types'
 import { toRawItem } from '~/utils/public-utils'
+import { SPRING_PILL } from '~/utils/motion'
 
 const RANGES = [
   { hours: 24, label: '24 小时' },
@@ -57,8 +59,10 @@ const noticesRequest = useLazyAsyncData(
 )
 await Promise.all([pulseRequest, noticesRequest])
 
-const { data: pulseData, status: pulseStatus, error: pulseError } = pulseRequest
-const { data: noticesData, status: noticesStatus, error: noticesError } = noticesRequest
+const { data: rawPulseData, status: pulseStatus, error: pulseError } = pulseRequest
+const { data: rawNoticesData, status: noticesStatus, error: noticesError } = noticesRequest
+const pulseData = useKeepPrevious(rawPulseData)
+const noticesData = useKeepPrevious(rawNoticesData)
 
 const apps = computed(() => pulseData.value?.apps ?? [])
 const selectedAppId = ref<number | null>(apps.value[0]?.app_id ?? null)
@@ -233,19 +237,28 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
             <span v-if="isAll && apps.length" class="num text-lg font-medium text-muted">{{ apps.length }}</span>
           </h1>
         </div>
-        <div v-if="apps.length" class="flex gap-1 rounded-xl border border-line bg-card p-1" role="group" aria-label="统计时间范围">
-          <button
-            v-for="item in RANGES"
-            :key="item.hours"
-            type="button"
-            class="min-h-10 cursor-pointer rounded-lg px-3 text-sm transition-colors"
-            :class="hours === item.hours ? 'bg-brand-soft font-semibold text-brand-ink' : 'text-muted hover:bg-chip'"
-            :aria-pressed="hours === item.hours"
-            @click="setHours(item.hours)"
-          >
-            {{ item.label }}
-          </button>
-        </div>
+        <LayoutGroup id="steam-range">
+          <div v-if="apps.length" class="flex gap-1 rounded-xl border border-line bg-card p-1" role="group" aria-label="统计时间范围">
+            <button
+              v-for="item in RANGES"
+              :key="item.hours"
+              type="button"
+              class="relative isolate min-h-10 cursor-pointer rounded-lg px-3 text-sm transition-colors"
+              :class="hours === item.hours ? 'font-semibold text-brand-ink' : 'text-muted hover:bg-chip hover:text-ink'"
+              :aria-pressed="hours === item.hours"
+              @click="setHours(item.hours)"
+            >
+              <motion.span
+                v-if="hours === item.hours"
+                layout-id="steam-range-pill"
+                :transition="SPRING_PILL"
+                class="pointer-events-none absolute inset-0 rounded-lg bg-brand-soft"
+                aria-hidden="true"
+              />
+              <span class="relative z-10">{{ item.label }}</span>
+            </button>
+          </div>
+        </LayoutGroup>
       </div>
     </div>
 
@@ -258,7 +271,11 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
 
     <!-- 跨分区总览模式 -->
     <template v-else-if="isAll">
-      <div v-if="apps.length" class="grid grid-cols-1 gap-5" :class="{ 'lg:grid-cols-2': apps.length > 1 }">
+      <div
+        v-if="apps.length"
+        class="grid grid-cols-1 gap-5 transition-opacity duration-200"
+        :class="{ 'lg:grid-cols-2': apps.length > 1, 'opacity-75': pulseStatus === 'pending' }"
+      >
         <article
           v-for="app in apps"
           :key="`${app.community ?? 'c'}-${app.app_id}`"
