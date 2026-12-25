@@ -135,6 +135,27 @@ def test_heuristic_compile_and_prefilter():
     assert any("降价" in t or "大模型" in t for t in spec["recall_terms"])
     assert any("入门教程" in t or "教程" in t for t in spec["exclude_terms"])
 
+    from app.services.intent_filter import normalize_compiled_spec
+
+    # 验证编译器后处理：剔除已选分区游戏名、拆解长短语为原子锚点、过滤高误杀泛排除词
+    cleaned = normalize_compiled_spec(
+        {
+            "summary": "Agent与推理更新",
+            "recall_mode": "broad",
+            "recall_terms": ["鸣潮", "原神", "开源 AI Agent", "本地大模型推理", "vLLM"],
+            "exclude_terms": ["入门教程", "预告", "event", "抽卡记录"],
+            "positive_criteria": ["开源 Agent 或推理框架发布"],
+            "negative_criteria": ["入门教程"],
+        },
+        fallback_prompt="关注开源 Agent 与本地推理框架",
+        communities=["wuwa", "genshin"],
+    )
+    assert "鸣潮" not in cleaned["recall_terms"]
+    assert "原神" not in cleaned["recall_terms"]
+    assert "Agent" in cleaned["recall_terms"] and "开源" in cleaned["recall_terms"] and "vLLM" in cleaned["recall_terms"]
+    assert "预告" not in cleaned["exclude_terms"] and "event" not in cleaned["exclude_terms"]
+    assert "入门教程" in cleaned["exclude_terms"] and "抽卡记录" in cleaned["exclude_terms"]
+
     cards = [
         {"id": 1, "title": "DeepSeek API 降价 50%", "summary": "即日起生效", "dedupe_key": "deepseekapi降价50"},
         {"id": 2, "title": "DeepSeek API 降价 50%！", "summary": "转载快讯", "dedupe_key": "deepseekapi降价50"},

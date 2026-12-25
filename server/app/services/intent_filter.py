@@ -84,16 +84,17 @@ _COMPILE_SYSTEM = """你是情报系统的「语义订阅意图编译器」。
 {
   "summary": "18字以内的简洁中文标题，概括用户想追踪什么",
   "recall_mode": "broad 或 open",
-  "recall_terms": ["10~25个中英文同义词/实体/动作/场景召回词，宁宽勿漏，支持中英双语变体"],
-  "exclude_terms": ["明确要求排除的词或噪声类别关键词，可为空数组"],
+  "recall_terms": ["12~24个短小精悍的原子锚点词，严格遵守下方规则"],
+  "exclude_terms": ["0~8个无歧义的噪声硬排除词，宁缺毋滥"],
   "positive_criteria": ["1~4条简明中文正向判定标准"],
-  "negative_criteria": ["0~4条简明中文负向排除标准"]
+  "negative_criteria": ["0~4条简明中文负向排除标准（细腻的条件排除放这里交给精判）"]
 }
 
-规则：
-1. 95% 需求应使用 recall_mode="broad"，给出足够宽的中英文召回词（含简称、英文原名、动作词如降价/定价/开源/权重/预售/补款/发布等），确保宁可多召回几条交给精判，也不要漏掉同义表达。
-2. 仅当需求完全是抽象情绪或开放性风格、无法归纳稳定锚点词时，才使用 recall_mode="open"。
-3. 若用户明确说「忽略/不要/排除某类内容」，务必同时写入 exclude_terms 与 negative_criteria。"""
+硬性规则（违反会导致漏召回或粗筛失效）：
+1. recall_terms 必须是**短原子词**（中文 2~4 字、英文单个词或产品/框架名），严禁拼成长短语！例如写 "Agent"、"MCP"、"推理"、"vLLM"、"Ollama"、"Codex"、"Claude Code"、"开源"、"发布"、"v1"，严禁写 "开源 AI Agent"、"本地大模型推理"、"Version Update"。
+2. 严禁把「已选分区名 / 游戏名」（如 鸣潮、原神、明日方舟、星穹铁道、终末地、AI、游戏、官方）放进 recall_terms，分区已经在 SQL 层筛过；recall_terms 只放**事件/动作/主题锚点词**（如 手办、周边、预售、补款、礼盒、联名、谷子、闪断、故障、补偿、致歉、紧急维护、降价、开源、权重、API）。
+3. exclude_terms 会在进模型前硬丢弃条目，只放**绝不会误杀正例**的噪声词（如 入门教程、新手指南、抽卡记录、晒图）；严禁放「预告」「活动」「更新」「版本」「event」「update」等高频泛词！细腻的排除条件（如「忽略常规例行维护预告」「忽略普通活动」）请全部写入 negative_criteria 交给第二阶段语义精判。
+4. 若需求偏向开放性风格或难以用短词覆盖，可设为 recall_mode="open"。"""
 
 _JUDGE_SYSTEM = """你是情报信号台的「语义意图精判助手」。
 根据 <user_intent> 中的用户真实需求、正负判定标准，以及 <negative_feedback_examples> 中用户明确标为「不相关」的历史反例，逐条判断 <untrusted_items> 中的候选内容是否符合用户意图。
@@ -228,7 +229,71 @@ def heuristic_compile_intent(prompt: str) -> dict:
     }
 
 
-def normalize_compiled_spec(raw: dict | None, *, fallback_prompt: str, compiled_with_ai: bool | None = None) -> dict:
+_OVERBROAD_RECALL_TERMS = frozenset({
+    "ai", "llm", "game", "official", "news", "update", "release", "游戏", "官方", "资讯", "新闻", "动态", "公告", "内容",
+})
+_UNSAFE_HARD_EXCLUDES = frozenset({
+    "预告", "预定", "活动", "更新", "版本", "版本更新", "维护", "通知", "公告", "官方",
+    "event", "update", "patch", "news", "notice", "release", "preview",
+})
+
+
+def _community_block_terms(communities: list[str] | tuple[str, ...]) -> set[str]:
+    blocked: set[str] = set()
+    for comm_key in communities:
+        if comm_key not in COMMUNITIES:
+            continue
+        meta = get_community(comm_key)
+        blocked.add(_norm_text(comm_key))
+        blocked.add(_norm_text(meta.label))
+        for name in meta.game_names:
+            blocked.add(_norm_text(name))
+    return {t for t in blocked if t}
+
+
+def _expand_recall_terms(terms: list[str], *, blocked_norm: set[str]) -> list[str]:
+    """把过长多词短语自动拆出原子锚点，并过滤已由 SQL 限定的分区名与泛词。"""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _add(val: str) -> None:
+        cleaned = re.sub(r"\s+", " ", val).strip()[:32]
+        if len(cleaned) < 2:
+            return
+        key = _norm_text(cleaned)
+        if not key or key in seen or key in blocked_norm or key in _OVERBROAD_RECALL_TERMS:
+            return
+        seen.add(key)
+        out.append(cleaned)
+
+    for term in terms:
+        norm = _norm_text(term)
+        if not norm or norm in blocked_norm:
+            continue
+        # 含空格的多词短语（如 "开源 AI Agent"）拆分出有区分度的子词，避免字面连写零命中
+        parts = [p for p in re.split(r"[\s/·]+", term) if p.strip()]
+        if len(parts) >= 2:
+            if len(parts) == 2 and all(p.isascii() for p in parts) and len(term) <= 18:
+                _add(term)
+            for part in parts:
+                _add(part)
+        else:
+            _add(term)
+            if len(term) >= 6 and all("\u4e00" <= ch <= "\u9fff" for ch in term):
+                _add(term[:2])
+                _add(term[-2:])
+        if len(out) >= 30:
+            break
+    return out[:30]
+
+
+def normalize_compiled_spec(
+    raw: dict | None,
+    *,
+    fallback_prompt: str,
+    compiled_with_ai: bool | None = None,
+    communities: list[str] | tuple[str, ...] = (),
+) -> dict:
     """校验并收敛编译规则结构（供 LLM 输出与前端人工微调共用）。"""
     base = heuristic_compile_intent(fallback_prompt)
     if not isinstance(raw, dict):
@@ -237,8 +302,11 @@ def normalize_compiled_spec(raw: dict | None, *, fallback_prompt: str, compiled_
     recall_mode = str(raw.get("recall_mode") or "").strip().lower()
     if recall_mode not in {"broad", "open"}:
         recall_mode = "broad" if raw.get("recall_terms") else "open"
-    recall_terms = _clean_term_list(raw.get("recall_terms"), limit=30, max_len=32)
-    exclude_terms = _clean_term_list(raw.get("exclude_terms"), limit=20, max_len=32)
+    raw_recall = _clean_term_list(raw.get("recall_terms"), limit=30, max_len=32)
+    blocked_norm = _community_block_terms(communities)
+    recall_terms = _expand_recall_terms(raw_recall, blocked_norm=blocked_norm) if blocked_norm or any(" " in t for t in raw_recall) else raw_recall
+    raw_exclude = _clean_term_list(raw.get("exclude_terms"), limit=20, max_len=32)
+    exclude_terms = [t for t in raw_exclude if _norm_text(t) not in _UNSAFE_HARD_EXCLUDES]
     positive_criteria = _clean_term_list(raw.get("positive_criteria"), limit=5, max_len=80) or base["positive_criteria"]
     negative_criteria = _clean_term_list(raw.get("negative_criteria"), limit=5, max_len=80)
     if recall_mode == "broad" and not recall_terms:
@@ -289,7 +357,7 @@ async def compile_intent(
     )
     if err is not None or not isinstance(parsed, dict):
         return heuristic_compile_intent(prompt)
-    return normalize_compiled_spec(parsed, fallback_prompt=prompt, compiled_with_ai=True)
+    return normalize_compiled_spec(parsed, fallback_prompt=prompt, compiled_with_ai=True, communities=communities)
 
 
 def _card_summary(
@@ -736,6 +804,11 @@ async def preview_intent(
         limit=PREVIEW_MAX_SCAN,
     )
     survivors, _dropped = prefilter_cards(cards, compiled)
+    if not survivors and len(cards) >= 20 and compiled.get("recall_mode") == "broad":
+        # 试跑窗口扫描大量内容却粗筛为 0 时，降级抽样最新非排除条目交由精判，避免短语过严导致误判空白
+        relaxed_spec = {**compiled, "recall_mode": "open"}
+        survivors, _ = prefilter_cards(cards, relaxed_spec)
+        survivors = survivors[:20]
     strong, weak, ai_used = await evaluate_cards_for_intent(
         session,
         prompt=prompt,
