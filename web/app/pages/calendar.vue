@@ -44,6 +44,7 @@ useSeoMeta({
 const route = useRoute()
 const router = useRouter()
 const { api } = usePublicApi()
+const toast = useAppToast()
 const { communities } = useGameSection()
 const {
   timezone,
@@ -330,8 +331,11 @@ const displayedCodeRows = computed(() => codesExpanded.value ? filteredCodeRows.
 async function copyRedeemCode(code: string) {
   if (await copyText(code)) {
     copiedCode.value = code
+    toast.ok(`已复制兑换码 ${code}`)
     clearTimeout(codeCopyTimer)
     codeCopyTimer = setTimeout(() => { if (copiedCode.value === code) copiedCode.value = '' }, 1600)
+  } else {
+    toast.err('复制失败，请手动复制')
   }
 }
 
@@ -426,8 +430,11 @@ const activeFilterLabel = computed(() => filters.value.find(f => f.key === commu
 async function copyIcsUrl() {
   if (await copyText(icsHttpUrl.value || icsPath.value)) {
     icsCopied.value = true
+    toast.ok('已复制日历订阅链接')
     clearTimeout(copyTimer)
     copyTimer = setTimeout(() => { icsCopied.value = false }, 2000)
+  } else {
+    toast.err('复制失败，请手动复制')
   }
 }
 </script>
@@ -618,7 +625,7 @@ async function copyIcsUrl() {
       <p v-if="!displayedCodeRows.length" class="mt-2.5 text-xs text-muted">
         当前范围的有效兑换码已全部标记已领。
       </p>
-      <div v-else class="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      <div v-else v-auto-animate class="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
         <div
           v-for="item in displayedCodeRows"
           :key="`${item.community}-${item.code}`"
@@ -797,7 +804,7 @@ async function copyIcsUrl() {
               {{ status === 'pending' ? '正在整理日程…' : `窗口内 ${timelineHighlights.length} 项进行中 / 即将开启 · ${tzInfo.shortLabel}` }}
             </p>
           </header>
-          <div class="min-h-0 overflow-y-auto divide-y divide-line-soft">
+          <div v-auto-animate class="min-h-0 overflow-y-auto divide-y divide-line-soft">
             <p v-if="status === 'pending'" role="status" class="px-5 py-10 text-center text-sm text-muted">正在加载日程…</p>
             <p v-else-if="!timelineHighlights.length" class="px-5 py-10 text-sm text-muted">当前筛选窗口内暂无进行中或即将开始的日程。</p>
             <article

@@ -19,6 +19,7 @@ const shortcuts: Result[] = [
 ]
 const { communities } = useGameSection()
 const { api } = usePublicApi()
+const toast = useAppToast()
 const router = useRouter()
 const dialog = ref<HTMLDialogElement>()
 const input = ref<HTMLInputElement>()
@@ -126,7 +127,10 @@ function move(step: 1 | -1) {
 }
 async function choose(item?: Result) {
   if (item?.code) {
-    message.value = await copyText(item.code) ? '已复制 ' + item.code : '复制失败，请手动复制'
+    const ok = await copyText(item.code)
+    message.value = ok ? '已复制 ' + item.code : '复制失败，请手动复制'
+    if (ok) toast.ok(`已复制兑换码 ${item.code}`)
+    else toast.err('复制失败，请手动复制')
     return
   }
   if (!item && !term.value) return
@@ -153,7 +157,7 @@ onBeforeUnmount(() => { window.removeEventListener('keydown', shortcut); control
     <span class="hidden flex-1 text-left text-[13px] md:block">搜索与直达</span>
     <kbd class="hidden rounded border border-line bg-card px-1.5 text-xs md:inline">{{ mac ? '⌘ K' : 'Ctrl K' }}</kbd>
   </button>
-  <dialog ref="dialog" class="popover fixed inset-x-0 top-[10dvh] mx-auto my-0 w-[min(36rem,94vw)] max-w-none overflow-hidden text-ink backdrop:bg-ink/30"
+  <dialog ref="dialog" class="popover sd-command-dialog fixed inset-x-0 top-[10dvh] mx-auto my-0 w-[min(36rem,94vw)] max-w-none overflow-hidden text-ink backdrop:bg-ink/30"
     aria-label="搜索与直达" @cancel.prevent="close" @click.self="close">
     <div class="flex items-center gap-3 border-b border-line-soft px-4 py-3">
       <Search :size="18" class="text-muted" />

@@ -15,6 +15,7 @@ const range = ref(30)
 const refreshing = ref(false)
 const theme = useState<'light' | 'dark'>('theme', () => 'light')
 const { api } = usePublicApi()
+const toast = useAppToast()
 const request = useLazyAsyncData(
   () => `public-statistics-${range.value}`,
   (_app, { signal }) => api<StatisticsOverview>('/api/statistics', { query: { days: range.value }, signal }),
@@ -224,11 +225,12 @@ const keywordOption = computed<EChartsCoreOption>(() => {
   }
 })
 
-async function refresh() {
+async function refresh(manual = false) {
   if (refreshing.value) return
   refreshing.value = true
   try {
     await request.refresh()
+    if (manual) toast.ok('统计数据已刷新')
   }
   finally {
     refreshing.value = false
@@ -274,7 +276,7 @@ useSeoMeta({ title: '数据统计', description: '采集量、事件与商品追
           :disabled="refreshing"
           class="grid size-10 place-items-center rounded-[10px] text-muted transition-colors hover:bg-chip hover:text-ink"
           aria-label="刷新统计"
-          @click="refresh"
+          @click="refresh(true)"
         >
           <RefreshCw :size="17" :class="{ 'animate-spin': refreshing }" aria-hidden="true" />
         </button>
@@ -295,15 +297,15 @@ useSeoMeta({ title: '数据统计', description: '采集量、事件与商品追
           <div class="flex items-center justify-between text-muted">
             <span class="text-xs">累计入库</span><Database :size="16" aria-hidden="true" />
           </div>
-          <p class="num mt-2 text-2xl font-bold text-ink">{{ data.totals.total_contents.toLocaleString() }}</p>
-          <p class="mt-1 text-xs text-muted">本期新增 {{ data.totals.period_new.toLocaleString() }}</p>
+          <p class="num mt-2 text-2xl font-bold text-ink"><NumFlow :value="data.totals.total_contents" /></p>
+          <p class="mt-1 text-xs text-muted">本期新增 <NumFlow :value="data.totals.period_new" /></p>
         </article>
         <article class="panel p-4">
           <div class="flex items-center justify-between text-muted">
             <span class="text-xs">官方 / 社区</span><ShieldCheck :size="16" aria-hidden="true" />
           </div>
           <p class="num mt-2 text-2xl font-bold text-ink">
-            {{ data.totals.official_contents.toLocaleString() }} <span class="text-sm font-normal text-faint">/</span> {{ data.totals.community_contents.toLocaleString() }}
+            <NumFlow :value="data.totals.official_contents" /> <span class="text-sm font-normal text-faint">/</span> <NumFlow :value="data.totals.community_contents" />
           </p>
           <p class="mt-1 text-xs text-muted">累计内容构成</p>
         </article>
@@ -311,15 +313,19 @@ useSeoMeta({ title: '数据统计', description: '采集量、事件与商品追
           <div class="flex items-center justify-between text-muted">
             <span class="text-xs">完整成功率</span><Activity :size="16" aria-hidden="true" />
           </div>
-          <p class="num mt-2 text-2xl font-bold text-ink">{{ percent(data.totals.success_rate) }}</p>
-          <p class="mt-1 text-xs text-muted">{{ data.totals.collection_runs }} 次 · 失败 {{ data.totals.failed_runs }} 次</p>
+          <p class="num mt-2 text-2xl font-bold text-ink">
+            <NumFlow :value="data.totals.success_rate" :format="{ minimumFractionDigits: 1, maximumFractionDigits: 1 }" suffix="%" />
+          </p>
+          <p class="mt-1 text-xs text-muted"><NumFlow :value="data.totals.collection_runs" /> 次 · 失败 <NumFlow :value="data.totals.failed_runs" /> 次</p>
           <p class="mt-1 text-xs text-muted">仅完整成功计入；部分成功计入总次数，冷却跳过不计入。</p>
         </article>
         <article class="panel p-4">
           <div class="flex items-center justify-between text-muted">
             <span class="text-xs">入库转化率</span><Gauge :size="16" aria-hidden="true" />
           </div>
-          <p class="num mt-2 text-2xl font-bold text-ink">{{ percent(data.totals.yield_rate) }}</p>
+          <p class="num mt-2 text-2xl font-bold text-ink">
+            <NumFlow :value="data.totals.yield_rate" :format="{ minimumFractionDigits: 1, maximumFractionDigits: 1 }" suffix="%" />
+          </p>
           <p class="mt-1 text-xs text-muted">命中 {{ compact(data.totals.items_found) }} · 新增 {{ compact(data.totals.items_new) }}</p>
         </article>
       </section>

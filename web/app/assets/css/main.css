@@ -473,3 +473,133 @@ html[data-wallpaper] .wall-heading::before {
     animation-timeline: scroll(self inline);
   }
 }
+
+/* 深浅主题切换圆形扩散过渡（View Transitions API） */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition-old(root) {
+  z-index: 1;
+}
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+/* Reka UI 弹出菜单与命令面板微动效 */
+@keyframes sd-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes sd-pop-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.98);
+  }
+}
+.sd-menu-content {
+  transform-origin: var(--reka-dropdown-menu-content-transform-origin, top right);
+}
+.sd-menu-content[data-state='open'] {
+  animation: sd-pop-in 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.sd-menu-content[data-state='closed'] {
+  animation: sd-pop-out 0.11s ease-in forwards;
+}
+
+/* 搜索命令面板原生 <dialog> 平滑进场（支持 @starting-style 的浏览器自动生效） */
+dialog.sd-command-dialog {
+  transition: opacity 0.16s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), overlay 0.16s allow-discrete, display 0.16s allow-discrete;
+}
+dialog.sd-command-dialog[open] {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+dialog.sd-command-dialog::backdrop {
+  transition: opacity 0.16s ease, overlay 0.16s allow-discrete, display 0.16s allow-discrete;
+}
+@starting-style {
+  dialog.sd-command-dialog[open] {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.98);
+  }
+  dialog.sd-command-dialog[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+/* vue-sonner 信号台语义化外观：同步 --sd-* 变量与壁纸毛玻璃 */
+.sd-toaster {
+  font-family: var(--font-sans);
+}
+[data-sonner-toaster].sd-toaster [data-sonner-toast].sd-toast {
+  background: var(--sd-card);
+  color: var(--sd-ink);
+  border: 1px solid var(--sd-line);
+  border-radius: 14px;
+  box-shadow:
+    0 8px 28px -6px rgb(13 27 42 / 0.18),
+    0 24px 48px -12px rgb(13 27 42 / 0.14);
+}
+.dark [data-sonner-toaster].sd-toaster [data-sonner-toast].sd-toast {
+  box-shadow:
+    0 8px 28px -6px rgb(0 0 0 / 0.5),
+    0 24px 48px -12px rgb(0 0 0 / 0.4);
+}
+html[data-wallpaper] [data-sonner-toaster].sd-toaster [data-sonner-toast].sd-toast {
+  background: color-mix(in srgb, var(--sd-card) 82%, transparent);
+  border-color: var(--sd-wall-border);
+  -webkit-backdrop-filter: blur(20px) saturate(1.2);
+  backdrop-filter: blur(20px) saturate(1.2);
+}
+html[data-wallpaper] .popover {
+  background: color-mix(in srgb, var(--sd-card) 88%, transparent);
+  border-color: var(--sd-wall-border);
+  -webkit-backdrop-filter: blur(20px) saturate(1.2);
+  backdrop-filter: blur(20px) saturate(1.2);
+}
+[data-sonner-toaster].sd-toaster [data-sonner-toast].sd-toast[data-type='success'] {
+  border-color: color-mix(in srgb, var(--sd-ok) 35%, var(--sd-line));
+}
+[data-sonner-toaster].sd-toaster [data-sonner-toast].sd-toast[data-type='success'] [data-icon] {
+  color: var(--sd-ok);
+}
+[data-sonner-toaster].sd-toaster [data-sonner-toast].sd-toast[data-type='error'] {
+  border-color: color-mix(in srgb, var(--sd-hot) 40%, var(--sd-line));
+}
+[data-sonner-toaster].sd-toaster [data-sonner-toast].sd-toast[data-type='error'] [data-icon] {
+  color: var(--sd-hot);
+}
+[data-sonner-toaster].sd-toaster [data-sonner-toast].sd-toast[data-type='info'] [data-icon] {
+  color: var(--sd-brand);
+}
+[data-sonner-toaster].sd-toaster .sd-toast-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--sd-ink);
+}
+[data-sonner-toaster].sd-toaster .sd-toast-desc {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--sd-muted);
+}
+[data-sonner-toaster].sd-toaster .sd-toast-close {
+  background: var(--sd-card);
+  border-color: var(--sd-line);
+  color: var(--sd-muted);
+}
+[data-sonner-toaster].sd-toaster .sd-toast-close:hover {
+  background: var(--sd-chip);
+  color: var(--sd-ink);
+}

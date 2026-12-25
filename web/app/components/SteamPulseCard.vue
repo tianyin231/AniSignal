@@ -171,9 +171,9 @@ const chartAriaLabel = computed(() => {
     <div class="mt-3 grid grid-cols-2 gap-3">
       <div class="min-w-0">
         <p class="text-xs text-muted">当前在线</p>
-        <p class="num mt-0.5 truncate text-xl font-bold text-ink">{{ fmtCount(activeApp.player_count) }}</p>
+        <p class="num mt-0.5 truncate text-xl font-bold text-ink"><NumFlow :value="activeApp.player_count" /></p>
         <p class="mt-0.5 truncate text-xs text-faint">
-          24h 峰值 <span class="num text-ink-2">{{ fmtCount(activeApp.peak_24h) }}</span>
+          24h 峰值 <span class="num text-ink-2"><NumFlow :value="activeApp.peak_24h" /></span>
         </p>
       </div>
       <div class="min-w-0">
@@ -190,14 +190,14 @@ const chartAriaLabel = computed(() => {
           :class="rateToneClass(activeApp.global_rate)"
           :title="globalTotal != null ? `全区评价共 ${globalTotal.toLocaleString('zh-CN')} 条` : undefined"
         >
-          {{ activeApp.global_rate != null ? `${activeApp.global_rate.toFixed(1)}%` : '—' }}
+          <NumFlow :value="activeApp.global_rate" :format="{ minimumFractionDigits: 1, maximumFractionDigits: 1 }" suffix="%" />
         </p>
         <p
           v-if="activeApp.cn_rate != null"
           class="mt-0.5 truncate text-xs text-faint"
           :title="cnTotal != null ? `简中评价共 ${cnTotal.toLocaleString('zh-CN')} 条` : undefined"
         >
-          简中 <span class="num font-medium" :class="rateToneClass(activeApp.cn_rate)">{{ activeApp.cn_rate.toFixed(1) }}%</span>
+          简中 <span class="num font-medium" :class="rateToneClass(activeApp.cn_rate)"><NumFlow :value="activeApp.cn_rate" :format="{ minimumFractionDigits: 1, maximumFractionDigits: 1 }" suffix="%" /></span>
           <span v-if="cnTotal != null"> · {{ fmtCompact(cnTotal) }}评</span>
         </p>
         <p v-else-if="globalTotal != null" class="mt-0.5 truncate text-xs text-faint">

@@ -14,6 +14,14 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-vue-next'
+import {
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuRoot,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from 'reka-ui'
 import type { CustomFeedRow } from '~/composables/useAccountCenter'
 import { apiErrorDetail } from '~/utils/api-errors'
 import {
@@ -37,7 +45,6 @@ const now = ref(Date.now())
 const creating = ref(route.query.create === '1')
 const advancedOpen = ref(false)
 const editAdvancedOpen = ref(false)
-const openMenuId = ref<number | null>(null)
 
 type MonitorKind = MonitorKindMeta['key']
 
@@ -114,23 +121,6 @@ const advancedConfiguredCount = computed(() => {
 })
 
 watch(() => customQuota.value.min_interval_minutes, (min) => { form.interval_minutes = Math.max(form.interval_minutes, min) }, { immediate: true })
-
-function onDocClick(event: MouseEvent) {
-  if (openMenuId.value === null) return
-  const target = event.target as HTMLElement | null
-  if (!target?.closest('[data-monitor-menu]')) openMenuId.value = null
-}
-function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') openMenuId.value = null
-}
-onMounted(() => {
-  document.addEventListener('click', onDocClick)
-  document.addEventListener('keydown', onKeydown)
-})
-onBeforeUnmount(() => {
-  document.removeEventListener('click', onDocClick)
-  document.removeEventListener('keydown', onKeydown)
-})
 
 function openCreate() {
   creating.value = true
@@ -230,7 +220,6 @@ async function create() {
   }
 }
 function startEdit(row: CustomFeedRow) {
-  openMenuId.value = null
   editing.value = row.id
   Object.assign(draft, {
     name: row.name, target_value: row.target_value, min_views: row.min_views, interval_minutes: row.interval_minutes,
@@ -268,13 +257,11 @@ async function saveEdit(row: CustomFeedRow) {
   if (ok) editing.value = null
 }
 function remove(row: CustomFeedRow) {
-  openMenuId.value = null
   if (confirm(`确认删除监控「${row.name}」及其全部采集记录？`)) {
     center.removeCustom(row).then(() => { if (editing.value === row.id) editing.value = null })
   }
 }
 function patchFromMenu(row: CustomFeedRow, body: Record<string, unknown>, okText: string) {
-  openMenuId.value = null
   void center.patchCustom(row, body, okText)
 }
 function statusOf(row: CustomFeedRow) {
@@ -412,7 +399,7 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
         </template>
 
         <!-- 折叠高级选项 -->
-        <div v-if="!isHotPosts" class="border-t border-line-soft pt-3">
+        <div v-if="!isHotPosts" v-auto-animate class="border-t border-line-soft pt-3">
           <button
             type="button"
             class="inline-flex items-center gap-1.5 text-xs font-medium text-muted transition-colors hover:text-ink"
@@ -485,7 +472,7 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
       <p class="text-sm text-muted">暂无定制监控</p>
       <p class="mt-1 text-xs text-faint">{{ customQuota.admitted ? '点击「新建监控」添加 RSS 订阅、网页监测或社区账号' : '开通使用权限后即可创建' }}</p>
     </div>
-    <ul v-else class="grid gap-4 md:grid-cols-2">
+    <ul v-else v-auto-animate class="grid gap-4 md:grid-cols-2">
       <li v-for="row in customFeeds" :key="row.id" class="panel flex flex-col p-4">
         <template v-if="editing !== row.id">
           <div class="flex items-center gap-2 text-xs">
@@ -528,64 +515,62 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
             >
               <RefreshCw :size="13" /> 立即采集
             </button>
-            <div class="relative ml-auto" data-monitor-menu>
-              <button
-                type="button"
-                class="grid size-8 place-items-center rounded-lg text-muted transition-colors hover:bg-chip hover:text-ink"
-                :aria-expanded="openMenuId === row.id"
-                aria-haspopup="menu"
-                :aria-label="`更多操作：${row.name}`"
-                @click="openMenuId = openMenuId === row.id ? null : row.id"
-              >
-                <MoreHorizontal :size="16" />
-              </button>
-              <div
-                v-if="openMenuId === row.id"
-                role="menu"
-                class="popover absolute bottom-full right-0 z-30 mb-1 w-40 p-1"
-              >
-                <button type="button" role="menuitem" :class="menuItem" :disabled="customBusy" @click="startEdit(row)">
-                  <Pencil :size="13" /> 编辑配置
-                </button>
+            <DropdownMenuRoot :modal="false">
+              <DropdownMenuTrigger as-child>
                 <button
                   type="button"
-                  role="menuitem"
-                  :class="menuItem"
-                  :disabled="customBusy"
-                  @click="patchFromMenu(row, { is_public: !row.is_public }, row.is_public ? '已设为私有' : '已公开到定制监控频道')"
+                  class="ml-auto grid size-8 place-items-center rounded-lg text-muted transition-colors hover:bg-chip hover:text-ink"
+                  :aria-label="`更多操作：${row.name}`"
                 >
-                  <EyeOff v-if="row.is_public" :size="13" /><Eye v-else :size="13" />{{ row.is_public ? '设为私有' : '公开到频道' }}
+                  <MoreHorizontal :size="16" />
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  :class="menuItem"
-                  :disabled="customBusy"
-                  @click="patchFromMenu(row, { push_enabled: !row.push_enabled }, row.push_enabled ? '已关闭邮件推送' : '已开启邮件推送')"
+              </DropdownMenuTrigger>
+              <DropdownMenuPortal>
+                <DropdownMenuContent
+                  align="end"
+                  :side-offset="6"
+                  :collision-padding="12"
+                  class="popover sd-menu-content z-50 w-40 p-1"
                 >
-                  <MailX v-if="row.push_enabled" :size="13" /><Mail v-else :size="13" />{{ row.push_enabled ? '关闭邮件推送' : '开启邮件推送' }}
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  :class="menuItem"
-                  :disabled="customBusy || row.status !== 'active'"
-                  @click="patchFromMenu(row, { enabled: !row.enabled }, row.enabled ? '监控已暂停' : '监控已恢复')"
-                >
-                  <Pause v-if="row.enabled" :size="13" /><Play v-else :size="13" />{{ row.enabled ? '暂停监控' : '恢复监控' }}
-                </button>
-                <div class="my-1 border-t border-line-soft" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-hot transition-colors hover:bg-hot/10 disabled:opacity-40"
-                  :disabled="customBusy"
-                  @click="remove(row)"
-                >
-                  <Trash2 :size="13" /> 删除监控
-                </button>
-              </div>
-            </div>
+                  <DropdownMenuItem
+                    :class="`${menuItem} outline-none data-[highlighted]:bg-chip`"
+                    :disabled="customBusy"
+                    @select="startEdit(row)"
+                  >
+                    <Pencil :size="13" /> 编辑配置
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    :class="`${menuItem} outline-none data-[highlighted]:bg-chip`"
+                    :disabled="customBusy"
+                    @select="patchFromMenu(row, { is_public: !row.is_public }, row.is_public ? '已设为私有' : '已公开到定制监控频道')"
+                  >
+                    <EyeOff v-if="row.is_public" :size="13" /><Eye v-else :size="13" />{{ row.is_public ? '设为私有' : '公开到频道' }}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    :class="`${menuItem} outline-none data-[highlighted]:bg-chip`"
+                    :disabled="customBusy"
+                    @select="patchFromMenu(row, { push_enabled: !row.push_enabled }, row.push_enabled ? '已关闭邮件推送' : '已开启邮件推送')"
+                  >
+                    <MailX v-if="row.push_enabled" :size="13" /><Mail v-else :size="13" />{{ row.push_enabled ? '关闭邮件推送' : '开启邮件推送' }}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    :class="`${menuItem} outline-none data-[highlighted]:bg-chip`"
+                    :disabled="customBusy || row.status !== 'active'"
+                    @select="patchFromMenu(row, { enabled: !row.enabled }, row.enabled ? '监控已暂停' : '监控已恢复')"
+                  >
+                    <Pause v-if="row.enabled" :size="13" /><Play v-else :size="13" />{{ row.enabled ? '暂停监控' : '恢复监控' }}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator class="my-1 h-px bg-line-soft" />
+                  <DropdownMenuItem
+                    class="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] text-hot outline-none transition-colors data-[disabled]:pointer-events-none data-[disabled]:opacity-40 data-[highlighted]:bg-hot/10"
+                    :disabled="customBusy"
+                    @select="remove(row)"
+                  >
+                    <Trash2 :size="13" /> 删除监控
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenuPortal>
+            </DropdownMenuRoot>
           </div>
         </template>
 

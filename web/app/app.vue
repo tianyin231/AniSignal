@@ -45,4 +45,5 @@ useSeoMeta({
   <NuxtLayout>
     <NuxtPage />
   </NuxtLayout>
+  <AppToaster />
 </template>

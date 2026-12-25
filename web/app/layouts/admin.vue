@@ -132,6 +132,5 @@ function handleLogout() {
         </div>
       </div>
     </main>
-    <AdminToasts />
   </AppShell>
 </template>

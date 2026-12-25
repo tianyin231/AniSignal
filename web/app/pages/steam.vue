@@ -16,6 +16,7 @@ const route = useRoute()
 const router = useRouter()
 const theme = useState<'light' | 'dark'>('theme', () => 'light')
 const { api } = usePublicApi()
+const toast = useAppToast()
 const { scope, isAll } = useCommunityScope({ gameOnly: true })
 
 const hours = computed(() => {
@@ -84,6 +85,7 @@ async function refreshAll() {
   refreshing.value = true
   try {
     await Promise.all([pulseRequest.refresh(), noticesRequest.refresh()])
+    toast.ok('Steam 遥测数据已刷新')
   } finally {
     refreshing.value = false
   }
@@ -296,11 +298,11 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
           <div class="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div class="min-w-0">
               <p class="text-xs text-muted">当前在线</p>
-              <p class="num mt-0.5 truncate text-xl font-bold text-ink">{{ fmtCount(app.player_count) }}</p>
+              <p class="num mt-0.5 truncate text-xl font-bold text-ink"><NumFlow :value="app.player_count" /></p>
             </div>
             <div class="min-w-0">
               <p class="text-xs text-muted">{{ hours === 24 ? '24h 峰值' : `${rangeLabel}峰值` }}</p>
-              <p class="num mt-0.5 truncate text-xl font-bold text-ink">{{ fmtCount(hours === 24 ? app.peak_24h : app.peak_window) }}</p>
+              <p class="num mt-0.5 truncate text-xl font-bold text-ink"><NumFlow :value="hours === 24 ? app.peak_24h : app.peak_window" /></p>
             </div>
             <div class="min-w-0">
               <div class="flex items-center gap-1">
@@ -316,7 +318,7 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
                 :class="rateTone(app.global_rate)"
                 :title="reviewTotal(app.global_positive, app.global_negative) != null ? `全区共 ${reviewTotal(app.global_positive, app.global_negative)!.toLocaleString('zh-CN')} 评` : undefined"
               >
-                {{ app.global_rate != null ? `${app.global_rate.toFixed(1)}%` : '—' }}
+                <NumFlow :value="app.global_rate" :format="{ minimumFractionDigits: 1, maximumFractionDigits: 1 }" suffix="%" />
               </p>
             </div>
             <div class="min-w-0">
@@ -326,7 +328,7 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
                 :class="rateTone(app.cn_rate)"
                 :title="reviewTotal(app.cn_positive, app.cn_negative) != null ? `简中共 ${reviewTotal(app.cn_positive, app.cn_negative)!.toLocaleString('zh-CN')} 评` : undefined"
               >
-                {{ app.cn_rate != null ? `${app.cn_rate.toFixed(1)}%` : '—' }}
+                <NumFlow :value="app.cn_rate" :format="{ minimumFractionDigits: 1, maximumFractionDigits: 1 }" suffix="%" />
               </p>
             </div>
           </div>
@@ -379,14 +381,14 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
       <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <section class="panel p-4">
           <p class="text-xs text-muted">当前在线</p>
-          <p class="num mt-1 text-2xl font-bold text-ink sm:text-3xl">{{ fmtCount(activeApp.player_count) }}</p>
+          <p class="num mt-1 text-2xl font-bold text-ink sm:text-3xl"><NumFlow :value="activeApp.player_count" /></p>
           <p class="mono mt-1 text-xs text-faint">{{ activeApp.name }}</p>
         </section>
         <section class="panel p-4">
           <p class="text-xs text-muted">24 小时峰值</p>
-          <p class="num mt-1 text-2xl font-bold text-ink sm:text-3xl">{{ fmtCount(activeApp.peak_24h) }}</p>
+          <p class="num mt-1 text-2xl font-bold text-ink sm:text-3xl"><NumFlow :value="activeApp.peak_24h" /></p>
           <p class="mt-1 text-xs text-faint">
-            {{ rangeLabel }}峰值 <span class="num text-ink-2">{{ fmtCount(activeApp.peak_window) }}</span>
+            {{ rangeLabel }}峰值 <span class="num text-ink-2"><NumFlow :value="activeApp.peak_window" /></span>
           </p>
         </section>
         <section class="panel p-4">
@@ -399,10 +401,10 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
             >{{ activeApp.global_score_label }}</span>
           </div>
           <p class="num mt-1 text-2xl font-bold sm:text-3xl" :class="rateTone(activeApp.global_rate)">
-            {{ activeApp.global_rate != null ? `${activeApp.global_rate.toFixed(1)}%` : '—' }}
+            <NumFlow :value="activeApp.global_rate" :format="{ minimumFractionDigits: 1, maximumFractionDigits: 1 }" suffix="%" />
           </p>
           <p v-if="reviewTotal(activeApp.global_positive, activeApp.global_negative) != null" class="mt-1 text-xs text-faint">
-            共 <span class="num text-ink-2">{{ reviewTotal(activeApp.global_positive, activeApp.global_negative)!.toLocaleString('zh-CN') }}</span> 条评测
+            共 <span class="num text-ink-2"><NumFlow :value="reviewTotal(activeApp.global_positive, activeApp.global_negative)" /></span> 条评测
           </p>
         </section>
         <section class="panel p-4">
@@ -414,7 +416,7 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
             >-{{ activeApp.discount_percent }}%</span>
           </div>
           <p class="num mt-1 text-2xl font-bold sm:text-3xl" :class="rateTone(activeApp.cn_rate)">
-            {{ activeApp.cn_rate != null ? `${activeApp.cn_rate.toFixed(1)}%` : '—' }}
+            <NumFlow :value="activeApp.cn_rate" :format="{ minimumFractionDigits: 1, maximumFractionDigits: 1 }" suffix="%" />
           </p>
           <p class="mt-1 truncate text-xs text-faint">
             <template v-if="reviewTotal(activeApp.cn_positive, activeApp.cn_negative) != null">

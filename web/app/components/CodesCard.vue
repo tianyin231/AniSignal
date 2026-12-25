@@ -8,6 +8,7 @@ import { copyText } from '~/utils/clipboard'
 // 兑换码：官方 + 社区 UP 主双轨抽取，点击复制，支持「已领」个人打卡（访客本地 + 账号同步）
 const props = defineProps<{ codes: RedeemCodeDto[], showCommunity?: boolean, compact?: boolean }>()
 const { isCodeClaimed, toggleCodeClaimed, timezone } = useCalendarState()
+const toast = useAppToast()
 const copied = ref('')
 const hideClaimed = ref(false)
 const nowMs = useState('codes-now-ms', () => Date.now())
@@ -16,7 +17,10 @@ onMounted(() => { nowMs.value = Date.now() })
 async function copy(code: string) {
   if (await copyText(code)) {
     copied.value = code
+    toast.ok(`已复制兑换码 ${code}`)
     setTimeout(() => { if (copied.value === code) copied.value = '' }, 1500)
+  } else {
+    toast.err('复制失败，请手动复制')
   }
 }
 
@@ -73,7 +77,7 @@ function sourceBadgeClass(tone: 'official' | 'verified' | 'community') {
     <p v-if="!visibleRows.length" class="border-t border-line-soft py-4 text-center text-xs text-muted">
       当前展示的兑换码已全部标记领取。
     </p>
-    <ul v-else class="mt-2">
+    <ul v-else v-auto-animate class="mt-2">
       <li
         v-for="c in visibleRows"
         :key="`${c.community}-${c.code}`"

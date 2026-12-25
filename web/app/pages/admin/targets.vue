@@ -11,6 +11,14 @@ import {
   Trash2,
   X,
 } from 'lucide-vue-next'
+import {
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuRoot,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from 'reka-ui'
 import type { CollectTarget } from '~/utils/admin-types'
 import { fmtTime, platformLabels, targetTypeLabels } from '~/utils/admin-types'
 import { useAdminCommunities } from '~/utils/admin-communities'
@@ -71,7 +79,6 @@ const { communities: adminCommunities, labelOf, badgeOf, refreshSiteConfig } = u
 type PageTab = 'sources' | 'communities' | 'bilibili'
 const activeTab = ref<PageTab>('sources')
 const runsOpen = ref(false)
-const openRowMenuId = ref<number | null>(null)
 
 const targets = ref<CollectTarget[]>([])
 const error = ref<string | null>(null)
@@ -640,7 +647,6 @@ function closeDrawer() {
 }
 
 async function edit(target: CollectTarget) {
-  openRowMenuId.value = null
   editingId.value = target.id
   formError.value = null
   webPreview.value = null
@@ -705,20 +711,13 @@ async function refreshRuns() {
   } catch { /* 运行记录失败不影响主表 */ }
 }
 
-function onDocClick(event: MouseEvent) {
-  if (openRowMenuId.value === null) return
-  const target = event.target as HTMLElement | null
-  if (!target?.closest('[data-target-menu]')) openRowMenuId.value = null
-}
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') {
-    if (openRowMenuId.value !== null) openRowMenuId.value = null
-    else if (drawerOpen.value && !creating.value) closeDrawer()
+  if (event.key === 'Escape' && drawerOpen.value && !creating.value) {
+    closeDrawer()
   }
 }
 
 onMounted(async () => {
-  document.addEventListener('click', onDocClick)
   document.addEventListener('keydown', onKeydown)
   void loadBiliSession()
   void loadCommunities()
@@ -734,7 +733,6 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   stopQrPoll()
-  document.removeEventListener('click', onDocClick)
   document.removeEventListener('keydown', onKeydown)
 })
 
@@ -827,7 +825,6 @@ async function saveTarget() {
 }
 
 async function toggle(target: CollectTarget) {
-  openRowMenuId.value = null
   busyId.value = target.id
   try {
     await api(`/api/admin/collect-targets/${target.id}`, {
@@ -874,7 +871,6 @@ async function toggleTier(target: CollectTarget) {
 }
 
 async function remove(target: CollectTarget) {
-  openRowMenuId.value = null
   if (!confirm(`确认删除信源「${target.display_name || target.target_value}」及其运行记录？`)) return
   busyId.value = target.id
   try {
@@ -1045,7 +1041,7 @@ const rowMenuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-
             </tr>
           </thead>
           <tbody class="divide-y divide-line-soft">
-            <tr v-for="(target, rowIdx) in filteredTargets" :key="target.id" :class="target.enabled ? '' : 'opacity-55'">
+            <tr v-for="target in filteredTargets" :key="target.id" :class="target.enabled ? '' : 'opacity-55'">
               <td class="px-2.5 py-3 align-top">
                 <input v-model="selectedIds" type="checkbox" :value="target.id" class="checkbox mt-0.5" :aria-label="`选择 ${target.display_name || target.target_value}`">
               </td>
@@ -1112,41 +1108,48 @@ const rowMenuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-
                   >
                     <RefreshCw :size="12" /> 采集
                   </button>
-                  <div class="relative" data-target-menu>
-                    <button
-                      type="button"
-                      class="grid size-8 place-items-center rounded-lg text-muted transition-colors hover:bg-chip hover:text-ink"
-                      :aria-expanded="openRowMenuId === target.id"
-                      aria-haspopup="menu"
-                      :aria-label="`更多操作：${target.display_name || target.target_value}`"
-                      @click="openRowMenuId = openRowMenuId === target.id ? null : target.id"
-                    >
-                      <MoreHorizontal :size="15" />
-                    </button>
-                    <div
-                      v-if="openRowMenuId === target.id"
-                      role="menu"
-                      class="popover absolute right-0 z-30 w-32 p-1"
-                      :class="filteredTargets.length > 2 && rowIdx >= filteredTargets.length - 2 ? 'bottom-full mb-1' : 'top-full mt-1'"
-                    >
-                      <button type="button" role="menuitem" :class="rowMenuItem" :disabled="busyId === target.id" @click="edit(target)">
-                        <Pencil :size="12" /> 编辑配置
-                      </button>
-                      <button type="button" role="menuitem" :class="rowMenuItem" :disabled="busyId === target.id" @click="toggle(target)">
-                        <Pause v-if="target.enabled" :size="12" /><Play v-else :size="12" />{{ target.enabled ? '停用信源' : '启用信源' }}
-                      </button>
-                      <div class="my-1 border-t border-line-soft" />
+                  <DropdownMenuRoot :modal="false">
+                    <DropdownMenuTrigger as-child>
                       <button
                         type="button"
-                        role="menuitem"
-                        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-hot transition-colors hover:bg-hot/10 disabled:opacity-40"
-                        :disabled="busyId === target.id"
-                        @click="remove(target)"
+                        class="grid size-8 place-items-center rounded-lg text-muted transition-colors hover:bg-chip hover:text-ink"
+                        :aria-label="`更多操作：${target.display_name || target.target_value}`"
                       >
-                        <Trash2 :size="12" /> 删除信源
+                        <MoreHorizontal :size="15" />
                       </button>
-                    </div>
-                  </div>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuPortal>
+                      <DropdownMenuContent
+                        align="end"
+                        :side-offset="6"
+                        :collision-padding="12"
+                        class="popover sd-menu-content z-50 w-32 p-1"
+                      >
+                        <DropdownMenuItem
+                          :class="`${rowMenuItem} cursor-pointer outline-none data-[disabled]:pointer-events-none data-[disabled]:opacity-40 data-[highlighted]:bg-chip`"
+                          :disabled="busyId === target.id"
+                          @select="edit(target)"
+                        >
+                          <Pencil :size="12" /> 编辑配置
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          :class="`${rowMenuItem} cursor-pointer outline-none data-[disabled]:pointer-events-none data-[disabled]:opacity-40 data-[highlighted]:bg-chip`"
+                          :disabled="busyId === target.id"
+                          @select="toggle(target)"
+                        >
+                          <Pause v-if="target.enabled" :size="12" /><Play v-else :size="12" />{{ target.enabled ? '停用信源' : '启用信源' }}
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator class="my-1 h-px bg-line-soft" />
+                        <DropdownMenuItem
+                          class="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-hot outline-none transition-colors data-[disabled]:pointer-events-none data-[disabled]:opacity-40 data-[highlighted]:bg-hot/10"
+                          :disabled="busyId === target.id"
+                          @select="remove(target)"
+                        >
+                          <Trash2 :size="12" /> 删除信源
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenuPortal>
+                  </DropdownMenuRoot>
                 </div>
               </td>
             </tr>
