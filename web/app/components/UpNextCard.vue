@@ -16,6 +16,8 @@ const props = withDefaults(defineProps<{
 }>(), { limit: 5, footer: undefined })
 
 const DAY = 86_400_000
+const MOBILE_LIMIT = 3
+const mobileExpanded = ref(false)
 const total = computed(() => upNextItems(props.calendar, props.codes?.items, props.now, 99).length)
 const calendarTo = computed(() => ({ path: '/calendar', query: { community: props.calendarScope } }))
 const items = computed(() =>
@@ -37,15 +39,20 @@ const items = computed(() =>
 </script>
 
 <template>
-  <section class="up-next panel flex flex-col px-5 pb-2 pt-4" :data-footer="footer" aria-labelledby="up-next-title">
+  <section class="up-next panel-bleed flex flex-col px-4 pb-1.5 pt-3.5 md:px-5 md:pb-2 md:pt-4" :data-footer="footer" aria-labelledby="up-next-title">
     <header class="flex items-center justify-between">
       <h2 id="up-next-title" class="text-base font-bold text-ink">即将到来</h2>
       <NuxtLink :to="calendarTo" class="link text-[13px]">月历</NuxtLink>
     </header>
     <ol v-if="items.length" class="mt-2 flex-1">
-      <li v-for="item in items" :key="item.key" class="grid grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-3 border-t border-line-soft py-2.5">
+      <li
+        v-for="(item, idx) in items"
+        :key="item.key"
+        class="grid-cols-[36px_minmax(0,1fr)_auto] items-center gap-2.5 border-t border-line-soft py-2.5 sm:grid-cols-[40px_minmax(0,1fr)_auto] sm:gap-3"
+        :class="idx >= MOBILE_LIMIT && !mobileExpanded ? 'hidden sm:grid' : 'grid'"
+      >
         <div class="text-center leading-tight">
-          <div class="num text-lg font-bold text-ink">{{ item.day }}</div>
+          <div class="num text-[17px] font-bold text-ink sm:text-lg">{{ item.day }}</div>
           <div class="text-[11px] text-muted">{{ item.weekday }}</div>
         </div>
         <div class="min-w-0">
@@ -59,12 +66,20 @@ const items = computed(() =>
           </p>
         </div>
         <span
-          class="inline-flex h-6 shrink-0 items-center rounded-full px-2.5 text-xs font-semibold"
+          class="inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold sm:px-2.5"
           :class="item.urgent ? 'bg-hot/12 text-hot' : 'bg-chip text-ink-2'"
         >{{ item.relative }}</span>
       </li>
     </ol>
     <p v-else class="flex-1 border-t border-line-soft py-6 text-center text-sm text-muted">近期没有待开始的日程。</p>
+    <button
+      v-if="items.length > MOBILE_LIMIT"
+      type="button"
+      class="border-t border-line-soft py-2 text-center text-xs font-medium text-muted hover:text-ink sm:hidden"
+      @click="mobileExpanded = !mobileExpanded"
+    >
+      {{ mobileExpanded ? '收起' : `展开其余 ${items.length - MOBILE_LIMIT} 项` }}
+    </button>
     <footer v-if="footer && items.length" class="up-next-footer items-center justify-between gap-2 border-t border-line-soft py-2.5 text-xs text-muted">
       <span>共 <span class="num text-[13px] font-semibold text-ink-2">{{ total }}</span> 项待开始</span>
       <NuxtLink :to="calendarTo" class="link text-[13px]">查看月历</NuxtLink>

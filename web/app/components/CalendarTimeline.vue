@@ -25,14 +25,13 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   select: [entry: CalendarEntry]
+  'select-cluster': [payload: { day: string; community: string; entries: CalendarEntry[] }]
   shift: [deltaDays: number]
   today: []
   'update:spanDays': [days: number]
   refresh: []
 }>()
 
-const TRACK_HEIGHT = 36
-const LANE_PAD_Y = 10
 const MAX_COLLAPSED_TRACKS = 4
 
 const expandedLanes = ref<Set<string>>(new Set())
@@ -84,7 +83,9 @@ function visibleBars(lane: TimelineLane) {
 }
 
 function hiddenBarCount(lane: TimelineLane) {
-  return lane.bars.length - visibleBars(lane).length
+  return lane.bars
+    .filter(b => b.track >= MAX_COLLAPSED_TRACKS)
+    .reduce((sum, b) => sum + (b.clusterEntries?.length ?? 1), 0)
 }
 
 function visibleTrackCount(lane: TimelineLane) {
@@ -100,9 +101,21 @@ const rangeLabel = computed(() => {
     : `${startYear}/${fmt(props.model.startDay)} — ${endYear}/${fmt(props.model.endDay)}`
 })
 
+const compactRangeLabel = computed(() => {
+  const fmt = (iso: string) => `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`
+  return `${fmt(props.model.startDay)} — ${fmt(props.model.endDay)}`
+})
+
 const tzShortLabel = computed(() => timezoneMeta(props.timeZone).shortLabel)
 const shiftStep = computed(() => (props.spanDays <= 14 ? 7 : 14))
-const minGridWidth = computed(() => (props.spanDays <= 14 ? 'min-w-[780px]' : 'min-w-[1040px]'))
+const minGridWidth = computed(() => (
+  props.spanDays <= 14 ? 'min-w-[540px] sm:min-w-[780px]' : 'min-w-[900px] sm:min-w-[1040px]'
+))
+
+function formatClusterDay(iso?: string) {
+  if (!iso) return ''
+  return `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`
+}
 
 function displayTitle(entry: CalendarEntry) {
   return decodeEntities(entry.title).replace(/^\d{1,2}月\d{1,2}日\s*\d{1,2}[:：]\d{2}\s*/, '')
@@ -142,12 +155,91 @@ function isCompleted(entry: CalendarEntry) {
 
 <template>
   <section
-    class="panel min-w-0 overflow-hidden"
+    class="panel-bleed sd-timeline-grid min-w-0 overflow-hidden"
     :class="{ 'sd-loading-strip': loading && model.lanes.length > 0 }"
     aria-label="跨游戏横向活动时间轴"
     :aria-busy="loading"
   >
-    <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-3 sm:px-5">
+    <!-- 手机端紧凑双行工具头：所有控件完整落屏内，绝不右侧裁切 -->
+    <div class="border-b border-line-soft px-3 py-2 sm:hidden">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex min-w-0 items-baseline gap-1.5">
+          <h2 class="num truncate text-[15px] font-bold text-ink">{{ compactRangeLabel }}</h2>
+          <span class="shrink-0 rounded bg-chip px-1.5 py-0.5 text-[10px] font-medium text-muted">{{ tzShortLabel }}</span>
+        </div>
+        <span class="shrink-0 text-xs tabular-nums text-muted">
+          <template v-if="loading && !model.totalBars">
+            <span class="sd-skeleton inline-block h-3 w-12 rounded align-middle" aria-hidden="true" />
+            <span class="sr-only">正在同步日程…</span>
+          </template>
+          <template v-else>共 {{ model.totalBars }} 项</template>
+        </span>
+      </div>
+      <div class="mt-1.5 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5">
+          <LayoutGroup id="timeline-span-days-mobile">
+            <div class="inline-flex rounded-lg bg-chip/70 p-0.5 text-[11px]" role="group" aria-label="时间跨度">
+              <button
+                v-for="opt in [14, 30]"
+                :key="opt"
+                type="button"
+                class="relative isolate h-7 rounded-[6px] px-2 font-medium transition-colors"
+                :class="spanDays === opt ? 'text-ink' : 'text-muted'"
+                :aria-pressed="spanDays === opt"
+                @click="emit('update:spanDays', opt)"
+              >
+                <motion.span
+                  v-if="spanDays === opt"
+                  layout-id="timeline-span-pill-mobile"
+                  :transition="SPRING_PILL"
+                  class="pointer-events-none absolute inset-0 rounded-[6px] bg-card shadow-xs"
+                  aria-hidden="true"
+                />
+                <span class="relative z-10">{{ opt }} 天</span>
+              </button>
+            </div>
+          </LayoutGroup>
+          <button
+            v-if="foldableLaneKeys.length > 0"
+            type="button"
+            class="inline-flex h-7 items-center gap-0.5 rounded-lg border border-line bg-card px-2 text-[11px] font-medium text-ink-2"
+            @click="toggleAllLanes"
+          >
+            <ChevronUp v-if="allFoldablesExpanded" :size="12" aria-hidden="true" />
+            <ChevronDown v-else :size="12" aria-hidden="true" />
+            {{ allFoldablesExpanded ? '折叠' : '展开' }}
+          </button>
+        </div>
+        <nav aria-label="时间窗口切换" class="flex items-center gap-0.5">
+          <button
+            type="button"
+            class="grid size-7 place-items-center rounded-lg text-ink-2 transition-colors hover:bg-chip"
+            :aria-label="`向前 ${shiftStep} 天`"
+            @click="emit('shift', -shiftStep)"
+          >
+            <ChevronLeft :size="16" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            class="h-7 rounded-lg px-2 text-xs font-medium text-ink-2 transition-colors hover:bg-chip"
+            @click="emit('today')"
+          >
+            今天
+          </button>
+          <button
+            type="button"
+            class="grid size-7 place-items-center rounded-lg text-ink-2 transition-colors hover:bg-chip"
+            :aria-label="`向后 ${shiftStep} 天`"
+            @click="emit('shift', shiftStep)"
+          >
+            <ChevronRight :size="16" aria-hidden="true" />
+          </button>
+        </nav>
+      </div>
+    </div>
+
+    <!-- 桌面端（sm+）原有单行舒展工具头，完全不变 -->
+    <div class="hidden flex-wrap items-center justify-between gap-2 px-5 py-3 sm:flex">
       <div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
         <h2 class="num text-lg font-bold text-ink sm:text-xl">{{ rangeLabel }}</h2>
         <span class="rounded-md bg-chip px-1.5 py-0.5 text-[11px] font-medium text-muted">{{ tzShortLabel }}</span>
@@ -248,9 +340,9 @@ function isCompleted(entry: CalendarEntry) {
 
     <div v-else class="overflow-x-auto">
       <div :class="minGridWidth">
-        <!-- 日期刻度头 -->
+        <!-- 日期刻度头：手机端隐藏 88px 左侧空白列，100% 宽度给时间刻度 -->
         <div class="flex border-b border-line bg-card">
-          <div class="sticky left-0 z-40 flex w-[88px] shrink-0 items-center border-r border-line bg-card px-2.5 py-2 text-xs font-semibold text-muted sm:w-[148px] sm:px-4">
+          <div class="sticky left-0 z-40 hidden w-[148px] shrink-0 items-center border-r border-line bg-card px-4 py-2 text-xs font-semibold text-muted sm:flex">
             游戏分区
           </div>
           <div class="relative flex-1 overflow-hidden">
@@ -261,7 +353,7 @@ function isCompleted(entry: CalendarEntry) {
               <div
                 v-for="day in model.axisDays"
                 :key="day.date"
-                class="relative flex flex-col items-center justify-end border-r border-line-soft/70 pb-1.5 pt-9 text-center last:border-r-0"
+                class="relative flex flex-col items-center justify-end border-r border-line-soft/70 pb-1 pt-5 text-center last:border-r-0 sm:pb-1.5 sm:pt-9"
                 :class="[
                   day.isToday ? 'bg-brand/[0.07]' : day.isWeekend ? 'bg-chip/35' : '',
                   day.isMonthStart ? 'border-l border-l-line' : '',
@@ -269,18 +361,18 @@ function isCompleted(entry: CalendarEntry) {
               >
                 <span
                   v-if="day.isMonthStart"
-                  class="absolute left-1 top-5 whitespace-nowrap text-[10px] font-semibold leading-none text-brand-ink"
+                  class="absolute left-1 top-1 whitespace-nowrap text-[9px] font-semibold leading-none text-brand-ink sm:top-5 sm:text-[10px]"
                 >
                   {{ day.monthLabel }}
                 </span>
                 <span
-                  class="num grid size-6 place-items-center rounded-full text-xs leading-none"
+                  class="num grid size-5 place-items-center rounded-full text-[11px] leading-none sm:size-6 sm:text-xs"
                   :class="day.isToday ? 'bg-brand font-bold text-white dark:bg-blue-600' : 'font-medium text-ink-2'"
                 >
                   {{ day.dayNum }}
                 </span>
                 <span
-                  class="mt-0.5 text-[10px] leading-none"
+                  class="mt-0.5 text-[9px] leading-none sm:text-[10px]"
                   :class="day.isToday ? 'font-semibold text-brand-ink' : day.isWeekend ? 'text-faint' : 'text-muted'"
                 >
                   {{ day.isToday ? '今' : day.weekday }}
@@ -294,7 +386,7 @@ function isCompleted(entry: CalendarEntry) {
               :style="{ left: `${model.nowPct}%` }"
               aria-hidden="true"
             >
-              <span class="absolute left-0 top-0 -translate-x-1/2 whitespace-nowrap rounded-b bg-hot px-1.5 py-0.5 text-[9px] font-bold leading-none text-white shadow-xs">
+              <span class="absolute left-0 top-0 -translate-x-1/2 whitespace-nowrap rounded-b bg-hot px-1 py-px text-[8px] font-bold leading-none text-white shadow-xs sm:px-1.5 sm:py-0.5 sm:text-[9px]">
                 现在
               </span>
               <span class="block h-full w-[2px] -translate-x-1/2 bg-hot/75" />
@@ -306,16 +398,16 @@ function isCompleted(entry: CalendarEntry) {
         <div v-if="loading && !model.lanes.length" role="status" class="divide-y divide-line">
           <span class="sr-only">正在加载时间轴日程…</span>
           <div v-for="i in 4" :key="i" class="flex items-center" aria-hidden="true">
-            <div class="w-[88px] shrink-0 border-r border-line px-2.5 py-5 sm:w-[148px] sm:px-4">
+            <div class="hidden w-[148px] shrink-0 border-r border-line px-4 py-5 sm:block">
               <div class="sd-skeleton h-4 w-20 rounded" />
             </div>
-            <div class="flex flex-1 items-center gap-6 px-4 py-5">
+            <div class="flex flex-1 items-center gap-6 px-3 py-4 sm:px-4 sm:py-5">
               <div class="sd-skeleton h-6 rounded-lg" :style="{ width: `${22 + (i * 11) % 30}%`, marginLeft: `${(i * 9) % 18}%` }" />
               <div class="sd-skeleton h-6 rounded-lg" :style="{ width: `${18 + (i * 7) % 24}%` }" />
             </div>
           </div>
         </div>
-        <div v-else-if="!model.lanes.length" class="px-5 py-14 text-center text-sm text-muted">
+        <div v-else-if="!model.lanes.length" class="sticky left-0 max-w-[100vw] px-5 py-14 text-center text-sm text-muted sm:static sm:max-w-none">
           当前时间窗口与筛选条件下暂无日程安排。
         </div>
 
@@ -324,16 +416,42 @@ function isCompleted(entry: CalendarEntry) {
           <div
             v-for="lane in model.lanes"
             :key="lane.community"
-            class="flex"
+            class="flex flex-col sm:flex-row"
           >
-            <!-- 左侧粘性游戏名与折叠控制 -->
-            <div class="sticky left-0 z-30 flex w-[88px] shrink-0 flex-col justify-center gap-1 border-r border-line bg-card px-2.5 py-2.5 sm:w-[148px] sm:px-4">
+            <!-- 手机端多游戏模式：顶部轻量 28px 分组条（粘性左贴），单游戏时完全隐藏省出 100% 宽度 -->
+            <div
+              v-if="model.lanes.length > 1"
+              class="flex border-b border-line-soft bg-chip/35 px-3 py-1 sm:hidden"
+            >
+              <div class="sticky left-3 inline-flex items-center gap-2">
+                <span class="size-2 shrink-0 rounded-full" :class="laneMeta(lane.community).classes.dot" aria-hidden="true" />
+                <span class="text-xs font-semibold text-ink">{{ laneMeta(lane.community).label }}</span>
+                <span class="text-[11px] tabular-nums text-muted">{{ lane.totalCount }} 项</span>
+                <button
+                  v-if="isLaneFoldable(lane)"
+                  type="button"
+                  class="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[11px] font-semibold text-brand-ink hover:bg-brand-soft"
+                  :aria-expanded="isLaneExpanded(lane)"
+                  @click="toggleLane(lane.community)"
+                >
+                  <template v-if="isLaneExpanded(lane)">
+                    收起<ChevronUp :size="11" aria-hidden="true" />
+                  </template>
+                  <template v-else>
+                    +{{ hiddenBarCount(lane) }}<ChevronDown :size="11" aria-hidden="true" />
+                  </template>
+                </button>
+              </div>
+            </div>
+
+            <!-- 桌面端（sm+）左侧粘性游戏名与折叠控制，保持不变 -->
+            <div class="sticky left-0 z-30 hidden w-[148px] shrink-0 flex-col justify-center gap-1 border-r border-line bg-card px-4 py-2.5 sm:flex">
               <div class="flex min-w-0 items-center gap-2">
                 <span class="size-2 shrink-0 rounded-full" :class="laneMeta(lane.community).classes.dot" aria-hidden="true" />
                 <span class="min-w-0 truncate text-[13px] font-semibold text-ink">{{ laneMeta(lane.community).label }}</span>
               </div>
               <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4">
-                <span class="text-[11px] tabular-nums text-muted">{{ lane.bars.length }} 项</span>
+                <span class="text-[11px] tabular-nums text-muted">{{ lane.totalCount }} 项</span>
                 <button
                   v-if="isLaneFoldable(lane)"
                   type="button"
@@ -355,7 +473,7 @@ function isCompleted(entry: CalendarEntry) {
             <div class="relative flex-1 overflow-hidden">
               <div
                 class="relative"
-                :style="{ height: `${visibleTrackCount(lane) * TRACK_HEIGHT + LANE_PAD_Y * 2}px` }"
+                :style="{ height: `calc(${visibleTrackCount(lane)} * var(--tl-track-h) + var(--tl-pad-y) * 2)` }"
               >
                 <!-- 背景日期网格列 -->
                 <div
@@ -383,12 +501,12 @@ function isCompleted(entry: CalendarEntry) {
                 />
 
                 <!-- 日程条与里程碑点 -->
-                <template v-for="bar in visibleBars(lane)" :key="bar.entry.id">
+                <template v-for="bar in visibleBars(lane)" :key="bar.clusterDay ? `cluster-${lane.community}-${bar.clusterDay}` : bar.entry.id">
                   <!-- 区间日程条 -->
                   <button
                     v-if="!bar.isPoint"
                     type="button"
-                    class="group absolute flex h-[30px] cursor-pointer items-center gap-1.5 overflow-hidden px-2 text-left text-xs transition-all focus-visible:z-25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                    class="group absolute flex h-[var(--tl-bar-h)] cursor-pointer items-center gap-1.5 overflow-hidden px-1.5 text-left text-[11px] transition-all focus-visible:z-25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand sm:px-2 sm:text-xs"
                     :class="[
                       barClasses(bar.entry.community).chip,
                       bar.clippedLeft ? 'rounded-l-none' : 'rounded-l-lg',
@@ -403,7 +521,7 @@ function isCompleted(entry: CalendarEntry) {
                     :style="{
                       left: `${bar.leftPct}%`,
                       width: `${bar.widthPct}%`,
-                      top: `${bar.track * TRACK_HEIGHT + LANE_PAD_Y}px`,
+                      top: `calc(${bar.track} * var(--tl-track-h) + var(--tl-pad-y))`,
                     }"
                     :title="barTooltip(bar)"
                     :aria-pressed="selectedId === bar.entry.id"
@@ -432,7 +550,7 @@ function isCompleted(entry: CalendarEntry) {
                     />
                     <span
                       v-if="bar.widthPct >= 10"
-                      class="shrink-0 rounded bg-card/65 px-1 py-0.5 text-[10px] font-semibold leading-none text-ink-2"
+                      class="hidden shrink-0 rounded bg-card/65 px-1 py-0.5 text-[10px] font-semibold leading-none text-ink-2 sm:inline"
                     >
                       {{ KIND_LABELS[bar.entry.kind] ?? '活动' }}
                     </span>
@@ -451,11 +569,28 @@ function isCompleted(entry: CalendarEntry) {
                     </span>
                   </button>
 
+                  <!-- 同日密集单点聚合胶囊（点击查看该日全部折叠日程） -->
+                  <button
+                    v-else-if="bar.clusterEntries?.length"
+                    type="button"
+                    class="group absolute z-[13] flex h-[var(--tl-bar-h)] max-w-[170px] cursor-pointer items-center gap-1 rounded-full border border-brand/40 bg-brand-soft/90 px-2 text-left text-[11px] font-semibold text-brand-ink shadow-2xs transition-all hover:z-20 hover:bg-brand-soft focus-visible:z-25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand sm:max-w-[200px]"
+                    :class="bar.alignRight ? '-translate-x-full flex-row-reverse' : ''"
+                    :style="{
+                      left: `${bar.leftPct}%`,
+                      top: `calc(${bar.track} * var(--tl-track-h) + var(--tl-pad-y))`,
+                    }"
+                    :title="`${formatClusterDay(bar.clusterDay)} 同日其余 ${bar.clusterEntries.length} 项日程，点击查看列表`"
+                    @click="emit('select-cluster', { day: bar.clusterDay!, community: lane.community, entries: bar.clusterEntries })"
+                  >
+                    <span class="truncate">{{ formatClusterDay(bar.clusterDay) }} 另有 +{{ bar.clusterEntries.length }} 项</span>
+                    <ChevronRight :size="12" class="shrink-0" aria-hidden="true" />
+                  </button>
+
                   <!-- 节点 / 直播 / 截止点事件 -->
                   <button
                     v-else
                     type="button"
-                    class="group absolute z-[13] flex h-[30px] max-w-[220px] cursor-pointer items-center gap-1.5 rounded-full border bg-card/95 px-2 text-left text-[11px] shadow-2xs transition-all hover:z-20 focus-visible:z-25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
+                    class="group absolute z-[13] flex h-[var(--tl-bar-h)] max-w-[175px] cursor-pointer items-center gap-1 rounded-full border bg-card/95 px-1.5 text-left text-[11px] shadow-2xs transition-all hover:z-20 focus-visible:z-25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand sm:max-w-[220px] sm:gap-1.5 sm:px-2"
                     :class="[
                       bar.alignRight ? '-translate-x-full flex-row-reverse' : '',
                       selectedId === bar.entry.id
@@ -467,7 +602,7 @@ function isCompleted(entry: CalendarEntry) {
                     ]"
                     :style="{
                       left: `${bar.leftPct}%`,
-                      top: `${bar.track * TRACK_HEIGHT + LANE_PAD_Y}px`,
+                      top: `calc(${bar.track} * var(--tl-track-h) + var(--tl-pad-y))`,
                     }"
                     :title="barTooltip(bar)"
                     :aria-pressed="selectedId === bar.entry.id"

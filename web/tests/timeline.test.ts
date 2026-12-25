@@ -125,6 +125,34 @@ test('甘特时间轴：跨月刻度、现在竖线、非重叠轨道排布与�
   assert.equal(hsrBar.status, 'upcoming')
 })
 
+test('甘特时间轴：同日密集单点事件按阈值聚合，压缩空白轨道且保持总数准确', () => {
+  const now = Date.parse('2026-11-01T04:00:00Z')
+  const model = buildTimeline({
+    startDay: '2026-10-29',
+    daysCount: 14,
+    now,
+    timeZone: 'Asia/Shanghai',
+    clusterPointThreshold: 2,
+    entries: [
+      entry(1, '2026-11-02T02:00:00', null, { kind: 'activity' }),
+      entry(2, '2026-11-02T03:00:00', null, { kind: 'activity' }),
+      entry(3, '2026-11-02T04:00:00', null, { kind: 'activity' }),
+      entry(4, '2026-11-02T05:00:00', null, { kind: 'deadline' }),
+      entry(5, '2026-11-02T06:00:00', null, { kind: 'broadcast' }),
+    ],
+  })
+
+  assert.equal(model.totalBars, 5)
+  const lane = model.lanes[0]!
+  assert.equal(lane.totalCount, 5)
+  assert.equal(lane.bars.length, 3)
+  assert.equal(lane.trackCount, 3)
+  const cluster = lane.bars.find(b => b.clusterEntries)
+  assert.ok(cluster)
+  assert.equal(cluster.clusterDay, '2026-11-02')
+  assert.equal(cluster.clusterEntries!.length, 3)
+})
+
 test('个人打卡状态规范化与登录合并保留本地数据', () => {
   assert.equal(makeCodeKey(' wuwa2026 ', 'WuWa'), 'wuwa:WUWA2026')
   const normalized = normalizeCalendarState({

@@ -6,7 +6,7 @@ const themeClass = computed(() => channelThemeClass(active.value))
 </script>
 
 <template>
-  <div class="flex min-h-dvh flex-col pb-16 lg:pb-0" :class="themeClass">
+  <div class="flex min-h-dvh flex-col overflow-x-clip pb-16 lg:pb-0" :class="themeClass">
     <AppTopBar />
     <AnnouncementBanner />
     <div class="mx-auto w-full max-w-[1280px] flex-1 px-4 lg:px-8">

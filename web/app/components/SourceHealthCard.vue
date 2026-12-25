@@ -49,7 +49,7 @@ const summary = computed(() =>
   <NuxtLink
     v-if="enabled.length && compact && !failing.length"
     to="/sources"
-    class="panel flex items-center justify-between gap-3 px-4 py-3 text-[13px] transition-colors hover:border-faint/60"
+    class="panel-bleed flex items-center justify-between gap-3 px-4 py-3 text-[13px] transition-colors hover:border-faint/60"
     :aria-label="summary"
   >
     <span class="flex items-center gap-2 text-ink-2">
@@ -60,7 +60,7 @@ const summary = computed(() =>
     <span class="num text-xs font-semibold text-muted">{{ okCount }}/{{ enabled.length }} →</span>
   </NuxtLink>
 
-  <section v-else-if="enabled.length" class="panel p-5" aria-labelledby="source-health-title">
+  <section v-else-if="enabled.length" class="panel-bleed px-4 py-3.5 md:p-5" aria-labelledby="source-health-title">
     <header class="flex items-baseline justify-between">
       <h2 id="source-health-title" class="text-base font-bold text-ink">来源健康</h2>
       <span class="num text-[15px] font-bold text-ink">{{ okCount }}<span class="font-medium text-faint">/{{ enabled.length }}</span></span>

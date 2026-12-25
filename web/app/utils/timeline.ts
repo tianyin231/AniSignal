@@ -43,12 +43,17 @@ export interface TimelineBar {
   badgeText: string
   progressPct: number | null
   track: number
+  /** 当同日点事件过多被折叠聚合时，承载该日其余被折叠日程。 */
+  clusterDay?: string
+  clusterEntries?: CalendarEntry[]
 }
 
 export interface TimelineLane {
   community: string
   bars: TimelineBar[]
   trackCount: number
+  /** 泳道内实际日程总数（聚合折叠前，确保角标与总数口径一致）。 */
+  totalCount: number
 }
 
 export interface TimelineModel {
@@ -68,6 +73,8 @@ export interface BuildTimelineOptions {
   now: number
   timeZone?: CalendarTimezoneId | string
   communityOrder?: string[]
+  /** 同一游戏同一天超过该数量的单点日程，其余折叠为 1 个同日聚合胶囊；默认 0 不折叠。 */
+  clusterPointThreshold?: number
 }
 
 export interface EffectiveScheduleBounds {
@@ -109,6 +116,7 @@ export function buildTimeline(options: BuildTimelineOptions): TimelineModel {
     now,
     timeZone = DEFAULT_CALENDAR_TIMEZONE,
     communityOrder = [],
+    clusterPointThreshold = 0,
   } = options
 
   const safeDays = Math.max(7, Math.min(90, Math.round(daysCount)))
@@ -253,11 +261,51 @@ export function buildTimeline(options: BuildTimelineOptions): TimelineModel {
       || a.entry.id - b.entry.id,
     )
 
+    // 同日密集点事件（如版本发布日十几条同日公告）按阈值聚合成 1 枚同日胶囊，消除大片空白行
+    let barsToPlace = rawBars
+    if (clusterPointThreshold > 0) {
+      const dayPointCount = new Map<string, number>()
+      const overflowByDay = new Map<string, Omit<TimelineBar, 'track'>[]>()
+      const kept: Omit<TimelineBar, 'track'>[] = []
+
+      for (const bar of rawBars) {
+        if (!bar.isPoint || !bar.entry.start_at) {
+          kept.push(bar)
+          continue
+        }
+        const dayKey = dayInZone(bar.entry.start_at, timeZone)
+        const count = dayPointCount.get(dayKey) ?? 0
+        if (count < clusterPointThreshold) {
+          dayPointCount.set(dayKey, count + 1)
+          kept.push(bar)
+        } else {
+          let bucket = overflowByDay.get(dayKey)
+          if (!bucket) {
+            bucket = []
+            overflowByDay.set(dayKey, bucket)
+          }
+          bucket.push(bar)
+        }
+      }
+
+      for (const [dayKey, overflow] of overflowByDay.entries()) {
+        const anchor = overflow[0]!
+        kept.push({
+          ...anchor,
+          endingSoon: overflow.some(b => b.endingSoon),
+          badgeText: '',
+          clusterDay: dayKey,
+          clusterEntries: overflow.map(b => b.entry),
+        })
+      }
+      barsToPlace = kept
+    }
+
     const trackEnds: number[] = []
     const placed: TimelineBar[] = []
     const GAP_PCT = 0.7
 
-    for (const bar of rawBars) {
+    for (const bar of barsToPlace) {
       const spanStart = bar.isPoint && bar.alignRight
         ? Math.max(0, bar.leftPct - pointFootprintPct)
         : bar.leftPct
@@ -284,8 +332,9 @@ export function buildTimeline(options: BuildTimelineOptions): TimelineModel {
       community,
       bars: placed,
       trackCount: Math.max(1, trackEnds.length),
+      totalCount: rawBars.length,
     })
-    totalBars += placed.length
+    totalBars += rawBars.length
   }
 
   return {

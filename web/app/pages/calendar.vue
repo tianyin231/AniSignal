@@ -193,14 +193,26 @@ const timelineModel = computed(() => buildTimeline({
   now: nowMs.value,
   timeZone: timezone.value,
   communityOrder: communityOrder.value,
+  clusterPointThreshold: 2,
 }))
 
 const selectedTimelineId = ref<number | null>(null)
+const selectedCluster = ref<{ day: string; community: string; entries: CalendarEntry[] } | null>(null)
 const mobileFilterOpen = ref(false)
 const mobileDetailOpen = ref(false)
 const mobileCodesOpen = ref(false)
-// 手机端默认先看「重点清单」，甘特时间轴与月历随时一键切换；桌面端保持默认时间轴不变。
-const mobileTimelineMode = ref<'agenda' | 'gantt'>('agenda')
+const spanTouched = ref(false)
+function updateSpanDays(days: number) {
+  spanTouched.value = true
+  spanDays.value = days
+}
+// URL 显式带 ?view=timeline 时直接进入时间轴；默认入口手机端先看「重点清单」。
+const mobileTimelineMode = ref<'agenda' | 'gantt'>(
+  route.query.view === 'timeline' ? 'gantt' : 'agenda',
+)
+watch(() => route.query.view, (v) => {
+  if (v === 'timeline') mobileTimelineMode.value = 'gantt'
+})
 
 const mobileActiveMode = computed<'agenda' | 'gantt' | 'month'>(() => (
   viewMode.value === 'month' ? 'month' : mobileTimelineMode.value
@@ -237,19 +249,34 @@ const selectedTimelineEntry = computed<CalendarEntry | null>(() => {
 
 watch([community, viewMode], () => {
   selectedTimelineId.value = null
+  selectedCluster.value = null
   mobileDetailOpen.value = false
 })
 watch(mobileDetailOpen, (open) => {
   if (!open && import.meta.client && window.matchMedia('(max-width: 1279px)').matches) {
     selectedTimelineId.value = null
+    selectedCluster.value = null
   }
 })
 
 function selectTimelineEntry(entry: CalendarEntry) {
+  selectedCluster.value = null
   selectedTimelineId.value = entry.id
   if (import.meta.client && window.matchMedia('(max-width: 1279px)').matches) {
     mobileDetailOpen.value = true
   }
+}
+
+function selectTimelineCluster(payload: { day: string; community: string; entries: CalendarEntry[] }) {
+  selectedTimelineId.value = null
+  selectedCluster.value = payload
+  if (import.meta.client && window.matchMedia('(max-width: 1279px)').matches) {
+    mobileDetailOpen.value = true
+  }
+}
+
+function formatIsoMonthDay(iso: string) {
+  return `${Number(iso.slice(5, 7))} 月 ${Number(iso.slice(8, 10))} 日`
 }
 
 function shiftTimeline(delta: number) {
@@ -477,6 +504,9 @@ let copyTimer: ReturnType<typeof setTimeout> | undefined
 onMounted(() => {
   siteOrigin.value = window.location.origin
   nowMs.value = Date.now()
+  if (!spanTouched.value && window.matchMedia('(max-width: 767px)').matches) {
+    spanDays.value = 14
+  }
   nowTimer = setInterval(() => { nowMs.value = Date.now() }, 60_000)
 })
 onBeforeUnmount(() => {
@@ -565,16 +595,8 @@ async function copyIcsUrl() {
         </button>
       </div>
 
-      <!-- 手机端已选筛选速览条（无筛选时不占空间） -->
-      <div v-if="mobileFilterCount > 0" class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
-        <button
-          v-if="community !== 'all'"
-          type="button"
-          class="inline-flex h-7 items-center gap-1 rounded-full bg-brand-soft px-2.5 font-medium text-brand-ink"
-          @click="community = 'all'"
-        >
-          {{ activeFilterLabel }} <X :size="11" aria-hidden="true" />
-        </button>
+      <!-- 手机端已选筛选速览条（游戏名已在顶栏展示，仅出现类型或隐藏已完成时渲染，避免多占一行） -->
+      <div v-if="selectedKind !== 'all' || hideCompleted" class="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
         <button
           v-if="selectedKind !== 'all'"
           type="button"
@@ -787,7 +809,7 @@ async function copyIcsUrl() {
 
     <!-- 可用兑换码快捷打卡栏（手机端默认收成一行待领条不占首屏；桌面端常驻展开） -->
     <SmoothCollapse :open="codeRows.length > 0">
-      <section class="panel mb-3 px-3.5 py-2.5 md:mb-5 md:px-5 md:py-3" aria-label="可用兑换码">
+      <section class="panel-bleed mb-2.5 px-4 py-2 md:mb-5 md:px-5 md:py-3" aria-label="可用兑换码">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
@@ -934,7 +956,7 @@ async function copyIcsUrl() {
         class="grid items-start gap-4 transition-opacity duration-200 md:gap-5 xl:grid-cols-[minmax(0,1fr)_340px]"
         :class="{ 'opacity-65': status === 'pending' && rawItems.length > 0 }"
       >
-        <div :class="mobileTimelineMode === 'gantt' ? 'block' : 'hidden md:block'">
+        <div class="min-w-0" :class="mobileTimelineMode === 'gantt' ? 'block' : 'hidden md:block'">
           <CalendarTimeline
             :model="timelineModel"
             :selected-id="selectedTimelineId"
@@ -944,9 +966,10 @@ async function copyIcsUrl() {
             :loading="status === 'pending'"
             :error="error"
             @select="selectTimelineEntry"
+            @select-cluster="selectTimelineCluster"
             @shift="shiftTimeline"
             @today="resetTimelineToday"
-            @update:span-days="spanDays = $event"
+            @update:span-days="updateSpanDays"
             @refresh="refresh()"
           />
         </div>
@@ -954,7 +977,7 @@ async function copyIcsUrl() {
         <!-- 手机端默认显示重点清单；桌面端（xl+）常驻右侧详情 / 近期重点面板 -->
         <section
           ref="detailsPanel"
-          class="panel flex min-w-0 scroll-mt-28 flex-col overflow-hidden xl:sticky xl:top-[88px] xl:max-h-[calc(100dvh-112px)]"
+          class="panel-bleed flex min-w-0 scroll-mt-28 flex-col overflow-hidden xl:sticky xl:top-[88px] xl:max-h-[calc(100dvh-112px)]"
           :class="mobileTimelineMode === 'agenda' ? 'flex' : 'hidden xl:flex'"
           aria-live="polite"
         >
@@ -1038,6 +1061,46 @@ async function copyIcsUrl() {
                 </a>
               </div>
             </div>
+          </div>
+        </template>
+
+        <template v-else-if="selectedCluster">
+          <header class="flex shrink-0 items-center justify-between gap-2 border-b border-line px-5 py-3.5">
+            <div class="min-w-0">
+              <h2 class="truncate text-base font-bold text-ink">{{ formatIsoMonthDay(selectedCluster.day) }} 同日日程</h2>
+              <p class="mt-0.5 text-xs text-muted">
+                {{ communityMeta(selectedCluster.community)?.label ?? '' }} · 折叠的 {{ selectedCluster.entries.length }} 项单点安排
+              </p>
+            </div>
+            <button
+              type="button"
+              class="inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-xs text-muted transition-colors hover:bg-chip hover:text-ink"
+              @click="selectedCluster = null"
+            >
+              <X :size="14" aria-hidden="true" />
+              返回重点
+            </button>
+          </header>
+          <div class="min-h-0 overflow-y-auto divide-y divide-line-soft">
+            <article
+              v-for="item in selectedCluster.entries"
+              :key="item.id"
+              class="px-5 py-3 transition-colors hover:bg-chip/30"
+              :class="{ 'opacity-55': isScheduleCompleted(item.id) }"
+            >
+              <div class="mb-1 flex items-center gap-2 text-[11px] text-muted">
+                <span class="rounded bg-chip px-1.5 py-0.5 font-medium text-ink-2">{{ kindLabels[item.kind] ?? '节点' }}</span>
+                <span class="mono">{{ timeRange(item) }}</span>
+              </div>
+              <button
+                type="button"
+                class="block w-full break-words text-left text-[13px] font-semibold leading-snug text-ink hover:text-brand-ink"
+                :class="{ 'line-through': isScheduleCompleted(item.id) }"
+                @click="selectTimelineEntry(item)"
+              >
+                {{ displayTitle(item) }}
+              </button>
+            </article>
           </div>
         </template>
 
@@ -1167,8 +1230,8 @@ async function copyIcsUrl() {
         </table>
       </section>
 
-      <section ref="detailsPanel" class="panel flex min-w-0 scroll-mt-28 flex-col overflow-hidden xl:sticky xl:top-[88px] xl:max-h-[calc(100dvh-112px)]" aria-labelledby="selected-date-title">
-        <header class="shrink-0 border-b border-line px-5 py-4" aria-live="polite">
+      <section ref="detailsPanel" class="panel-bleed flex min-w-0 scroll-mt-28 flex-col overflow-hidden xl:sticky xl:top-[88px] xl:max-h-[calc(100dvh-112px)]" aria-labelledby="selected-date-title">
+        <header class="shrink-0 border-b border-line px-4 py-3.5 md:px-5 md:py-4" aria-live="polite">
           <h2 id="selected-date-title" class="text-lg font-bold text-ink">{{ selectedLabel }}</h2>
           <p class="mt-1 text-xs text-muted">
             <template v-if="status === 'pending' && !rawItems.length">
@@ -1354,14 +1417,48 @@ async function copyIcsUrl() {
       </template>
     </UiDrawer>
 
-    <!-- 移动端 / 平板点击日程时的底部详情抽屉（不再强制滚到页面最底） -->
+    <!-- 移动端 / 平板点击日程或同日聚合时的底部详情抽屉（不再强制滚到页面最底） -->
     <UiDrawer
       v-model:open="mobileDetailOpen"
       side="bottom"
-      title="日程详情"
-      :description="selectedTimelineEntry ? `${communityMeta(selectedTimelineEntry.community)?.label ?? ''} · ${kindLabels[selectedTimelineEntry.kind] ?? '活动'}` : ''"
+      :title="selectedCluster ? `${formatIsoMonthDay(selectedCluster.day)} 同日日程` : '日程详情'"
+      :description="selectedCluster
+        ? `${communityMeta(selectedCluster.community)?.label ?? ''} · 共 ${selectedCluster.entries.length} 项折叠单点`
+        : (selectedTimelineEntry ? `${communityMeta(selectedTimelineEntry.community)?.label ?? ''} · ${kindLabels[selectedTimelineEntry.kind] ?? '活动'}` : '')"
     >
-      <div v-if="selectedTimelineEntry" class="space-y-4">
+      <div v-if="selectedCluster" class="-mx-4 divide-y divide-line-soft">
+        <article
+          v-for="item in selectedCluster.entries"
+          :key="item.id"
+          class="flex items-start gap-2.5 px-4 py-3"
+          :class="{ 'opacity-55': isScheduleCompleted(item.id) }"
+        >
+          <button
+            type="button"
+            class="mt-0.5 shrink-0 text-muted hover:text-brand-ink"
+            :aria-label="isScheduleCompleted(item.id) ? '取消完成标记' : '标记为已完成'"
+            @click="toggleScheduleCompleted(item.id)"
+          >
+            <CheckCircle2 v-if="isScheduleCompleted(item.id)" :size="16" class="text-ok" aria-hidden="true" />
+            <Circle v-else :size="16" aria-hidden="true" />
+          </button>
+          <div class="min-w-0 flex-1">
+            <div class="mb-1 flex items-center gap-1.5 text-[11px] text-muted">
+              <span class="rounded bg-chip px-1.5 py-0.5 font-medium text-ink-2">{{ kindLabels[item.kind] ?? '节点' }}</span>
+              <span class="mono">{{ timeRange(item) }}</span>
+            </div>
+            <button
+              type="button"
+              class="block w-full break-words text-left text-sm font-semibold leading-snug text-ink hover:text-brand-ink"
+              :class="{ 'line-through': isScheduleCompleted(item.id) }"
+              @click="selectTimelineEntry(item)"
+            >
+              {{ displayTitle(item) }}
+            </button>
+          </div>
+        </article>
+      </div>
+      <div v-else-if="selectedTimelineEntry" class="space-y-4">
         <div class="flex flex-wrap items-center gap-2 text-[11px] text-muted">
           <span v-if="communityMeta(selectedTimelineEntry.community)" class="rounded-md px-1.5 py-0.5 font-semibold" :class="itemColor(selectedTimelineEntry)">
             {{ communityMeta(selectedTimelineEntry.community)!.label }}

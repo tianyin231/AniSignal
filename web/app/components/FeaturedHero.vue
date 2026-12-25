@@ -109,7 +109,7 @@ onBeforeUnmount(() => {
 <template>
   <section
     v-if="current"
-    class="relative isolate min-h-[220px] overflow-hidden rounded-[20px] bg-[#0b0f17] shadow-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand sm:min-h-[380px] lg:aspect-video lg:w-full lg:self-stretch"
+    class="relative isolate min-h-[210px] overflow-hidden rounded-2xl bg-[#0b0f17] shadow-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand sm:min-h-[380px] sm:rounded-[20px] lg:aspect-video lg:w-full lg:self-stretch"
     role="region"
     aria-roledescription="轮播"
     aria-label="精选动态"
@@ -153,10 +153,10 @@ onBeforeUnmount(() => {
         <ImageIcon :size="56" aria-hidden="true" />
       </div>
     </NuxtLink>
-    <!-- 底部压暗：保证白字在任意封面上可读 -->
-    <div class="pointer-events-none absolute inset-0 z-[2] bg-[linear-gradient(180deg,rgb(6_10_18/0)_30%,rgb(6_10_18/0.6)_62%,rgb(6_10_18/0.94)_100%)]" aria-hidden="true" />
+    <!-- 底部压暗：保证白字在任意亮色或白底封面上都有清晰对比度 -->
+    <div class="pointer-events-none absolute inset-0 z-[2] bg-[linear-gradient(180deg,rgb(6_10_18/0.12)_0%,rgb(6_10_18/0.24)_28%,rgb(6_10_18/0.74)_58%,rgb(6_10_18/0.96)_100%)]" aria-hidden="true" />
 
-    <div class="pointer-events-none absolute inset-x-0 bottom-0 z-[3] flex flex-col gap-2.5 p-5 text-white sm:p-7">
+    <div class="pointer-events-none absolute inset-x-0 bottom-0 z-[3] flex flex-col gap-2 p-4 text-white sm:gap-2.5 sm:p-7">
       <div class="flex flex-wrap items-center gap-2">
         <span v-if="current.identity === 'official'" class="inline-flex h-[26px] items-center gap-1 rounded-[7px] bg-white px-2.5 text-xs font-bold text-[#1c45d0]">
           <BadgeCheck :size="14" aria-hidden="true" />官方
@@ -170,7 +170,7 @@ onBeforeUnmount(() => {
         </span>
         <SubtitleBadge v-if="current.hasSubtitles" variant="hero" />
       </div>
-      <h2 class="line-clamp-2 max-w-[44rem] text-xl font-bold leading-snug sm:text-[28px] sm:leading-tight">{{ current.title }}</h2>
+      <h2 class="line-clamp-2 max-w-[44rem] text-[19px] font-bold leading-snug drop-shadow-[0_1px_2px_rgb(0_0_0/0.55)] sm:text-[28px] sm:leading-tight">{{ current.title }}</h2>
       <p v-if="excerptLine" class="hidden max-w-[40rem] truncate text-sm text-white/80 sm:block">{{ excerptLine }}</p>
       <div class="mt-1 flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
         <p class="mono min-w-0 text-xs text-white/75">{{ meta }}</p>

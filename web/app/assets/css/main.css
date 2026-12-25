@@ -212,6 +212,44 @@
     border: 1px solid var(--sd-line);
     box-shadow: var(--sd-shadow);
   }
+  /* 移动端通栏平铺区（< md 去左右框线与外边距，消除“卡片套卡片”挤压感；md+ 与 .panel 完全一致） */
+  .panel-bleed {
+    margin-inline: -16px;
+    border-radius: 0;
+    background: var(--sd-card);
+    border-block: 1px solid var(--sd-line-soft);
+    border-inline: 0;
+    box-shadow: none;
+  }
+  @media (min-width: 768px) {
+    .panel-bleed {
+      margin-inline: 0;
+      border-radius: 16px;
+      border: 1px solid var(--sd-line);
+      box-shadow: var(--sd-shadow);
+    }
+  }
+  /* 横向滑动卡带：隐藏滚动条，保持流畅触屏惯性 */
+  .rail-scroll {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .rail-scroll::-webkit-scrollbar {
+    display: none;
+  }
+  /* 活动时间轴轨道尺寸：手机端高密度，桌面端舒展 */
+  .sd-timeline-grid {
+    --tl-track-h: 28px;
+    --tl-bar-h: 24px;
+    --tl-pad-y: 6px;
+  }
+  @media (min-width: 640px) {
+    .sd-timeline-grid {
+      --tl-track-h: 36px;
+      --tl-bar-h: 30px;
+      --tl-pad-y: 10px;
+    }
+  }
   /* 悬浮菜单 */
   .popover {
     border-radius: 14px;
@@ -348,7 +386,7 @@ html.dark[data-wallpaper] {
 .wallpaper-veil {
   background: var(--sd-wall-veil);
 }
-html[data-wallpaper] :is(.panel, .glass, .wall-surface) {
+html[data-wallpaper] :is(.panel, .panel-bleed, .glass, .wall-surface) {
   -webkit-backdrop-filter: blur(20px) saturate(1.1);
   backdrop-filter: blur(20px) saturate(1.1);
 }
@@ -358,6 +396,17 @@ html[data-wallpaper] .panel {
   box-shadow:
     inset 0 1px 0 var(--sd-wall-highlight),
     var(--sd-wall-shadow);
+}
+html[data-wallpaper] .panel-bleed {
+  background: var(--sd-wall-card);
+  border-color: var(--sd-wall-border);
+}
+@media (min-width: 768px) {
+  html[data-wallpaper] .panel-bleed {
+    box-shadow:
+      inset 0 1px 0 var(--sd-wall-highlight),
+      var(--sd-wall-shadow);
+  }
 }
 html[data-wallpaper] .glass {
   background: var(--sd-wall-chrome);

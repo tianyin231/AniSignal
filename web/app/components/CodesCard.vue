@@ -11,6 +11,8 @@ const { isCodeClaimed, toggleCodeClaimed, timezone } = useCalendarState()
 const toast = useAppToast()
 const copied = ref('')
 const hideClaimed = ref(false)
+const MOBILE_LIMIT = 4
+const mobileExpanded = ref(false)
 const nowMs = useState('codes-now-ms', () => Date.now())
 onMounted(() => { nowMs.value = Date.now() })
 
@@ -54,14 +56,14 @@ function sourceBadgeClass(tone: 'official' | 'verified' | 'community') {
 </script>
 
 <template>
-  <section v-if="rows.length" id="codes" class="panel px-5 pb-2 pt-4" aria-labelledby="codes-title">
+  <section v-if="rows.length" id="codes" class="panel-bleed px-4 pb-2 pt-3.5 md:px-5 md:pt-4" aria-labelledby="codes-title">
     <div class="flex items-center justify-between gap-2">
       <div class="flex items-baseline gap-2">
         <h2 id="codes-title" class="flex items-center gap-2 text-base font-bold text-ink">
           <Gift v-if="compact" :size="18" aria-hidden="true" class="text-accent-ink" />兑换码
         </h2>
-        <span v-if="claimedCount > 0" class="text-[11px] tabular-nums text-muted">
-          已领 {{ claimedCount }} / {{ rows.length }}
+        <span class="text-[11px] tabular-nums text-muted">
+          {{ claimedCount > 0 ? `已领 ${claimedCount} / ${rows.length}` : `${rows.length} 个可用` }}
         </span>
       </div>
       <button
@@ -79,10 +81,16 @@ function sourceBadgeClass(tone: 'official' | 'verified' | 'community') {
     </p>
     <ul v-else v-auto-animate class="mt-2">
       <li
-        v-for="c in visibleRows"
+        v-for="(c, idx) in visibleRows"
         :key="`${c.community}-${c.code}`"
-        class="items-center gap-x-2.5 gap-y-1.5 border-t border-line-soft py-2.5 transition-opacity"
-        :class="[compact ? 'grid grid-cols-[minmax(0,1fr)_auto]' : 'flex flex-wrap', { 'opacity-55': c.claimed }]"
+        class="items-center gap-x-2.5 gap-y-1.5 border-t border-line-soft py-2 transition-opacity md:py-2.5"
+        :class="[
+          compact ? 'grid-cols-[minmax(0,1fr)_auto]' : 'flex-wrap',
+          idx >= MOBILE_LIMIT && !mobileExpanded
+            ? (compact ? 'hidden lg:grid' : 'hidden lg:flex')
+            : (compact ? 'grid' : 'flex'),
+          { 'opacity-55': c.claimed },
+        ]"
       >
         <button
           type="button"
@@ -131,5 +139,13 @@ function sourceBadgeClass(tone: 'official' | 'verified' | 'community') {
           :class="{ 'col-start-2 row-start-2 justify-self-end': compact }">来源</a>
       </li>
     </ul>
+    <button
+      v-if="visibleRows.length > MOBILE_LIMIT"
+      type="button"
+      class="w-full border-t border-line-soft py-2.5 text-center text-xs font-medium text-muted hover:text-ink lg:hidden"
+      @click="mobileExpanded = !mobileExpanded"
+    >
+      {{ mobileExpanded ? '收起兑换码' : `展开全部 ${visibleRows.length} 个兑换码` }}
+    </button>
   </section>
 </template>

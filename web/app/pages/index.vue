@@ -373,9 +373,9 @@ onBeforeUnmount(() => {
     </section>
 
     <!-- 精选大图 16:9 定高，右栏最后一张卡吸收余量保持底边对齐 -->
-    <div v-if="featuredHighlights.length" class="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+    <div v-if="featuredHighlights.length" class="grid gap-3 md:gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <FeaturedHero :items="featuredHighlights" :show-community="aggregate" />
-      <div class="flex min-w-0 flex-col gap-5">
+      <div class="flex min-w-0 flex-col gap-3 md:gap-5">
         <UpNextCard
           class="lg:flex-1"
           :calendar="calendarData"
@@ -415,17 +415,17 @@ onBeforeUnmount(() => {
 
     <HomeChangesList
       :key="homeCommunity"
-      class="mt-6 lg:mt-10"
+      class="mt-4 md:mt-6 lg:mt-10"
       :calendar="calendarData"
       :changes="changesData"
       :now="referenceTime"
       :show-community="aggregate"
     />
 
-    <div class="mt-6 grid items-start gap-5 lg:mt-10 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:gap-6">
+    <div class="mt-4 grid items-start gap-3 md:mt-6 md:gap-5 lg:mt-10 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:gap-6">
       <section
         ref="feedSection"
-        class="panel min-w-0 scroll-mt-28 overflow-hidden md:scroll-mt-20"
+        class="panel-bleed min-w-0 scroll-mt-28 overflow-hidden md:scroll-mt-20"
         :class="{ 'sd-loading-strip': feedStatus === 'pending' && feedItems.length > 0 }"
         aria-labelledby="feed-title"
       >
@@ -483,7 +483,7 @@ onBeforeUnmount(() => {
         </footer>
       </section>
 
-      <aside class="flex min-w-0 flex-col gap-5" aria-label="首页侧栏">
+      <aside class="flex min-w-0 flex-col gap-3 md:gap-5" aria-label="首页侧栏">
         <!-- 桌面端右栏放不下时，履约追踪排在侧栏第一位 -->
         <StatusCard v-if="featuredHighlights.length && !statusInline" embedded class="hidden lg:block" />
         <TrendingCard :items="trendingList" :deltas="trendingDelta" :more-to="{ path: '/contents', query: { ...sectionQuery, tab: 'trending' } }" />
