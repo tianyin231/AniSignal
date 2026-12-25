@@ -295,9 +295,7 @@ useSeoMeta({ title: '数据统计', description: '采集量、事件与商品追
       </div>
     </header>
 
-    <section v-if="status === 'pending' && !data" class="panel px-5 py-20 text-center text-sm text-muted">
-      正在汇总统计…
-    </section>
+    <UiSkeleton v-if="status === 'pending' && !data" variant="stats" label="正在汇总统计…" />
     <section v-else-if="error" class="panel px-5 py-16 text-center text-sm text-hot">
       统计加载失败。<button type="button" class="ml-1 underline" @click="refresh">重新加载</button>
     </section>

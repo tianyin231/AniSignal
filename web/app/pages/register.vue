@@ -40,7 +40,8 @@ async function submit() {
 </script>
 
 <template>
-  <AuthVerifyEmail v-if="step === 'code'" :email="email.trim()" @back="step = 'form'">
+  <div>
+    <AuthVerifyEmail v-if="step === 'code'" :email="email.trim()" @back="step = 'form'">
     <UiNotice v-if="!smtpConfigured" tone="warn" class="mt-3">
       当前站点尚未配置邮件发送（SMTP）。请联系管理员在「管理看板 → 用户管理」查看 6 位注册验证码或直接激活账号。
     </UiNotice>
@@ -102,4 +103,5 @@ async function submit() {
       注册即表示同意<NuxtLink to="/terms" class="link">用户条款</NuxtLink>与<NuxtLink to="/privacy" class="link">隐私政策</NuxtLink>
     </p>
   </form>
+  </div>
 </template>

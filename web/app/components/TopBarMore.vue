@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { motion } from 'motion-v'
 import { BarChart3, BellRing, ChevronDown, HeartPulse } from 'lucide-vue-next'
 import {
   DropdownMenuContent,
@@ -11,6 +12,7 @@ import {
 } from 'reka-ui'
 import GitHubMark from '~/components/GitHubMark.vue'
 import type { RouteLocationRaw } from 'vue-router'
+import { SPRING_PILL } from '~/utils/motion'
 
 // 顶栏"更多"：放不下的频道（按宽度自动收纳）+ 全站工具页入口。
 // 使用 Reka UI DropdownMenu 自动处理视口边界碰撞、键盘导航与点击外部关闭。
@@ -38,10 +40,17 @@ watch(() => route.fullPath, () => { open.value = false })
       <DropdownMenuTrigger as-child>
         <button
           type="button"
-          class="flex items-center gap-0.5 whitespace-nowrap border-b-2 px-3 text-sm transition-colors"
-          :class="toolActive ? 'border-brand font-semibold text-ink' : 'border-transparent text-muted hover:text-ink'"
+          class="relative flex items-center gap-0.5 whitespace-nowrap border-b-2 border-transparent px-3 text-sm transition-colors"
+          :class="toolActive ? 'font-semibold text-ink' : 'text-muted hover:text-ink'"
         >
-          更多<ChevronDown :size="14" class="transition-transform duration-150" :class="{ 'rotate-180': open }" aria-hidden="true" />
+          <span>更多</span><ChevronDown :size="14" class="transition-transform duration-150" :class="{ 'rotate-180': open }" aria-hidden="true" />
+          <motion.span
+            v-if="toolActive"
+            layout-id="topbar-channel-bar"
+            :transition="SPRING_PILL"
+            class="pointer-events-none absolute inset-x-2 -bottom-0.5 h-[2.5px] rounded-full bg-brand"
+            aria-hidden="true"
+          />
         </button>
       </DropdownMenuTrigger>
 

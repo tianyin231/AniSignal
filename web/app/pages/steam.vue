@@ -262,9 +262,7 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
       </div>
     </div>
 
-    <section v-if="pulseStatus === 'pending' && !pulseData" class="panel px-4 py-12 text-center text-sm text-muted">
-      加载中…
-    </section>
+    <UiSkeleton v-if="pulseStatus === 'pending' && !pulseData" variant="steam" label="正在加载 Steam 遥测…" />
     <section v-else-if="pulseError" role="alert" class="panel px-4 py-10 text-center text-sm text-amber-700 dark:text-amber-300">
       Steam 数据暂时加载失败。<button type="button" class="ml-1 underline" @click="refreshAll">重新加载</button>
     </section>
@@ -503,7 +501,7 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
           在内容库查看
         </NuxtLink>
       </header>
-      <p v-if="noticesStatus === 'pending' && !notices.length" class="px-4 py-12 text-center text-sm text-muted">加载中…</p>
+      <UiSkeleton v-if="noticesStatus === 'pending' && !notices.length" variant="feed" :rows="4" label="正在加载 Steam 官方公告…" />
       <p v-else-if="noticesError" role="alert" class="px-4 py-10 text-center text-sm text-amber-700 dark:text-amber-300">公告暂时加载失败。</p>
       <div v-else>
         <RawFeedRow v-for="row in notices" :key="row.id" :item="row" :show-community="isAll" />

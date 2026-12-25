@@ -41,7 +41,7 @@ const page = computed(() => Math.max(1, Number(route.query.page) || 1))
 const pageSize = 30
 
 const { api } = usePublicApi()
-const { data, status, error, refresh } = await useLazyAsyncData(
+const { data: rawData, status, error, refresh } = await useLazyAsyncData(
   () => `official-feed-${scope.value}-${tab.value}-${revisedOnly.value ? 'rev' : 'all'}-${page.value}`,
   (_app, { signal }) =>
     api<PublicContentList>('/api/contents', {
@@ -54,6 +54,11 @@ const { data, status, error, refresh } = await useLazyAsyncData(
       },
     }),
 )
+const data = useKeepPrevious(rawData)
+const revealKey = ref(`${scope.value}-${tab.value}-${revisedOnly.value ? '1' : '0'}-${page.value}`)
+watch(rawData, (val) => {
+  if (val != null) revealKey.value = `${scope.value}-${tab.value}-${revisedOnly.value ? '1' : '0'}-${page.value}`
+})
 const list = computed(() => (data.value?.items ?? []).map(toRawItem))
 const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.total ?? 0) / pageSize)))
 const goPage = (value: number) => router.replace({ query: { ...route.query, page: value > 1 ? value : undefined } })
@@ -80,17 +85,21 @@ useSeoMeta({ title: '官方动态', description: '各游戏官方账号与官网
       </template>
     </TabNav>
 
-    <section v-if="status === 'pending'" class="panel px-4 py-10 text-center text-sm text-slate-400">
-      加载中…
-    </section>
-    <section v-else-if="error" role="alert" class="panel px-4 py-10 text-center text-sm text-amber-700 dark:text-amber-300">官方动态暂时加载失败。<button type="button" class="ml-1 underline" @click="refresh()">重新加载</button></section>
-    <section v-else class="panel overflow-hidden">
-      <template v-for="row in list" :key="row.id">
-        <RawFeedRow :item="row" :show-community="isAll" />
-        <ContentVersionDiff v-if="revisedOnly && row.hasSourceRevision" inline
-          :content-id="Number(row.id)" :revision-count="row.revisionCount ?? 0" has-source-revision
-          :image-mode="mediaMode(row.platform, 'image')" @open-image="showImage" />
-      </template>
+    <UiSkeleton v-if="status === 'pending' && !data" variant="feed" :rows="8" label="正在加载官方动态…" />
+    <section v-else-if="error && !data" role="alert" class="panel px-4 py-10 text-center text-sm text-amber-700 dark:text-amber-300">官方动态暂时加载失败。<button type="button" class="ml-1 underline" @click="refresh()">重新加载</button></section>
+    <section
+      v-else
+      class="panel overflow-hidden transition-opacity duration-200"
+      :class="{ 'sd-loading-strip opacity-65': status === 'pending' }"
+    >
+      <div :key="revealKey" class="sd-reveal">
+        <template v-for="row in list" :key="row.id">
+          <RawFeedRow :item="row" :show-community="isAll" />
+          <ContentVersionDiff v-if="revisedOnly && row.hasSourceRevision" inline
+            :content-id="Number(row.id)" :revision-count="row.revisionCount ?? 0" has-source-revision
+            :image-mode="mediaMode(row.platform, 'image')" @open-image="showImage" />
+        </template>
+      </div>
       <dialog ref="viewer" class="popover m-auto max-w-[95vw] p-2 backdrop:bg-ink/40" @click="viewer?.close()" @close="image = ''">
         <button type="button" class="block p-2 text-sm text-ink">关闭图片</button>
         <img v-if="image" :src="image" alt="修订图片" referrerpolicy="no-referrer" class="max-h-[80dvh] object-contain">
@@ -99,7 +108,7 @@ useSeoMeta({ title: '官方动态', description: '各游戏官方账号与官网
         在已接入来源中暂无此筛选下的官方内容。
       </p>
     </section>
-    <nav v-if="status === 'success' && data?.total" aria-label="官方动态分页" class="mt-4 flex items-center justify-between px-1 text-xs text-slate-500 dark:text-zinc-400">
+    <nav v-if="data?.total" aria-label="官方动态分页" class="mt-4 flex items-center justify-between px-1 text-xs text-slate-500 dark:text-zinc-400">
       <span>共 {{ data.total }} 条</span>
       <div v-if="totalPages > 1" class="flex items-center gap-3">
         <button :disabled="page <= 1" class="min-h-11 disabled:opacity-40" @click="goPage(page - 1)">上一页</button>

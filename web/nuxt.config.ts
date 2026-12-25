@@ -24,6 +24,8 @@ export default defineNuxtConfig({
     plugins: [tailwindcss()],
   },
   app: {
+    pageTransition: { name: 'sd-page', mode: 'out-in' },
+    layoutTransition: { name: 'sd-page', mode: 'out-in' },
     head: {
       htmlAttrs: { lang: 'zh-CN' },
       title: 'AniSignal · 让重要的变化，找到你',

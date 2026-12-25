@@ -40,9 +40,10 @@ function rememberEmail() {
 </script>
 
 <template>
-  <AuthVerifyEmail
-    v-if="verifying"
-    :email="email.trim()"
+  <div>
+    <AuthVerifyEmail
+      v-if="verifying"
+      :email="email.trim()"
     auto-send
     heading="验证邮箱后继续"
     @back="verifying = false"
@@ -88,4 +89,5 @@ function rememberEmail() {
     </button>
     <p class="mt-5 text-center text-xs text-faint">浏览全站内容无需登录</p>
   </form>
+  </div>
 </template>

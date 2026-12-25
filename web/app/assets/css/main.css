@@ -526,6 +526,83 @@ html[data-wallpaper] .wall-heading::before {
   transform: translateY(-4px);
 }
 
+/* 全站路由跳转平滑过渡：极速淡出 + 轻柔上浮入场，消除路由硬切感 */
+.sd-page-enter-active {
+  transition: opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1), transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.sd-page-leave-active {
+  transition: opacity 0.08s ease-out, transform 0.08s ease-out;
+}
+.sd-page-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+.sd-page-leave-to {
+  opacity: 0;
+  transform: translateY(-3px);
+}
+
+/* 内容到位后的柔和浮现（不塌陷容器高度，让快加载与缓存切签同样有平滑过渡） */
+@keyframes sd-reveal {
+  from {
+    opacity: 0.28;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.sd-reveal {
+  animation: sd-reveal 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 结构骨架流光（适配浅色 / 暗黑 / 壁纸毛玻璃语义令牌） */
+@keyframes sd-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+.sd-skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--sd-chip) 25%,
+    color-mix(in srgb, var(--sd-line) 75%, var(--sd-card)) 50%,
+    var(--sd-chip) 75%
+  );
+  background-size: 200% 100%;
+  animation: sd-shimmer 1.6s ease-in-out infinite;
+}
+
+/* 保留上一帧数据刷新时的顶部细流光进度条 */
+@keyframes sd-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(360%);
+  }
+}
+.sd-loading-strip {
+  position: relative;
+}
+.sd-loading-strip::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
+  z-index: 10;
+  height: 2px;
+  width: 30%;
+  border-radius: 999px;
+  background: var(--sd-accent);
+  pointer-events: none;
+  animation: sd-indeterminate 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 /* Reka UI 弹出菜单与命令面板微动效 */
 @keyframes sd-pop-in {
   from {

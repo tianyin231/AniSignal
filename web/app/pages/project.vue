@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { LayoutGroup, motion } from 'motion-v'
 import { ArrowUpRight, Bot, ChevronDown, GitBranch, GitCommitHorizontal, GitFork, MessageSquare, Star, Tag, Users } from 'lucide-vue-next'
 import { fmtTime } from '~/utils/admin-types'
 import { relativeTime, toTimestamp } from '~/utils/schedule'
 import { PROJECT_GITHUB_URL, PROJECT_REPOSITORIES, type ProjectCommit, type ProjectOverview, type ProjectRepository, type ProjectRepositoryKey } from '~/utils/project'
+import { SPRING_PILL } from '~/utils/motion'
 
 useSeoMeta({ title: '开源与更新 · AniSignal', description: '查看 AniSignal 主仓库与 AstrBot 插件仓库的最近更新和贡献者。' })
 
@@ -99,20 +101,31 @@ const avatarFailed = (url: string) => { if (!failedAvatars.value.includes(url)) 
       <section class="panel min-w-0 overflow-hidden" aria-labelledby="updates-title" :aria-busy="status === 'pending'">
         <div class="flex flex-wrap items-center gap-3 border-b border-line px-5 py-4 sm:px-6">
           <h2 id="updates-title" class="flex items-center gap-2 text-base font-bold text-ink"><GitCommitHorizontal :size="18" class="text-brand" aria-hidden="true" /> 最近动态</h2>
-          <div class="flex w-full min-w-0 items-center gap-1 overflow-x-auto rounded-full bg-chip/65 p-1 [scrollbar-width:none] sm:ml-auto sm:w-auto" role="group" aria-label="按仓库筛选">
-            <button
-              v-for="option in filters"
-              :key="option.key"
-              type="button"
-              class="inline-flex h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-full px-3.5 text-[13px] transition-colors sm:h-9"
-              :class="filter === option.key ? 'bg-ink font-semibold text-card' : 'text-ink-2 hover:bg-card/60 hover:text-ink'"
-              :aria-pressed="filter === option.key"
-              @click="filter = option.key"
-            >
-              <span v-if="option.key !== 'all'" class="size-1.5 rounded-full" :class="TONES[option.key].dot" aria-hidden="true" />
-              {{ option.label }}
-            </button>
-          </div>
+          <LayoutGroup id="project-repo-filter">
+            <div class="flex w-full min-w-0 items-center gap-1 overflow-x-auto rounded-full bg-chip/65 p-1 [scrollbar-width:none] sm:ml-auto sm:w-auto" role="group" aria-label="按仓库筛选">
+              <button
+                v-for="option in filters"
+                :key="option.key"
+                type="button"
+                class="relative isolate inline-flex h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-full px-3.5 text-[13px] transition-colors sm:h-9"
+                :class="filter === option.key ? 'font-semibold text-card' : 'text-ink-2 hover:bg-card/60 hover:text-ink'"
+                :aria-pressed="filter === option.key"
+                @click="filter = option.key"
+              >
+                <motion.span
+                  v-if="filter === option.key"
+                  layout-id="project-repo-pill"
+                  :transition="SPRING_PILL"
+                  class="pointer-events-none absolute inset-0 rounded-full bg-ink shadow-2xs"
+                  aria-hidden="true"
+                />
+                <span class="relative z-10 inline-flex items-center gap-2">
+                  <span v-if="option.key !== 'all'" class="size-1.5 rounded-full" :class="TONES[option.key].dot" aria-hidden="true" />
+                  {{ option.label }}
+                </span>
+              </button>
+            </div>
+          </LayoutGroup>
         </div>
 
         <div v-if="status === 'pending' && !data" role="status" class="space-y-5 px-5 py-7 sm:px-6">

@@ -1,9 +1,19 @@
 <script setup lang="ts">
+import { LayoutGroup, motion } from 'motion-v'
+import {
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuRoot,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from 'reka-ui'
 import { avatarGradient, displayName } from '~/utils/avatars'
 import { loginRoute } from '~/utils/safe-redirect'
 import { PROJECT_GITHUB_URL } from '~/utils/project'
 import type { RouteLocationRaw } from 'vue-router'
 import { communityClasses, communityDisplayLabel, communityHomeTo, useHiddenCommunities } from '~/composables/useGameSection'
+import { SPRING_PILL } from '~/utils/motion'
 
 const route = useRoute()
 const { t } = useSiteConfig()
@@ -119,17 +129,8 @@ onBeforeUnmount(() => {
 })
 
 const { user, logout } = useAuth()
-const menuOpen = ref(false)
-const menuRoot = ref<HTMLElement | null>(null)
-
-function onDocClick(event: MouseEvent) {
-  if (menuRoot.value && !menuRoot.value.contains(event.target as Node)) menuOpen.value = false
-}
-onMounted(() => document.addEventListener('click', onDocClick))
-onUnmounted(() => document.removeEventListener('click', onDocClick))
 
 async function handleLogout() {
-  menuOpen.value = false
   await logout()
   navigateTo('/')
 }
@@ -143,34 +144,44 @@ async function handleLogout() {
         <img src="/icon-64.webp" alt="" width="32" height="32" class="size-8 shrink-0 rounded-[9px]">
         <span class="num hidden text-[19px] font-bold tracking-tight text-ink @min-[128px]:inline md:inline">AniSignal</span>
       </NuxtLink>
-      <nav
-        ref="channelBar"
-        aria-label="频道"
-        class="order-last -mx-4 flex h-11 w-[calc(100%+2rem)] min-w-0 items-stretch border-t border-line pl-1 md:order-none md:mx-0 md:h-auto md:w-auto md:flex-1 md:self-stretch md:border-t-0 md:pl-0"
-      >
-        <!-- 手机端频道条横滑、右缘渐隐提示还能滑；md 起放不下的频道收进"更多" -->
-        <div
-          ref="channelNav"
-          class="flex min-w-0 flex-1 items-stretch overflow-x-auto md:flex-initial scroll-hint [scrollbar-width:none] md:overflow-hidden md:[mask-image:none]"
+      <LayoutGroup id="topbar-channels">
+        <nav
+          ref="channelBar"
+          aria-label="频道"
+          class="order-last -mx-4 flex h-11 w-[calc(100%+2rem)] min-w-0 items-stretch border-t border-line pl-1 md:order-none md:mx-0 md:h-auto md:w-auto md:flex-1 md:self-stretch md:border-t-0 md:pl-0"
         >
-          <NuxtLink
-            v-for="ch in shownChannels"
-            :key="ch.key"
-            :to="ch.to"
-            class="flex shrink-0 items-center whitespace-nowrap border-b-2 px-3 text-sm transition-colors"
-            :class="activeChannel === ch.key ? `${ch.nav} font-semibold` : 'border-transparent text-muted hover:text-ink'"
-            :aria-current="activeChannel === ch.key ? 'page' : undefined"
+          <!-- 手机端频道条横滑、右缘渐隐提示还能滑；md 起放不下的频道收进"更多" -->
+          <div
+            ref="channelNav"
+            class="flex min-w-0 flex-1 items-stretch overflow-x-auto md:flex-initial scroll-hint [scrollbar-width:none] md:overflow-hidden md:[mask-image:none]"
           >
-            {{ ch.label }}
-          </NuxtLink>
-        </div>
-        <TopBarMore ref="moreMenu" :channels="overflowChannels" />
-        <div class="pointer-events-none absolute size-0 overflow-hidden" aria-hidden="true">
-          <div ref="channelMeasure" class="invisible flex w-max">
-            <span v-for="ch in channels" :key="ch.key" class="shrink-0 whitespace-nowrap border-b-2 px-3 text-sm font-semibold">{{ ch.label }}</span>
+            <NuxtLink
+              v-for="ch in shownChannels"
+              :key="ch.key"
+              :to="ch.to"
+              class="relative flex shrink-0 items-center whitespace-nowrap border-b-2 border-transparent px-3 text-sm transition-colors"
+              :class="activeChannel === ch.key ? 'font-semibold text-ink' : 'text-muted hover:text-ink'"
+              :aria-current="activeChannel === ch.key ? 'page' : undefined"
+            >
+              <span>{{ ch.label }}</span>
+              <motion.span
+                v-if="activeChannel === ch.key"
+                layout-id="topbar-channel-bar"
+                :transition="SPRING_PILL"
+                class="pointer-events-none absolute inset-x-2 -bottom-0.5 h-[2.5px] rounded-full"
+                :class="ch.dot"
+                aria-hidden="true"
+              />
+            </NuxtLink>
           </div>
-        </div>
-      </nav>
+          <TopBarMore ref="moreMenu" :channels="overflowChannels" />
+          <div class="pointer-events-none absolute size-0 overflow-hidden" aria-hidden="true">
+            <div ref="channelMeasure" class="invisible flex w-max">
+              <span v-for="ch in channels" :key="ch.key" class="shrink-0 whitespace-nowrap border-b-2 px-3 text-sm font-semibold">{{ ch.label }}</span>
+            </div>
+          </div>
+        </nav>
+      </LayoutGroup>
       <div class="ml-auto flex shrink-0 items-center gap-1 md:ml-0">
         <a
           v-if="t('source_url') || PROJECT_GITHUB_URL"
@@ -193,37 +204,54 @@ async function handleLogout() {
         >
           登录
         </NuxtLink>
-        <div v-else-if="user" ref="menuRoot" class="relative">
-          <button
-            class="flex h-10 items-center gap-2 rounded-[10px] px-2 text-sm transition-colors hover:bg-chip"
-            :aria-expanded="menuOpen"
-            aria-haspopup="menu"
-            @click="menuOpen = !menuOpen"
-          >
-            <span class="grid size-7 place-items-center rounded-full bg-gradient-to-b text-xs font-semibold text-white" :class="avatarGradient(user.avatar)">
-              {{ displayName(user)[0]!.toUpperCase() }}
-            </span>
-            <span class="hidden max-w-32 truncate text-[13px] text-ink-2 sm:block md:hidden 2xl:block">{{ displayName(user) }}</span>
-          </button>
-          <div v-if="menuOpen" class="popover absolute right-0 top-full z-50 mt-1.5 w-56 p-1.5" role="menu">
-            <div class="mb-1 border-b border-line-soft px-3 pb-2.5 pt-2">
-              <p class="truncate text-sm font-semibold text-ink">{{ displayName(user) }}</p>
-              <p class="truncate text-xs text-muted">{{ user.email }}</p>
-            </div>
-            <NuxtLink v-if="user.is_admin" to="/admin" class="block rounded-lg px-3 py-2 text-sm font-medium text-brand-ink hover:bg-chip" role="menuitem" @click="menuOpen = false">
-              管理看板
-            </NuxtLink>
-            <NuxtLink to="/account" class="block rounded-lg px-3 py-2 text-sm text-ink-2 hover:bg-chip" role="menuitem" @click="menuOpen = false">
-              账号中心
-            </NuxtLink>
-            <NuxtLink to="/watch" class="block rounded-lg px-3 py-2 text-sm text-ink-2 hover:bg-chip" role="menuitem" @click="menuOpen = false">
-              订阅与通知
-            </NuxtLink>
-            <button class="block w-full rounded-lg px-3 py-2 text-left text-sm text-red-600 hover:bg-red-500/10 dark:text-red-400" role="menuitem" @click="handleLogout">
-              退出登录
+        <DropdownMenuRoot v-else-if="user" :modal="false">
+          <DropdownMenuTrigger as-child>
+            <button
+              type="button"
+              class="flex h-10 items-center gap-2 rounded-[10px] px-2 text-sm transition-colors hover:bg-chip"
+            >
+              <span class="grid size-7 place-items-center rounded-full bg-gradient-to-b text-xs font-semibold text-white" :class="avatarGradient(user.avatar)">
+                {{ displayName(user)[0]!.toUpperCase() }}
+              </span>
+              <span class="hidden max-w-32 truncate text-[13px] text-ink-2 sm:block md:hidden 2xl:block">{{ displayName(user) }}</span>
             </button>
-          </div>
-        </div>
+          </DropdownMenuTrigger>
+          <DropdownMenuPortal>
+            <DropdownMenuContent
+              align="end"
+              :side-offset="6"
+              :collision-padding="12"
+              class="popover sd-menu-content z-50 w-56 p-1.5"
+            >
+              <div class="mb-1 border-b border-line-soft px-3 pb-2.5 pt-2">
+                <p class="truncate text-sm font-semibold text-ink">{{ displayName(user) }}</p>
+                <p class="truncate text-xs text-muted">{{ user.email }}</p>
+              </div>
+              <DropdownMenuItem v-if="user.is_admin" as-child>
+                <NuxtLink to="/admin" class="block rounded-lg px-3 py-2 text-sm font-medium text-brand-ink outline-none transition-colors data-[highlighted]:bg-chip">
+                  管理看板
+                </NuxtLink>
+              </DropdownMenuItem>
+              <DropdownMenuItem as-child>
+                <NuxtLink to="/account" class="block rounded-lg px-3 py-2 text-sm text-ink-2 outline-none transition-colors data-[highlighted]:bg-chip">
+                  账号中心
+                </NuxtLink>
+              </DropdownMenuItem>
+              <DropdownMenuItem as-child>
+                <NuxtLink to="/watch" class="block rounded-lg px-3 py-2 text-sm text-ink-2 outline-none transition-colors data-[highlighted]:bg-chip">
+                  订阅与通知
+                </NuxtLink>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator class="my-1 h-px bg-line-soft" />
+              <DropdownMenuItem
+                class="block w-full cursor-pointer rounded-lg px-3 py-2 text-left text-sm text-red-600 outline-none transition-colors data-[highlighted]:bg-red-500/10 dark:text-red-400"
+                @select="handleLogout"
+              >
+                退出登录
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenuPortal>
+        </DropdownMenuRoot>
       </div>
     </div>
   </header>

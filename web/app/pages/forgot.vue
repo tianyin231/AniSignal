@@ -57,7 +57,8 @@ function changeEmail() {
 </script>
 
 <template>
-  <form v-if="step === 'email'" novalidate @submit.prevent="sendCode">
+  <div>
+    <form v-if="step === 'email'" novalidate @submit.prevent="sendCode">
     <NuxtLink :to="withRedirect('/login')" class="-ml-1 inline-flex h-8 items-center gap-1 rounded-lg px-1 text-sm text-muted transition-colors hover:text-ink">
       <ArrowLeft :size="15" /> 返回登录
     </NuxtLink>
@@ -117,4 +118,5 @@ function changeEmail() {
       </button>
     </p>
   </form>
+  </div>
 </template>

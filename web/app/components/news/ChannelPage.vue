@@ -88,8 +88,13 @@ const editionRequest = useLazyAsyncData(
   (_app, { signal }) => api<{ day: string | null; items: NewsItem[] }>(`${apiBase.value}/edition`, { signal }),
 )
 await Promise.all([newsRequest, editionRequest])
-const { data, status, error, refresh } = newsRequest
+const { data: rawData, status, error, refresh } = newsRequest
+const data = useKeepPrevious(rawData)
 const { data: edition } = editionRequest
+const newsRevealKey = ref(`${props.community}-${JSON.stringify(request.value)}`)
+watch(rawData, (val) => {
+  if (val != null) newsRevealKey.value = `${props.community}-${JSON.stringify(request.value)}`
+})
 const { data: fallbackStats, execute: loadStats } = useLazyAsyncData(
   () => `${props.community}-news-stats`,
   async (_app, { signal }) => {
@@ -396,9 +401,14 @@ onBeforeUnmount(() => {
         <div v-if="error" role="alert" class="border-b border-line px-4 py-3 text-sm text-amber-700 dark:text-amber-300 sm:px-5">
           快讯暂时加载失败。<button type="button" class="ml-1 underline" @click="reload">重新加载</button>
         </div>
-        <div v-if="status === 'pending' && !data" role="status" class="px-4 py-16 text-center text-sm text-muted">加载中…</div>
-        <div v-else :class="{ 'opacity-60 transition-opacity': status === 'pending' }">
-          <article v-for="item in feedItems" :key="item.story_id ? `event:${item.story_id}` : `content:${item.id}`" class="border-b border-line-soft last:border-0">
+        <UiSkeleton v-if="status === 'pending' && !data" variant="feed" :rows="6" label="正在加载快讯…" />
+        <div
+          v-else
+          class="transition-opacity duration-200"
+          :class="{ 'sd-loading-strip opacity-65': status === 'pending' }"
+        >
+          <div :key="newsRevealKey" class="sd-reveal">
+            <article v-for="item in feedItems" :key="item.story_id ? `event:${item.story_id}` : `content:${item.id}`" class="border-b border-line-soft last:border-0">
             <div class="flex gap-3 px-4 py-3.5 transition-colors hover:bg-line-soft sm:gap-4 sm:px-5">
               <NuxtLink
                 v-if="rowCover(item.id)"
@@ -466,6 +476,7 @@ onBeforeUnmount(() => {
               </div>
             </details>
           </article>
+          </div>
           <div v-if="data && !feedItems.length && !lead && !error" class="px-5 py-14 text-center">
             <h2 class="text-base font-medium text-ink">{{ hasFilters ? '没有匹配的快讯' : '这段时间还没有快讯' }}</h2>
             <button v-if="hasFilters" type="button" class="link mt-3 min-h-10 text-sm" @click="clearFilters">清除筛选</button>

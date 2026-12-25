@@ -82,11 +82,19 @@ const trendingRequest = useLazyAsyncData(
 )
 
 const [
-  { data, status, error },
-  { data: trendingData, status: trendingStatus, error: trendingError },
+  { data: rawData, status, error },
+  { data: rawTrendingData, status: trendingStatus, error: trendingError },
   { data: rawGitTrendingData, status: gitTrendingStatus },
   { data: rawOverviewData },
 ] = await Promise.all([contentsRequest, trendingRequest, gitTrendingRequest, overviewRequest])
+const data = useKeepPrevious(rawData)
+const trendingData = useKeepPrevious(rawTrendingData)
+const revealKey = ref(`${scope.value}-${platform.value}-${q.value}-${activeTopic.value}-${page.value}-${tab.value}-${sort.value}`)
+watch([rawData, rawTrendingData], () => {
+  if ((tab.value === 'trending' ? rawTrendingData.value : rawData.value) != null) {
+    revealKey.value = `${scope.value}-${platform.value}-${q.value}-${activeTopic.value}-${page.value}-${tab.value}-${sort.value}`
+  }
+})
 
 // 按当前 scope 严格隔离，避免客户端在主题流间切换时残留上一分区的头图/侧栏数据
 const overviewData = computed(() => (rawOverviewData.value?.community === scope.value ? rawOverviewData.value : null))
@@ -295,14 +303,17 @@ const customCreateTo = computed(() =>
           </div>
         </section>
 
-        <section v-if="activeStatus === 'pending' && !list.length" class="panel px-4 py-12 text-center text-sm text-muted">
-          加载中…
-        </section>
-        <section v-else-if="activeError" role="alert" class="panel px-4 py-12 text-center text-sm text-warn">
+        <UiSkeleton v-if="activeStatus === 'pending' && !list.length" variant="feed" :rows="8" label="正在加载内容…" />
+        <section v-else-if="activeError && !list.length" role="alert" class="panel px-4 py-12 text-center text-sm text-warn">
           内容暂时加载失败。<button type="button" class="ml-1 font-medium underline" @click="retry">重新加载</button>
         </section>
         <template v-else-if="list.length">
-          <div v-if="topic" class="space-y-3" :class="{ 'opacity-65 transition-opacity': activeStatus === 'pending' }">
+          <div
+            v-if="topic"
+            :key="revealKey"
+            class="sd-reveal space-y-3 transition-opacity duration-200"
+            :class="{ 'opacity-65': activeStatus === 'pending' }"
+          >
             <TopicFeedCard
               v-for="(item, index) in list"
               :key="item.id"
@@ -312,14 +323,20 @@ const customCreateTo = computed(() =>
               @select-topic="toggleTopic"
             />
           </div>
-          <section v-else class="panel overflow-hidden" :class="{ 'opacity-65 transition-opacity': activeStatus === 'pending' }">
-            <RawFeedRow
-              v-for="item in list"
-              :key="item.id"
-              :item="item"
-              :show-community="isAll"
-              :delta-view="tab === 'trending' ? trendingDelta.get(item.id) ?? 0 : 0"
-            />
+          <section
+            v-else
+            class="panel overflow-hidden transition-opacity duration-200"
+            :class="{ 'sd-loading-strip opacity-65': activeStatus === 'pending' }"
+          >
+            <div :key="revealKey" class="sd-reveal">
+              <RawFeedRow
+                v-for="item in list"
+                :key="item.id"
+                :item="item"
+                :show-community="isAll"
+                :delta-view="tab === 'trending' ? trendingDelta.get(item.id) ?? 0 : 0"
+              />
+            </div>
           </section>
 
           <div v-if="tab !== 'trending' && totalPages > 1" class="panel flex items-center justify-between px-4 py-2.5 text-xs text-muted">

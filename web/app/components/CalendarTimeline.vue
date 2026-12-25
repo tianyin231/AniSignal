@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { LayoutGroup, motion } from 'motion-v'
 import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-vue-next'
 import { communityClasses, communityMeta } from '~/composables/useGameSection'
 import type { CalendarEntry } from '~/composables/usePublicApi'
@@ -10,6 +11,7 @@ import {
 import { KIND_LABELS } from '~/utils/schedule'
 import { decodeEntities } from '~/utils/text'
 import type { TimelineBar, TimelineLane, TimelineModel } from '~/utils/timeline'
+import { SPRING_PILL } from '~/utils/motion'
 
 const props = defineProps<{
   model: TimelineModel
@@ -139,7 +141,12 @@ function isCompleted(entry: CalendarEntry) {
 </script>
 
 <template>
-  <section class="panel min-w-0 overflow-hidden" aria-label="跨游戏横向活动时间轴" :aria-busy="loading">
+  <section
+    class="panel min-w-0 overflow-hidden"
+    :class="{ 'sd-loading-strip': loading && model.lanes.length > 0 }"
+    aria-label="跨游戏横向活动时间轴"
+    :aria-busy="loading"
+  >
     <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-3 sm:px-5">
       <div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
         <h2 class="num text-lg font-bold text-ink sm:text-xl">{{ rangeLabel }}</h2>
@@ -159,19 +166,28 @@ function isCompleted(entry: CalendarEntry) {
           <ChevronDown v-else :size="14" aria-hidden="true" />
           {{ allFoldablesExpanded ? '折叠长泳道' : '展开全部泳道' }}
         </button>
-        <div class="inline-flex rounded-[10px] bg-chip/70 p-0.5 text-xs" role="group" aria-label="时间跨度">
-          <button
-            v-for="opt in [14, 30]"
-            :key="opt"
-            type="button"
-            class="h-9 rounded-[8px] px-2.5 font-medium transition-colors"
-            :class="spanDays === opt ? 'bg-card text-ink shadow-xs' : 'text-muted hover:text-ink'"
-            :aria-pressed="spanDays === opt"
-            @click="emit('update:spanDays', opt)"
-          >
-            {{ opt }} 天
-          </button>
-        </div>
+        <LayoutGroup id="timeline-span-days">
+          <div class="inline-flex rounded-[10px] bg-chip/70 p-0.5 text-xs" role="group" aria-label="时间跨度">
+            <button
+              v-for="opt in [14, 30]"
+              :key="opt"
+              type="button"
+              class="relative isolate h-9 rounded-[8px] px-2.5 font-medium transition-colors"
+              :class="spanDays === opt ? 'text-ink' : 'text-muted hover:text-ink'"
+              :aria-pressed="spanDays === opt"
+              @click="emit('update:spanDays', opt)"
+            >
+              <motion.span
+                v-if="spanDays === opt"
+                layout-id="timeline-span-pill"
+                :transition="SPRING_PILL"
+                class="pointer-events-none absolute inset-0 rounded-[8px] bg-card shadow-xs"
+                aria-hidden="true"
+              />
+              <span class="relative z-10">{{ opt }} 天</span>
+            </button>
+          </div>
+        </LayoutGroup>
         <nav aria-label="时间窗口切换" class="flex items-center gap-0.5">
           <button
             type="button"
@@ -282,9 +298,18 @@ function isCompleted(entry: CalendarEntry) {
           </div>
         </div>
 
-        <!-- 空态 / 加载态 -->
-        <div v-if="loading && !model.lanes.length" role="status" class="px-5 py-14 text-center text-sm text-muted">
-          正在加载时间轴日程…
+        <!-- 空态 / 泳道骨架加载态 -->
+        <div v-if="loading && !model.lanes.length" role="status" class="divide-y divide-line">
+          <span class="sr-only">正在加载时间轴日程…</span>
+          <div v-for="i in 4" :key="i" class="flex items-center" aria-hidden="true">
+            <div class="w-[116px] shrink-0 border-r border-line px-3 py-5 sm:w-[148px] sm:px-4">
+              <div class="sd-skeleton h-4 w-20 rounded" />
+            </div>
+            <div class="flex flex-1 items-center gap-6 px-4 py-5">
+              <div class="sd-skeleton h-6 rounded-lg" :style="{ width: `${22 + (i * 11) % 30}%`, marginLeft: `${(i * 9) % 18}%` }" />
+              <div class="sd-skeleton h-6 rounded-lg" :style="{ width: `${18 + (i * 7) % 24}%` }" />
+            </div>
+          </div>
         </div>
         <div v-else-if="!model.lanes.length" class="px-5 py-14 text-center text-sm text-muted">
           当前时间窗口与筛选条件下暂无日程安排。

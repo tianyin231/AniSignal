@@ -29,7 +29,7 @@ const page = computed(() => Math.min(MAX_PAGE, Math.max(1, Number(route.query.pa
 const { api } = usePublicApi()
 // community=all（首页聚合进入）时跨分区展示并逐行标注分区
 const { scope, isAll } = useCommunityScope({ gameOnly: true })
-const { data, status, error, refresh } = await useLazyAsyncData(
+const { data: rawData, status, error, refresh } = await useLazyAsyncData(
   () => `events-${scope.value}-${tab.value}-${page.value}`,
   (_app, { signal }) =>
     api<ApiEventList>('/api/events', {
@@ -43,6 +43,11 @@ const { data, status, error, refresh } = await useLazyAsyncData(
     }),
   { watch: [scope, tab, page] },
 )
+const data = useKeepPrevious(rawData)
+const revealKey = ref(`${scope.value}-${tab.value}-${page.value}`)
+watch(rawData, (val) => {
+  if (val != null) revealKey.value = `${scope.value}-${tab.value}-${page.value}`
+})
 
 const list = computed<AppEvent[]>(() => (data.value?.items ?? []).map(toAppEvent))
 const totalPages = computed(() => Math.min(MAX_PAGE, Math.max(1, Math.ceil((data.value?.total ?? 0) / pageSize))))
@@ -62,12 +67,16 @@ useSeoMeta({ title: '事件库', description: '把同一件事的官方与社区
     </h1>
     <TabNav v-model="tab" :tabs="tabs" />
 
-    <section v-if="status === 'pending'" class="panel px-4 py-10 text-center text-sm text-muted">
-      加载中…
-    </section>
-    <section v-else-if="error" role="alert" class="panel px-4 py-10 text-center text-sm text-hot">事件暂时加载失败。<button type="button" class="ml-1 underline" @click="refresh()">重新加载</button></section>
-    <section v-else class="panel overflow-hidden">
-      <EventRow v-for="e in list" :key="e.id" :event="e" :show-community="isAll" />
+    <UiSkeleton v-if="status === 'pending' && !data" variant="feed" :rows="8" label="正在加载事件…" />
+    <section v-else-if="error && !data" role="alert" class="panel px-4 py-10 text-center text-sm text-hot">事件暂时加载失败。<button type="button" class="ml-1 underline" @click="refresh()">重新加载</button></section>
+    <section
+      v-else
+      class="panel overflow-hidden transition-opacity duration-200"
+      :class="{ 'sd-loading-strip opacity-65': status === 'pending' }"
+    >
+      <div :key="revealKey" class="sd-reveal">
+        <EventRow v-for="e in list" :key="e.id" :event="e" :show-community="isAll" />
+      </div>
       <p v-if="!list.length" class="px-4 py-10 text-center text-sm text-muted">
         在已接入来源中暂无此类事件。
       </p>

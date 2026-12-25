@@ -43,10 +43,11 @@ const query = computed(() => ({
   channel: ['official', 'community'].includes(String(route.query.tab)) ? String(route.query.tab) : 'all',
   order: order.value, limit: pageSize, offset: (page.value - 1) * pageSize,
 }))
-const { data, status, error, refresh } = await useLazyAsyncData(
+const { data: rawData, status, error, refresh } = await useLazyAsyncData(
   () => 'columns-' + JSON.stringify(query.value),
   (_app, { signal }) => api<ColumnArchive>('/api/columns', { signal, query: query.value }),
 )
+const data = useKeepPrevious(rawData)
 const current = computed(() => data.value?.columns.find(c => c.key === data.value?.current))
 const section = computed(() => allCommunities.value.find(c => c.key === (current.value?.community ?? scope.value)))
 const version = computed(() => current.value?.kind === 'version')
@@ -263,7 +264,7 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
         </div>
       </div>
     </div>
-    <div v-else-if="status === 'pending'" role="status" class="panel p-10 text-center text-sm text-muted">正在加载专栏…</div>
+    <UiSkeleton v-else-if="status === 'pending' && !data" variant="feed" :rows="6" label="正在加载专栏…" />
     <section v-else class="panel px-4 py-12 text-center">
       <BookOpen :size="28" class="mx-auto mb-4 text-muted" aria-hidden="true" />
       <h1 class="text-lg font-bold text-ink">{{ title }}</h1>

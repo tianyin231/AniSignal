@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { LayoutGroup, motion } from 'motion-v'
 import type { ApiProduct } from '~/composables/usePublicApi'
 import { communityClasses, communityMeta } from '~/composables/useGameSection'
 import { sortProductsBySignal } from '~/utils/product-utils'
 import { fmtTime } from '~/utils/admin-types'
+import { SPRING_PILL } from '~/utils/motion'
 
 type ProductCard = Pick<ApiProduct, 'id' | 'slug' | 'name' | 'product_type' | 'images' | 'publisher' | 'community' | 'skus' | 'price_note' | 'monitor_status'> & {
   brief: Pick<NonNullable<ApiProduct['brief']>, 'unboxing_accounts' | 'unboxing_note' | 'quality_accounts'>
@@ -31,11 +33,12 @@ useSeoMeta({ title: '商品总览', description: '追踪游戏周边从官方公
 const { api } = usePublicApi()
 // community=all（首页聚合进入）时跨分区展示并逐卡标注分区
 const { scope, isAll } = useCommunityScope({ gameOnly: true })
-const { data, status, error, refresh } = await useLazyAsyncData(
+const { data: rawData, status, error, refresh } = await useLazyAsyncData(
   () => `products-${scope.value}`,
   (_app, { signal }) => api<{ items: ProductCard[] }>('/api/product-cards', { query: { community: scope.value }, signal }),
   { watch: [scope] },
 )
+const data = useKeepPrevious(rawData)
 const products = computed(() => sortProductsBySignal(data.value?.items ?? []))
 const filter = ref('all')
 const filters = [{ value: 'all', label: '全部' }, { value: 'watching', label: '追踪中' }, { value: 'archived', label: '已归档' }]
@@ -48,16 +51,38 @@ useVisibleRefresh(() => refresh({ dedupe: 'defer' }), () => status.value !== 'pe
     <SectionNav />
     <div class="mb-6 mt-2 flex flex-wrap items-end justify-between gap-4">
       <h1 class="wall-surface text-2xl sm:text-3xl font-bold tracking-tight text-ink">商品追踪<span v-if="products.length" class="num ml-2 text-lg font-medium text-muted"><span class="sr-only">，共 </span>{{ products.length }}<span class="sr-only"> 件</span></span></h1>
-      <div class="flex gap-1 rounded-xl border border-line bg-card p-1" aria-label="商品状态筛选">
-        <button v-for="item in filters" :key="item.value" type="button" class="min-h-11 cursor-pointer rounded-lg px-3 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-brand" :aria-pressed="filter === item.value" :class="filter === item.value ? 'bg-brand-soft font-semibold text-brand-ink' : 'text-muted hover:bg-chip'" @click="filter = item.value">{{ item.label }}</button>
-      </div>
+      <LayoutGroup id="products-status-filter">
+        <div class="flex gap-1 rounded-xl border border-line bg-card p-1" aria-label="商品状态筛选">
+          <button
+            v-for="item in filters"
+            :key="item.value"
+            type="button"
+            class="relative isolate min-h-11 cursor-pointer rounded-lg px-3 text-sm transition-colors focus-visible:outline-2 focus-visible:outline-brand"
+            :aria-pressed="filter === item.value"
+            :class="filter === item.value ? 'font-semibold text-brand-ink' : 'text-muted hover:bg-chip hover:text-ink'"
+            @click="filter = item.value"
+          >
+            <motion.span
+              v-if="filter === item.value"
+              layout-id="products-status-pill"
+              :transition="SPRING_PILL"
+              class="pointer-events-none absolute inset-0 rounded-lg bg-brand-soft"
+              aria-hidden="true"
+            />
+            <span class="relative z-10">{{ item.label }}</span>
+          </button>
+        </div>
+      </LayoutGroup>
     </div>
 
-    <section v-if="status === 'pending' && !data" class="panel px-4 py-10 text-center text-sm text-muted">
-      加载中…
-    </section>
-    <section v-else-if="error" role="alert" class="panel px-4 py-10 text-center text-sm text-amber-700 dark:text-amber-300">商品暂时加载失败。<button type="button" class="ml-1 underline" @click="refresh()">重新加载</button></section>
-    <div v-else-if="visibleProducts.length" class="grid grid-cols-1 gap-5 sm:auto-rows-fr sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+    <UiSkeleton v-if="status === 'pending' && !data" variant="cards" :rows="8" label="正在加载商品追踪…" />
+    <section v-else-if="error && !data" role="alert" class="panel px-4 py-10 text-center text-sm text-amber-700 dark:text-amber-300">商品暂时加载失败。<button type="button" class="ml-1 underline" @click="refresh()">重新加载</button></section>
+    <div
+      v-else-if="visibleProducts.length"
+      :key="`${scope}-${filter}`"
+      class="sd-reveal grid grid-cols-1 gap-5 transition-opacity duration-200 sm:auto-rows-fr sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+      :class="{ 'opacity-65': status === 'pending' }"
+    >
       <NuxtLink
         v-for="p in visibleProducts"
         :key="p.slug"

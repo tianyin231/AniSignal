@@ -48,7 +48,7 @@ const period = computed(() => {
 const scopeKey = computed(() => (mine.value ? '' : String(route.query.community ?? '')))
 const now = ref(Date.now())
 
-const { data, pending, error, refresh } = await useAsyncData(
+const { data: rawData, pending, error, refresh } = await useAsyncData(
   () => `periodic-reports-${mine.value ? 'mine' : 'pub'}-${scopeKey.value}-${period.value}`,
   (_app, { signal }) => api<ReportsListResp>('/api/reports', {
     query: {
@@ -61,6 +61,7 @@ const { data, pending, error, refresh } = await useAsyncData(
   }),
   { watch: [mine, period, scopeKey] },
 )
+const data = useKeepPrevious(rawData)
 
 const items = computed(() => data.value?.items ?? [])
 const communities = computed(() => data.value?.communities ?? [])
@@ -155,11 +156,14 @@ function setQuery(patch: Record<string, string | undefined>) {
       报告列表加载失败。<button type="button" class="ml-2 font-semibold underline" @click="refresh()">重试</button>
     </UiNotice>
 
-    <div v-else-if="pending && !items.length" class="panel p-8 text-center text-sm text-faint">
-      正在加载周期报告…
-    </div>
+    <UiSkeleton v-else-if="pending && !items.length" variant="reports" :rows="4" label="正在加载周期报告…" />
 
-    <div v-else-if="items.length" class="grid gap-4 md:grid-cols-2">
+    <div
+      v-else-if="items.length"
+      :key="`${mine}-${scopeKey}-${period}`"
+      class="sd-reveal grid gap-4 transition-opacity duration-200 md:grid-cols-2"
+      :class="{ 'opacity-65': pending }"
+    >
       <NuxtLink
         v-for="row in items"
         :key="row.id"

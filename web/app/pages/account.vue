@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { LayoutGroup, motion } from 'motion-v'
 import { ChevronDown, Code2 } from 'lucide-vue-next'
 import { ACCOUNT_CENTER, ACCOUNT_TABS, createAccountCenter, type AccountTab } from '~/composables/useAccountCenter'
 import { loginRoute } from '~/utils/safe-redirect'
+import { SPRING_PILL } from '~/utils/motion'
 
 definePageMeta({ layout: 'account' })
 useSeoMeta({ title: '账号中心 · AniSignal' })
@@ -88,22 +90,32 @@ onBeforeUnmount(center.dispose)
 </script>
 
 <template>
-  <div v-if="user">
-    <AccountHeader @select="selectTab" />
+  <div>
+    <div v-if="user">
+      <AccountHeader @select="selectTab" />
 
-    <nav class="wall-surface mb-5 flex w-fit max-w-full items-center gap-1 overflow-x-auto [scrollbar-width:none]" aria-label="账号中心">
-      <NuxtLink
-        v-for="t in ACCOUNT_TABS"
-        :key="t.key"
-        :to="tabRoute(t.key)"
-        replace
-        class="inline-flex h-9 shrink-0 items-center whitespace-nowrap rounded-full px-3.5 text-sm transition-colors"
-        :class="tab === t.key ? 'bg-ink font-semibold text-card' : 'text-ink-2 hover:bg-chip hover:text-ink'"
-        :aria-current="tab === t.key ? 'page' : undefined"
-      >
-        {{ t.label }}
-      </NuxtLink>
-    </nav>
+      <LayoutGroup id="account-tabs">
+        <nav class="wall-surface mb-5 flex w-fit max-w-full items-center gap-1 overflow-x-auto [scrollbar-width:none]" aria-label="账号中心">
+          <NuxtLink
+            v-for="t in ACCOUNT_TABS"
+            :key="t.key"
+            :to="tabRoute(t.key)"
+            replace
+            class="relative isolate inline-flex h-9 shrink-0 items-center whitespace-nowrap rounded-full px-3.5 text-sm transition-colors"
+            :class="tab === t.key ? 'font-semibold text-card' : 'text-ink-2 hover:bg-chip hover:text-ink'"
+            :aria-current="tab === t.key ? 'page' : undefined"
+          >
+            <motion.span
+              v-if="tab === t.key"
+              layout-id="account-tab-pill"
+              :transition="SPRING_PILL"
+              class="pointer-events-none absolute inset-0 rounded-full bg-ink"
+              aria-hidden="true"
+            />
+            <span class="relative z-10">{{ t.label }}</span>
+          </NuxtLink>
+        </nav>
+      </LayoutGroup>
 
     <div v-if="tab === 'feed'" class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_350px]">
       <AccountFeed class="min-w-0" @add-keyword="focusKeywords" @add-intent="openIntentCreate" />
@@ -145,19 +157,21 @@ onBeforeUnmount(center.dispose)
           </span>
         </button>
 
-        <div v-if="advancedNotifyOpen" id="advanced-notify-grid" class="grid items-start gap-5 lg:grid-cols-2">
-          <div id="webhooks" class="scroll-mt-24">
-            <AccountWebhooks />
-          </div>
-          <div class="space-y-5">
-            <div id="rss" class="scroll-mt-24">
-              <RssSubscribe compact personal />
+        <SmoothCollapse :open="advancedNotifyOpen">
+          <div id="advanced-notify-grid" class="grid items-start gap-5 pt-1 lg:grid-cols-2">
+            <div id="webhooks" class="scroll-mt-24">
+              <AccountWebhooks />
             </div>
-            <div id="mcp" class="scroll-mt-24">
-              <McpConnect compact personal />
+            <div class="space-y-5">
+              <div id="rss" class="scroll-mt-24">
+                <RssSubscribe compact personal />
+              </div>
+              <div id="mcp" class="scroll-mt-24">
+                <McpConnect compact personal />
+              </div>
             </div>
           </div>
-        </div>
+        </SmoothCollapse>
       </section>
     </div>
     <AccountMonitors v-else-if="tab === 'custom'" />
@@ -165,6 +179,7 @@ onBeforeUnmount(center.dispose)
       <AccountProfile />
       <AccountHiddenCommunities />
     </div>
+    </div>
+    <UiSkeleton v-else variant="feed" :rows="4" label="正在确认登录状态…" />
   </div>
-  <p v-else role="status" class="py-24 text-center text-sm text-faint">正在确认登录状态…</p>
 </template>

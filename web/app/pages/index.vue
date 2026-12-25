@@ -166,15 +166,30 @@ const officialLinksRequest = import.meta.server && !aggregate.value ? fetchOffic
 // 服务端首屏等全部数据；客户端切换频道时先渲染结构、各区块随数据到达再填充
 await Promise.all([...requests, officialLinksRequest])
 const { data: rawFeedData, status: feedStatus } = feedRequest
+const { data: rawEventsData } = eventsRequest
+const { data: rawHighlightsData, status: highlightsStatus } = highlightsRequest
+const { data: rawTrendingData } = trendingRequest
+const { data: rawCalendarData } = calendarRequest
+const { data: rawChangesData } = changesRequest
+const { data: rawCodesData } = codesRequest
+const { data: rawPulseData } = pulseRequest
+const { data: rawSourcesData } = sourcesRequest
+
 const feedData = useKeepPrevious(rawFeedData)
-const { data: eventsData } = eventsRequest
-const { data: highlightsData, status: highlightsStatus } = highlightsRequest
-const { data: trendingData } = trendingRequest
-const { data: calendarData } = calendarRequest
-const { data: changesData } = changesRequest
-const { data: codesData } = codesRequest
-const { data: pulseData } = pulseRequest
-const { data: sourcesData } = sourcesRequest
+const eventsData = useKeepPrevious(rawEventsData)
+const highlightsData = useKeepPrevious(rawHighlightsData)
+const trendingData = useKeepPrevious(rawTrendingData)
+const calendarData = useKeepPrevious(rawCalendarData)
+const changesData = useKeepPrevious(rawChangesData)
+const codesData = useKeepPrevious(rawCodesData)
+const pulseData = useKeepPrevious(rawPulseData)
+const sourcesData = useKeepPrevious(rawSourcesData)
+
+// 仅在新列表真正到位后更新 revealKey，确保快加载与缓存切签同样有顺滑入场且不塌陷高度
+const feedRevealKey = ref(`${homeCommunity.value}-${feedTab.value}-${page.value}`)
+watch(rawFeedData, (val) => {
+  if (val != null) feedRevealKey.value = `${homeCommunity.value}-${feedTab.value}-${page.value}`
+})
 
 const featuredHighlights = computed(() => (highlightsData.value?.items ?? []).map(toRawItem))
 const trendingList = computed(() => (trendingData.value?.items ?? []).map(toRawItem))
@@ -309,23 +324,27 @@ onBeforeUnmount(() => {
 
 <template>
   <div>
-    <ChannelHero
-      v-if="!aggregate"
-      :community-key="homeCommunity"
-      :cover="heroCover"
-      :new-count="newCount"
-      :ongoing="ongoingCount"
-      :upcoming="upcomingCount"
-      :latest="latestEvent"
-    />
-    <HomeBriefing
-      v-else
-      :now="referenceTime"
-      :new-count="newCount"
-      :ongoing="ongoingCount"
-      :sources-ok="sourcesOk"
-      :sources-total="enabledSources.length"
-    />
+    <Transition name="sd-view-fade" mode="out-in">
+      <ChannelHero
+        v-if="!aggregate"
+        :key="`hero-${homeCommunity}`"
+        :community-key="homeCommunity"
+        :cover="heroCover"
+        :new-count="newCount"
+        :ongoing="ongoingCount"
+        :upcoming="upcomingCount"
+        :latest="latestEvent"
+      />
+      <HomeBriefing
+        v-else
+        key="hero-all"
+        :now="referenceTime"
+        :new-count="newCount"
+        :ongoing="ongoingCount"
+        :sources-ok="sourcesOk"
+        :sources-total="enabledSources.length"
+      />
+    </Transition>
 
     <VersionOverview v-if="!aggregate" :key="homeCommunity" :game="homeCommunity" :now="referenceTime" />
     <SectionNav>
@@ -397,7 +416,12 @@ onBeforeUnmount(() => {
     />
 
     <div class="mt-10 grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-      <section ref="feedSection" class="panel min-w-0 scroll-mt-28 overflow-hidden md:scroll-mt-20" aria-labelledby="feed-title">
+      <section
+        ref="feedSection"
+        class="panel min-w-0 scroll-mt-28 overflow-hidden md:scroll-mt-20"
+        :class="{ 'sd-loading-strip': feedStatus === 'pending' && feedItems.length > 0 }"
+        aria-labelledby="feed-title"
+      >
         <header class="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-5">
           <h2 id="feed-title" class="text-lg font-bold text-ink">最新 · 最热</h2>
           <LayoutGroup id="home-feed-tabs">
@@ -424,8 +448,13 @@ onBeforeUnmount(() => {
             </div>
           </LayoutGroup>
         </header>
-        <p v-if="feedStatus === 'pending' && !feedItems.length" class="px-4 py-16 text-center text-sm text-muted">加载中…</p>
-        <div v-else :class="{ 'opacity-60 transition-opacity': feedStatus === 'pending' }">
+        <UiSkeleton v-if="feedStatus === 'pending' && !feedItems.length" variant="feed" :rows="6" label="正在加载动态…" />
+        <div
+          v-else
+          :key="feedRevealKey"
+          class="sd-reveal transition-opacity duration-200"
+          :class="{ 'opacity-65': feedStatus === 'pending' }"
+        >
           <RawFeedRow v-for="row in feedItems" :key="row.id" :item="row" :show-community="aggregate" />
           <div v-if="!feedItems.length" class="px-4 py-16 text-center text-sm text-muted">
             <template v-if="!enabledSources.length && sourcesRequest.status.value !== 'pending'">

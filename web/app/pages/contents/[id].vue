@@ -435,20 +435,22 @@ useSeoMeta({
         </section>
       </aside>
     </div>
-  </div>
 
-  <!-- 图片灯箱 -->
-  <div v-if="lightboxUrl" class="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm sm:p-6" @click.self="lightboxIndex = null">
-    <button v-if="d.media.length > 1" type="button" aria-label="上一张" class="absolute left-3 top-1/2 grid size-10 -translate-y-1/2 place-items-center rounded-full bg-white/15 text-white backdrop-blur transition-colors hover:bg-white/30 sm:left-6" @click.stop="stepLightbox(-1)">
-      <ChevronLeft :size="20" />
-    </button>
-    <img :src="lightboxUrl" referrerpolicy="no-referrer" class="max-h-[85vh] max-w-[88vw] rounded-xl object-contain shadow-2xl" alt="媒体预览">
-    <button v-if="d.media.length > 1" type="button" aria-label="下一张" class="absolute right-3 top-1/2 grid size-10 -translate-y-1/2 place-items-center rounded-full bg-white/15 text-white backdrop-blur transition-colors hover:bg-white/30 sm:right-6" @click.stop="stepLightbox(1)">
-      <ChevronRight :size="20" />
-    </button>
-    <div class="absolute right-5 top-5 flex items-center gap-2">
-      <span v-if="d.media.length > 1 && lightboxIndex !== null" class="mono rounded-full bg-white/15 px-3 py-1.5 text-xs text-white backdrop-blur">{{ lightboxIndex + 1 }} / {{ d.media.length }}</span>
-      <button type="button" class="rounded-full bg-white/15 px-3.5 py-1.5 text-sm text-white backdrop-blur transition-colors hover:bg-white/30" @click.stop="lightboxIndex = null">关闭 ✕</button>
-    </div>
+    <!-- 图片灯箱（Teleport 至 body 保持页面单根节点并避开局部层叠上下文） -->
+    <Teleport to="body">
+      <div v-if="lightboxUrl" class="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm sm:p-6" @click.self="lightboxIndex = null">
+        <button v-if="d.media.length > 1" type="button" aria-label="上一张" class="absolute left-3 top-1/2 grid size-10 -translate-y-1/2 place-items-center rounded-full bg-white/15 text-white backdrop-blur transition-colors hover:bg-white/30 sm:left-6" @click.stop="stepLightbox(-1)">
+          <ChevronLeft :size="20" />
+        </button>
+        <img :src="lightboxUrl" referrerpolicy="no-referrer" class="max-h-[85vh] max-w-[88vw] rounded-xl object-contain shadow-2xl" alt="媒体预览">
+        <button v-if="d.media.length > 1" type="button" aria-label="下一张" class="absolute right-3 top-1/2 grid size-10 -translate-y-1/2 place-items-center rounded-full bg-white/15 text-white backdrop-blur transition-colors hover:bg-white/30 sm:right-6" @click.stop="stepLightbox(1)">
+          <ChevronRight :size="20" />
+        </button>
+        <div class="absolute right-5 top-5 flex items-center gap-2">
+          <span v-if="d.media.length > 1 && lightboxIndex !== null" class="mono rounded-full bg-white/15 px-3 py-1.5 text-xs text-white backdrop-blur">{{ lightboxIndex + 1 }} / {{ d.media.length }}</span>
+          <button type="button" class="rounded-full bg-white/15 px-3.5 py-1.5 text-sm text-white backdrop-blur transition-colors hover:bg-white/30" @click.stop="lightboxIndex = null">关闭 ✕</button>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>

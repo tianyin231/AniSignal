@@ -25,7 +25,7 @@ function communityBadge(community?: string) {
       <h1 class="text-2xl font-bold text-ink">来源健康</h1>
     </section>
 
-    <section v-if="status === 'pending'" class="panel px-4 py-10 text-center text-sm text-muted">加载中…</section>
+    <UiSkeleton v-if="status === 'pending'" variant="table" :rows="10" label="正在加载来源健康…" />
     <section v-else-if="error" role="alert" class="panel px-4 py-10 text-center text-sm text-warn">来源暂时加载失败。<button type="button" class="ml-1 underline" @click="refresh()">重新加载</button></section>
     <section v-else class="panel overflow-x-auto">
       <table class="w-full min-w-[720px] text-left text-[13px]">
