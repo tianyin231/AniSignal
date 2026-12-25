@@ -27,7 +27,7 @@ const rows = computed(() =>
 </script>
 
 <template>
-  <section v-if="rows.length" class="panel-bleed px-4 pb-2 pt-3.5 md:px-5 md:pt-4" aria-labelledby="events-card-title">
+  <section v-if="rows.length" class="panel px-3.5 pb-2 pt-3 md:px-5 md:pt-4" aria-labelledby="events-card-title">
     <header class="flex items-center justify-between">
       <h2 id="events-card-title" class="text-base font-bold text-ink">聚合事件</h2>
       <NuxtLink :to="moreTo" class="link text-[13px]">全部事件</NuxtLink>

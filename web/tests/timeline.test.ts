@@ -125,7 +125,7 @@ test('甘特时间轴：跨月刻度、现在竖线、非重叠轨道排布与�
   assert.equal(hsrBar.status, 'upcoming')
 })
 
-test('甘特时间轴：同日密集单点事件按阈值聚合，压缩空白轨道且保持总数准确', () => {
+test('甘特时间轴：同日密集单点事件按阈值聚合（不产生 +1 项），短时区间转点胶囊且轨道零重叠', () => {
   const now = Date.parse('2026-11-01T04:00:00Z')
   const model = buildTimeline({
     startDay: '2026-10-29',
@@ -134,23 +134,46 @@ test('甘特时间轴：同日密集单点事件按阈值聚合，压缩空白�
     timeZone: 'Asia/Shanghai',
     clusterPointThreshold: 2,
     entries: [
+      // 11-02 有 5 条单点 -> 保留 2 条 + 聚合 3 条（>= 2）
       entry(1, '2026-11-02T02:00:00', null, { kind: 'activity' }),
       entry(2, '2026-11-02T03:00:00', null, { kind: 'activity' }),
       entry(3, '2026-11-02T04:00:00', null, { kind: 'activity' }),
       entry(4, '2026-11-02T05:00:00', null, { kind: 'deadline' }),
       entry(5, '2026-11-02T06:00:00', null, { kind: 'broadcast' }),
+      // 11-05 只有 3 条单点（超出 1 条） -> 不应折叠成 "+1 项"，全部直接展开
+      entry(6, '2026-11-05T02:00:00', null, { kind: 'activity' }),
+      entry(7, '2026-11-05T03:00:00', null, { kind: 'activity' }),
+      entry(8, '2026-11-05T04:00:00', null, { kind: 'activity' }),
+      // 4 小时短直播 -> 转为可读点胶囊（不渲染单字切片）
+      entry(9, '2026-11-01T08:00:00', '2026-11-01T12:00:00', { kind: 'broadcast' }),
     ],
   })
 
-  assert.equal(model.totalBars, 5)
+  assert.equal(model.totalBars, 9)
   const lane = model.lanes[0]!
-  assert.equal(lane.totalCount, 5)
-  assert.equal(lane.bars.length, 3)
-  assert.equal(lane.trackCount, 3)
-  const cluster = lane.bars.find(b => b.clusterEntries)
-  assert.ok(cluster)
-  assert.equal(cluster.clusterDay, '2026-11-02')
-  assert.equal(cluster.clusterEntries!.length, 3)
+  assert.equal(lane.totalCount, 9)
+  const clusters = lane.bars.filter(b => b.clusterEntries)
+  assert.equal(clusters.length, 1)
+  assert.equal(clusters[0]!.clusterDay, '2026-11-02')
+  assert.equal(clusters[0]!.clusterEntries!.length, 3)
+
+  const shortBroadcast = lane.bars.find(b => b.entry.id === 9)!
+  assert.equal(shortBroadcast.isPoint, true)
+  assert.ok(shortBroadcast.maxWidthPct && shortBroadcast.maxWidthPct > 20)
+
+  // 同轨道内任意两条点胶囊在水平占位百分比上必须严格不重叠
+  for (let i = 0; i < lane.bars.length; i++) {
+    for (let j = i + 1; j < lane.bars.length; j++) {
+      const a = lane.bars[i]!
+      const b = lane.bars[j]!
+      if (a.track !== b.track) continue
+      const aStart = a.isPoint && a.alignRight ? a.leftPct - (a.maxWidthPct ?? 0) : a.leftPct
+      const aEnd = a.isPoint ? (a.alignRight ? a.leftPct : a.leftPct + (a.maxWidthPct ?? 0)) : a.leftPct + a.widthPct
+      const bStart = b.isPoint && b.alignRight ? b.leftPct - (b.maxWidthPct ?? 0) : b.leftPct
+      const bEnd = b.isPoint ? (b.alignRight ? b.leftPct : b.leftPct + (b.maxWidthPct ?? 0)) : b.leftPct + b.widthPct
+      assert.ok(aEnd <= bStart || bEnd <= aStart, `track ${a.track} overlap: [${aStart},${aEnd}] vs [${bStart},${bEnd}]`)
+    }
+  }
 })
 
 test('个人打卡状态规范化与登录合并保留本地数据', () => {

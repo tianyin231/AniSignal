@@ -56,7 +56,7 @@ function sourceBadgeClass(tone: 'official' | 'verified' | 'community') {
 </script>
 
 <template>
-  <section v-if="rows.length" id="codes" class="panel-bleed px-4 pb-2 pt-3.5 md:px-5 md:pt-4" aria-labelledby="codes-title">
+  <section v-if="rows.length" id="codes" class="panel px-3.5 pb-2 pt-3 md:px-5 md:pt-4" aria-labelledby="codes-title">
     <div class="flex items-center justify-between gap-2">
       <div class="flex items-baseline gap-2">
         <h2 id="codes-title" class="flex items-center gap-2 text-base font-bold text-ink">

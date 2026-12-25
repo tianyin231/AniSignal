@@ -155,7 +155,7 @@ function isCompleted(entry: CalendarEntry) {
 
 <template>
   <section
-    class="panel-bleed sd-timeline-grid min-w-0 overflow-hidden"
+    class="panel sd-timeline-grid min-w-0 overflow-hidden"
     :class="{ 'sd-loading-strip': loading && model.lanes.length > 0 }"
     aria-label="跨游戏横向活动时间轴"
     :aria-busy="loading"
@@ -569,15 +569,16 @@ function isCompleted(entry: CalendarEntry) {
                     </span>
                   </button>
 
-                  <!-- 同日密集单点聚合胶囊（点击查看该日全部折叠日程） -->
+                  <!-- 同日密集单点聚合胶囊（宽度上限严格匹配排布占位，杜绝横向重叠） -->
                   <button
                     v-else-if="bar.clusterEntries?.length"
                     type="button"
-                    class="group absolute z-[13] flex h-[var(--tl-bar-h)] max-w-[170px] cursor-pointer items-center gap-1 rounded-full border border-brand/40 bg-brand-soft/90 px-2 text-left text-[11px] font-semibold text-brand-ink shadow-2xs transition-all hover:z-20 hover:bg-brand-soft focus-visible:z-25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand sm:max-w-[200px]"
+                    class="group absolute z-[13] flex h-[var(--tl-bar-h)] cursor-pointer items-center gap-1 rounded-full border border-brand/40 bg-brand-soft/90 px-2 text-left text-[11px] font-semibold text-brand-ink shadow-2xs transition-all hover:z-20 hover:bg-brand-soft focus-visible:z-25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
                     :class="bar.alignRight ? '-translate-x-full flex-row-reverse' : ''"
                     :style="{
                       left: `${bar.leftPct}%`,
                       top: `calc(${bar.track} * var(--tl-track-h) + var(--tl-pad-y))`,
+                      maxWidth: bar.maxWidthPct ? `${bar.maxWidthPct}%` : undefined,
                     }"
                     :title="`${formatClusterDay(bar.clusterDay)} 同日其余 ${bar.clusterEntries.length} 项日程，点击查看列表`"
                     @click="emit('select-cluster', { day: bar.clusterDay!, community: lane.community, entries: bar.clusterEntries })"
@@ -586,11 +587,11 @@ function isCompleted(entry: CalendarEntry) {
                     <ChevronRight :size="12" class="shrink-0" aria-hidden="true" />
                   </button>
 
-                  <!-- 节点 / 直播 / 截止点事件 -->
+                  <!-- 节点 / 直播 / 截止点事件（宽度上限严格匹配排布占位，杜绝文字碰撞） -->
                   <button
                     v-else
                     type="button"
-                    class="group absolute z-[13] flex h-[var(--tl-bar-h)] max-w-[175px] cursor-pointer items-center gap-1 rounded-full border bg-card/95 px-1.5 text-left text-[11px] shadow-2xs transition-all hover:z-20 focus-visible:z-25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand sm:max-w-[220px] sm:gap-1.5 sm:px-2"
+                    class="group absolute z-[13] flex h-[var(--tl-bar-h)] cursor-pointer items-center gap-1 rounded-full border bg-card/95 px-1.5 text-left text-[11px] shadow-2xs transition-all hover:z-20 focus-visible:z-25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand sm:gap-1.5 sm:px-2"
                     :class="[
                       bar.alignRight ? '-translate-x-full flex-row-reverse' : '',
                       selectedId === bar.entry.id
@@ -603,6 +604,7 @@ function isCompleted(entry: CalendarEntry) {
                     :style="{
                       left: `${bar.leftPct}%`,
                       top: `calc(${bar.track} * var(--tl-track-h) + var(--tl-pad-y))`,
+                      maxWidth: bar.maxWidthPct ? `${bar.maxWidthPct}%` : undefined,
                     }"
                     :title="barTooltip(bar)"
                     :aria-pressed="selectedId === bar.entry.id"

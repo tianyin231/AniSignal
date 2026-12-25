@@ -72,7 +72,7 @@ const excerpt = computed(() => {
 
 <template>
   <article class="flex border-b border-line-soft last:border-0">
-    <NuxtLink :to="detailTo" :external="Boolean(shareUrl)" :target="shareUrl ? '_blank' : undefined" class="group flex min-w-0 flex-1 gap-3 px-4 py-3.5 transition-colors hover:bg-line-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand sm:gap-4 sm:px-5">
+    <NuxtLink :to="detailTo" :external="Boolean(shareUrl)" :target="shareUrl ? '_blank' : undefined" class="group flex min-w-0 flex-1 gap-3 px-3.5 py-3 transition-colors hover:bg-line-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand sm:gap-4 sm:px-5 sm:py-3.5">
       <div v-if="showCover" class="relative aspect-video w-24 shrink-0 self-start overflow-hidden rounded-[10px] bg-chip sm:w-40">
         <img
           :src="imageUrl(item.cover, 320)"

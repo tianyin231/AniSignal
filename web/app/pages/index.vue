@@ -425,7 +425,7 @@ onBeforeUnmount(() => {
     <div class="mt-4 grid items-start gap-3 md:mt-6 md:gap-5 lg:mt-10 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:gap-6">
       <section
         ref="feedSection"
-        class="panel-bleed min-w-0 scroll-mt-28 overflow-hidden md:scroll-mt-20"
+        class="panel min-w-0 scroll-mt-28 overflow-hidden md:scroll-mt-20"
         :class="{ 'sd-loading-strip': feedStatus === 'pending' && feedItems.length > 0 }"
         aria-labelledby="feed-title"
       >

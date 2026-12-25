@@ -41,7 +41,7 @@ const all = computed(() =>
       <NuxtLink :to="{ path: '/calendar', query: { community: calendarScope } }" class="link text-[13px]">活动日历</NuxtLink>
     </header>
     <!-- 手机端改为单行横向滑动卡带（每卡 216px 宽，不截断标题也不占 5 行纵向空间）；sm+ 保持网格 -->
-    <div class="rail-scroll -mx-4 flex snap-x snap-proximity gap-2.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:grid sm:grid-cols-3 sm:gap-3 sm:overflow-visible sm:px-0 sm:pb-0 lg:grid-cols-5">
+    <div class="rail-scroll -mx-2.5 flex snap-x snap-proximity gap-2.5 overflow-x-auto px-2.5 pb-1 sm:mx-0 sm:grid sm:grid-cols-3 sm:gap-3 sm:overflow-visible sm:px-0 sm:pb-0 lg:grid-cols-5">
       <NuxtLink
         v-for="(item, idx) in all"
         :key="item.entry.id"

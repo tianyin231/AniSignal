@@ -1,5 +1,5 @@
 <template>
-  <section class="panel-bleed flex items-center justify-between gap-3 px-4 py-3.5 md:p-5">
+  <section class="panel flex items-center justify-between gap-3 px-3.5 py-3 md:p-5">
     <div class="min-w-0">
       <h2 class="text-base font-bold text-ink">邮件早报</h2>
       <p class="mono mt-1 truncate text-xs text-muted">每日 08:00 按关注推送</p>

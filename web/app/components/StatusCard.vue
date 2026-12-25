@@ -80,7 +80,7 @@ const footLine = computed(() => {
   <!-- 当前分区没有追踪商品就整卡隐藏，不留空状态 -->
   <section
     v-if="!(status === 'success' && !products.length)"
-    class="panel-bleed min-w-0 overflow-hidden px-4 py-3.5 md:p-5"
+    class="panel min-w-0 overflow-hidden px-3.5 py-3 md:p-5"
     :class="{ 'sd-loading-strip': status === 'pending' && Boolean(product) }"
   >
     <div class="flex items-center justify-between gap-2">

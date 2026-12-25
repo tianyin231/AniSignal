@@ -27,7 +27,7 @@ const failed = ref<string[]>([])
 </script>
 
 <template>
-  <section v-if="rows.length" class="panel-bleed px-4 pb-2 pt-3.5 md:px-5 md:pt-4" aria-labelledby="trending-title">
+  <section v-if="rows.length" class="panel px-3.5 pb-2 pt-3 md:px-5 md:pt-4" aria-labelledby="trending-title">
     <header class="flex items-center justify-between">
       <h2 id="trending-title" class="flex items-center gap-1.5 text-base font-bold text-ink">
         <Flame :size="17" class="text-hot" aria-hidden="true" />24 小时飙升

@@ -39,7 +39,7 @@ const items = computed(() =>
 </script>
 
 <template>
-  <section class="up-next panel-bleed flex flex-col px-4 pb-1.5 pt-3.5 md:px-5 md:pb-2 md:pt-4" :data-footer="footer" aria-labelledby="up-next-title">
+  <section class="up-next panel flex flex-col px-3.5 pb-1.5 pt-3 md:px-5 md:pb-2 md:pt-4" :data-footer="footer" aria-labelledby="up-next-title">
     <header class="flex items-center justify-between">
       <h2 id="up-next-title" class="text-base font-bold text-ink">即将到来</h2>
       <NuxtLink :to="calendarTo" class="link text-[13px]">月历</NuxtLink>

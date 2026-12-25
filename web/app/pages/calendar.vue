@@ -286,8 +286,10 @@ function resetTimelineToday() {
   timelineOffsetDays.value = 0
 }
 
-// 时间轴未选中具体条时，右侧展示「近期重点」（临期结束 / 近期截止 / 最近开启）
-const timelineHighlights = computed(() => {
+// 时间轴未选中具体条时，右侧/手机清单展示「近期重点」（临期结束 / 近期截止 / 最近开启），支持展开全部
+const highlightsExpanded = ref(false)
+watch(community, () => { highlightsExpanded.value = false })
+const allTimelineHighlights = computed(() => {
   const now = nowMs.value
   return filteredItems.value
     .map((entry) => {
@@ -310,8 +312,10 @@ const timelineHighlights = computed(() => {
     })
     .filter((item): item is NonNullable<typeof item> => item !== null)
     .sort((a, b) => a.rank - b.rank || a.urgentMs - b.urgentMs || a.entry.id - b.entry.id)
-    .slice(0, 10)
 })
+const timelineHighlights = computed(() => (
+  highlightsExpanded.value ? allTimelineHighlights.value : allTimelineHighlights.value.slice(0, 10)
+))
 
 const selectedEntryStatus = computed(() => {
   const entry = selectedTimelineEntry.value
@@ -809,11 +813,11 @@ async function copyIcsUrl() {
 
     <!-- 可用兑换码快捷打卡栏（手机端默认收成一行待领条不占首屏；桌面端常驻展开） -->
     <SmoothCollapse :open="codeRows.length > 0">
-      <section class="panel-bleed mb-2.5 px-4 py-2 md:mb-5 md:px-5 md:py-3" aria-label="可用兑换码">
+      <section class="panel mb-2.5 px-3.5 py-2 md:mb-5 md:px-5 md:py-3" aria-label="可用兑换码">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
-            class="flex min-w-0 flex-1 items-center gap-2 text-left md:pointer-events-none md:flex-initial"
+            class="flex min-w-0 flex-1 items-center gap-2 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50 md:pointer-events-none md:flex-initial"
             :aria-expanded="mobileCodesOpen"
             @click="mobileCodesOpen = !mobileCodesOpen"
           >
@@ -977,7 +981,7 @@ async function copyIcsUrl() {
         <!-- 手机端默认显示重点清单；桌面端（xl+）常驻右侧详情 / 近期重点面板 -->
         <section
           ref="detailsPanel"
-          class="panel-bleed flex min-w-0 scroll-mt-28 flex-col overflow-hidden xl:sticky xl:top-[88px] xl:max-h-[calc(100dvh-112px)]"
+          class="panel flex min-w-0 scroll-mt-28 flex-col overflow-hidden xl:sticky xl:top-[88px] xl:max-h-[calc(100dvh-112px)]"
           :class="mobileTimelineMode === 'agenda' ? 'flex' : 'hidden xl:flex'"
           aria-live="polite"
         >
@@ -1105,46 +1109,49 @@ async function copyIcsUrl() {
         </template>
 
         <template v-else>
-          <header class="shrink-0 border-b border-line px-5 py-4">
+          <header class="shrink-0 border-b border-line px-3.5 py-3 md:px-5 md:py-4">
             <h2 class="text-base font-bold text-ink">近期重点与临期提醒</h2>
-            <p class="mt-1 text-xs text-muted">
+            <p class="mt-0.5 text-xs text-muted md:mt-1">
               <template v-if="status === 'pending' && !rawItems.length">
                 <span class="sd-skeleton inline-block h-3 w-36 rounded align-middle" aria-hidden="true" />
                 <span class="sr-only">正在同步日程…</span>
               </template>
-              <template v-else>{{ `窗口内 ${timelineHighlights.length} 项进行中 / 即将开启 · ${tzInfo.shortLabel}` }}</template>
+              <template v-else>{{ `窗口内 ${allTimelineHighlights.length} 项进行中 / 即将开启 · ${tzInfo.shortLabel}` }}</template>
             </p>
           </header>
           <div class="min-h-0 overflow-y-auto divide-y divide-line-soft">
             <UiSkeleton v-if="status === 'pending' && !rawItems.length" variant="agenda" :rows="4" label="正在加载日程…" />
-            <p v-else-if="!timelineHighlights.length" class="px-5 py-10 text-sm text-muted">当前筛选窗口内暂无进行中或即将开始的日程。</p>
+            <p v-else-if="!timelineHighlights.length" class="px-4 py-10 text-sm text-muted md:px-5">当前筛选窗口内暂无进行中或即将开始的日程。</p>
             <article
               v-for="item in timelineHighlights"
               :key="item.entry.id"
-              class="px-5 py-3.5 transition-colors hover:bg-chip/30"
+              class="px-3.5 py-2.5 transition-colors hover:bg-chip/30 md:px-5 md:py-3.5"
               :class="{ 'opacity-55': item.completed }"
             >
-              <div class="mb-1.5 flex items-center gap-2 text-[11px] text-muted">
-                <span v-if="communityMeta(item.entry.community)" class="rounded px-1.5 py-0.5 font-semibold" :class="itemColor(item.entry)">
-                  {{ communityMeta(item.entry.community)!.label }}
-                </span>
-                <span>{{ KIND_LABELS[item.entry.kind] ?? '活动' }}</span>
-                <span class="ml-auto font-semibold tabular-nums" :class="item.endingSoon && !item.completed ? 'text-hot' : 'text-ink-2'">
-                  {{ item.badge }}
-                </span>
-              </div>
-              <div class="flex items-start gap-2">
+              <div class="flex items-start gap-2.5">
+                <div class="min-w-0 flex-1">
+                  <div class="mb-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted">
+                    <span v-if="community === 'all' && communityMeta(item.entry.community)" class="rounded px-1.5 py-0.5 font-semibold" :class="itemColor(item.entry)">
+                      {{ communityMeta(item.entry.community)!.label }}
+                    </span>
+                    <span class="font-medium text-ink-2">{{ KIND_LABELS[item.entry.kind] ?? '活动' }}</span>
+                    <span class="font-semibold tabular-nums" :class="item.endingSoon && !item.completed ? 'text-hot' : 'text-ink-2'">
+                      {{ item.badge }}
+                    </span>
+                    <span class="mono text-faint">{{ timeRange(item.entry) }}</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="block w-full text-left text-sm font-semibold leading-snug text-ink hover:text-brand-ink"
+                    :class="{ 'line-through': item.completed }"
+                    @click="selectTimelineEntry(item.entry)"
+                  >
+                    {{ displayTitle(item.entry) }}
+                  </button>
+                </div>
                 <button
                   type="button"
-                  class="min-w-0 flex-1 text-left text-sm font-semibold leading-snug text-ink hover:text-brand-ink"
-                  :class="{ 'line-through': item.completed }"
-                  @click="selectTimelineEntry(item.entry)"
-                >
-                  {{ displayTitle(item.entry) }}
-                </button>
-                <button
-                  type="button"
-                  class="grid size-8 shrink-0 place-items-center rounded-full border transition-colors"
+                  class="mt-0.5 grid size-8 shrink-0 place-items-center rounded-full border transition-colors"
                   :class="item.completed
                     ? 'border-ok/40 bg-ok/10 text-ok'
                     : 'border-line text-muted hover:border-brand/40 hover:bg-chip hover:text-ink'"
@@ -1156,8 +1163,15 @@ async function copyIcsUrl() {
                   <Circle v-else :size="15" aria-hidden="true" />
                 </button>
               </div>
-              <p class="mt-1 text-[11px] tabular-nums text-muted">{{ timeRange(item.entry) }}</p>
             </article>
+            <button
+              v-if="allTimelineHighlights.length > 10"
+              type="button"
+              class="w-full py-2.5 text-center text-xs font-medium text-brand-ink transition-colors hover:bg-chip/40"
+              @click="highlightsExpanded = !highlightsExpanded"
+            >
+              {{ highlightsExpanded ? '收起部分日程' : `展开全部 ${allTimelineHighlights.length} 项进行中 / 即将开启` }}
+            </button>
           </div>
         </template>
       </section>
@@ -1171,15 +1185,15 @@ async function copyIcsUrl() {
         :class="{ 'opacity-65': status === 'pending' && rawItems.length > 0 }"
       >
       <section class="panel min-w-0 overflow-hidden" :aria-label="`${monthLabel}月历`" :aria-busy="status === 'pending'">
-        <div class="flex items-center justify-between gap-2 px-3 py-3 sm:px-5">
-          <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <h2 class="num text-xl font-bold text-ink">{{ monthLabel }}</h2>
-            <span class="rounded-md bg-chip px-1.5 py-0.5 text-[11px] font-medium text-muted">{{ tzInfo.shortLabel }}</span>
+        <div class="flex items-center justify-between gap-2 px-3 py-2.5 sm:px-5 sm:py-3">
+          <div class="flex min-w-0 items-baseline gap-2">
+            <h2 class="num whitespace-nowrap text-lg font-bold text-ink sm:text-xl">{{ monthLabel }}</h2>
+            <span class="shrink-0 whitespace-nowrap rounded-md bg-chip px-1.5 py-0.5 text-[10px] font-medium text-muted sm:text-[11px]">{{ tzInfo.shortLabel }}</span>
           </div>
           <nav aria-label="月份切换" class="flex shrink-0 items-center gap-0.5">
-            <button type="button" class="grid size-11 place-items-center rounded-[10px] text-ink-2 transition-colors hover:bg-chip" aria-label="上个月" :disabled="month === '1900-01'" @click="changeMonth(-1)"><ChevronLeft :size="18" aria-hidden="true" /></button>
-            <button type="button" class="h-11 rounded-[10px] px-2.5 text-[13px] text-ink-2 transition-colors hover:bg-chip" @click="goToToday">今天</button>
-            <button type="button" class="grid size-11 place-items-center rounded-[10px] text-ink-2 transition-colors hover:bg-chip" aria-label="下个月" :disabled="month === '2199-12'" @click="changeMonth(1)"><ChevronRight :size="18" aria-hidden="true" /></button>
+            <button type="button" class="grid size-9 place-items-center rounded-[10px] text-ink-2 transition-colors hover:bg-chip sm:size-11" aria-label="上个月" :disabled="month === '1900-01'" @click="changeMonth(-1)"><ChevronLeft :size="18" aria-hidden="true" /></button>
+            <button type="button" class="h-9 rounded-[10px] px-2 text-xs text-ink-2 transition-colors hover:bg-chip sm:h-11 sm:px-2.5 sm:text-[13px]" @click="goToToday">今天</button>
+            <button type="button" class="grid size-9 place-items-center rounded-[10px] text-ink-2 transition-colors hover:bg-chip sm:size-11" aria-label="下个月" :disabled="month === '2199-12'" @click="changeMonth(1)"><ChevronRight :size="18" aria-hidden="true" /></button>
           </nav>
         </div>
         <p v-if="error" role="alert" class="border-t border-line px-4 py-3 text-sm text-muted">
@@ -1230,8 +1244,8 @@ async function copyIcsUrl() {
         </table>
       </section>
 
-      <section ref="detailsPanel" class="panel-bleed flex min-w-0 scroll-mt-28 flex-col overflow-hidden xl:sticky xl:top-[88px] xl:max-h-[calc(100dvh-112px)]" aria-labelledby="selected-date-title">
-        <header class="shrink-0 border-b border-line px-4 py-3.5 md:px-5 md:py-4" aria-live="polite">
+      <section ref="detailsPanel" class="panel flex min-w-0 scroll-mt-28 flex-col overflow-hidden xl:sticky xl:top-[88px] xl:max-h-[calc(100dvh-112px)]" aria-labelledby="selected-date-title">
+        <header class="shrink-0 border-b border-line px-3.5 py-3 md:px-5 md:py-4" aria-live="polite">
           <h2 id="selected-date-title" class="text-lg font-bold text-ink">{{ selectedLabel }}</h2>
           <p class="mt-1 text-xs text-muted">
             <template v-if="status === 'pending' && !rawItems.length">

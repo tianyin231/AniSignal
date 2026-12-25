@@ -36,6 +36,8 @@ export interface TimelineBar {
   clippedLeft: boolean
   clippedRight: boolean
   isPoint: boolean
+  /** 点事件与聚合胶囊的最大百分比宽度（与排布防碰撞占位严格一致，杜绝文字重叠）。 */
+  maxWidthPct?: number
   /** 当点事件靠近右边界时，把文字标签放在节点左侧避免裁切。 */
   alignRight: boolean
   status: 'ongoing' | 'upcoming' | 'ended'
@@ -147,19 +149,23 @@ export function buildTimeline(options: BuildTimelineOptions): TimelineModel {
     ? Math.max(0, Math.min(100, ((now - windowStartMs) / windowSpanMs) * 100))
     : null
 
-  // 点事件（直播/截止/未知结束）的文字标签预留视觉宽度，用于同泳道防重叠排布
-  const pointFootprintPct = Math.min(28, Math.max(10, (100 / safeDays) * 3.2))
+  // 点事件（直播/截止/短时活动）的视觉最大宽度（百分比），与渲染层 max-width 严格同步以保证零重叠
+  const pointFootprintPct = safeDays <= 14 ? 32 : Math.min(26, Math.max(18, (100 / safeDays) * 6.8))
   const minBarWidthPct = Math.max(1.8, (100 / safeDays) * 0.45)
+  // 跨度 <= 12 小时的短区间（如 4 小时直播、停服维护）在多日轴上只占十几像素，转为可读点胶囊避免显示单字切片
+  const SHORT_INTERVAL_MS = 12 * 3_600_000
 
   const grouped = new Map<string, Omit<TimelineBar, 'track'>[]>()
 
   for (const entry of entries) {
     const bounds = effectiveScheduleBounds(entry, timeZone)
     if (!bounds) continue
-    const { startMs, isPoint } = bounds
+    const { startMs } = bounds
     const endMs = bounds.endMs ?? startMs
+    const isShortInterval = !bounds.isPoint && (endMs - startMs) <= SHORT_INTERVAL_MS
+    const isPoint = bounds.isPoint || isShortInterval
 
-    if (isPoint) {
+    if (bounds.isPoint) {
       if (startMs < windowStartMs || startMs > windowEndMs) continue
     } else {
       if (endMs <= windowStartMs || startMs >= windowEndMs) continue
@@ -182,9 +188,14 @@ export function buildTimeline(options: BuildTimelineOptions): TimelineModel {
         const rem = startMs - now
         endingSoon = entry.kind === 'deadline' && rem < ENDING_SOON_MS
         badgeText = entry.kind === 'deadline' ? `${fmtRemaining(rem)}后截止` : `${fmtRemaining(rem)}后`
+      } else if (isShortInterval && now < endMs) {
+        status = 'ongoing'
+        const rem = endMs - now
+        endingSoon = rem < ENDING_SOON_MS
+        badgeText = `剩 ${fmtRemaining(rem)}`
       } else {
         status = 'ended'
-        badgeText = entry.kind === 'deadline' ? '已截止' : '已开启'
+        badgeText = entry.kind === 'deadline' ? '已截止' : isShortInterval ? '已结束' : '已开启'
       }
     } else {
       const clampedStart = Math.max(startMs, windowStartMs)
@@ -211,7 +222,7 @@ export function buildTimeline(options: BuildTimelineOptions): TimelineModel {
       }
     }
 
-    const alignRight = isPoint && leftPct > 76
+    const alignRight = isPoint && leftPct > (100 - pointFootprintPct - 1)
     const community = entry.community || 'other'
     let list = grouped.get(community)
     if (!list) {
@@ -225,6 +236,7 @@ export function buildTimeline(options: BuildTimelineOptions): TimelineModel {
       clippedLeft,
       clippedRight,
       isPoint,
+      maxWidthPct: isPoint ? Math.max(12, pointFootprintPct - 1) : undefined,
       alignRight,
       status,
       endingSoon,
@@ -261,11 +273,10 @@ export function buildTimeline(options: BuildTimelineOptions): TimelineModel {
       || a.entry.id - b.entry.id,
     )
 
-    // 同日密集点事件（如版本发布日十几条同日公告）按阈值聚合成 1 枚同日胶囊，消除大片空白行
+    // 同日密集点事件：仅当超出数量 >= 2 时才聚合成 1 枚同日胶囊，绝不产生无意义的「+1 项」行
     let barsToPlace = rawBars
     if (clusterPointThreshold > 0) {
-      const dayPointCount = new Map<string, number>()
-      const overflowByDay = new Map<string, Omit<TimelineBar, 'track'>[]>()
+      const pointsByDay = new Map<string, Omit<TimelineBar, 'track'>[]>()
       const kept: Omit<TimelineBar, 'track'>[] = []
 
       for (const bar of rawBars) {
@@ -274,36 +285,44 @@ export function buildTimeline(options: BuildTimelineOptions): TimelineModel {
           continue
         }
         const dayKey = dayInZone(bar.entry.start_at, timeZone)
-        const count = dayPointCount.get(dayKey) ?? 0
-        if (count < clusterPointThreshold) {
-          dayPointCount.set(dayKey, count + 1)
-          kept.push(bar)
-        } else {
-          let bucket = overflowByDay.get(dayKey)
-          if (!bucket) {
-            bucket = []
-            overflowByDay.set(dayKey, bucket)
-          }
-          bucket.push(bar)
+        let bucket = pointsByDay.get(dayKey)
+        if (!bucket) {
+          bucket = []
+          pointsByDay.set(dayKey, bucket)
         }
+        bucket.push(bar)
       }
 
-      for (const [dayKey, overflow] of overflowByDay.entries()) {
-        const anchor = overflow[0]!
-        kept.push({
-          ...anchor,
-          endingSoon: overflow.some(b => b.endingSoon),
-          badgeText: '',
-          clusterDay: dayKey,
-          clusterEntries: overflow.map(b => b.entry),
-        })
+      for (const [dayKey, dayPoints] of pointsByDay.entries()) {
+        if (dayPoints.length >= clusterPointThreshold + 2) {
+          kept.push(...dayPoints.slice(0, clusterPointThreshold))
+          const overflow = dayPoints.slice(clusterPointThreshold)
+          const anchor = overflow[0]!
+          kept.push({
+            ...anchor,
+            endingSoon: overflow.some(b => b.endingSoon),
+            badgeText: '',
+            clusterDay: dayKey,
+            clusterEntries: overflow.map(b => b.entry),
+          })
+        } else {
+          kept.push(...dayPoints)
+        }
       }
+      // 聚类后重排保持顶部优先展示临期与进行中日程
+      kept.sort((a, b) =>
+        (a.clusterEntries ? 4 : priorityRank(a)) - (b.clusterEntries ? 4 : priorityRank(b))
+        || a.leftPct - b.leftPct
+        || Number(a.isPoint) - Number(b.isPoint)
+        || b.widthPct - a.widthPct
+        || a.entry.id - b.entry.id,
+      )
       barsToPlace = kept
     }
 
-    const trackEnds: number[] = []
+    const trackSpans: Array<Array<[number, number]>> = []
     const placed: TimelineBar[] = []
-    const GAP_PCT = 0.7
+    const GAP_PCT = 1.0
 
     for (const bar of barsToPlace) {
       const spanStart = bar.isPoint && bar.alignRight
@@ -314,16 +333,17 @@ export function buildTimeline(options: BuildTimelineOptions): TimelineModel {
         : Math.min(100, bar.leftPct + bar.widthPct)
 
       let track = -1
-      for (let t = 0; t < trackEnds.length; t++) {
-        if (trackEnds[t]! + GAP_PCT <= spanStart) {
+      for (let t = 0; t < trackSpans.length; t++) {
+        const collides = trackSpans[t]!.some(([s, e]) => spanStart < e + GAP_PCT && spanEnd + GAP_PCT > s)
+        if (!collides) {
           track = t
-          trackEnds[t] = spanEnd
+          trackSpans[t]!.push([spanStart, spanEnd])
           break
         }
       }
       if (track === -1) {
-        track = trackEnds.length
-        trackEnds.push(spanEnd)
+        track = trackSpans.length
+        trackSpans.push([[spanStart, spanEnd]])
       }
       placed.push({ ...bar, track })
     }
@@ -331,7 +351,7 @@ export function buildTimeline(options: BuildTimelineOptions): TimelineModel {
     lanes.push({
       community,
       bars: placed,
-      trackCount: Math.max(1, trackEnds.length),
+      trackCount: Math.max(1, trackSpans.length),
       totalCount: rawBars.length,
     })
     totalBars += rawBars.length
