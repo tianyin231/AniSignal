@@ -768,8 +768,6 @@ async def _store_matches(
     session: AsyncSession,
     intent: UserIntent,
     items: list[dict],
-    *,
-    mark_notified: bool = False,
 ) -> list[tuple[UserIntentMatch, dict]]:
     """幂等写入命中记录并返回本轮新写入的 (match, card) 列表。"""
     if not items:
@@ -798,7 +796,7 @@ async def _store_matches(
             evidence_quote=item.get("evidence_quote"),
             matched_by=item.get("matched_by") or "ai",
             dismissed=False,
-            notified_at=now_dt if mark_notified else None,
+            notified_at=None,
             created_at=now_dt,
         )
         session.add(row)
@@ -817,7 +815,7 @@ async def backfill_intent_matches(
     hours: int = 24,
     chat_fn=None,
 ) -> int:
-    """新建意图时静默回填近 24 小时强命中（不触发推送），让首屏关注流立即可见内容。"""
+    """新建意图时静默回填近 24 小时强命中（不触发推送，不写入 notified_at 占用首日推送配额）。"""
     compiled = normalize_compiled_spec(intent.compiled_spec, fallback_prompt=intent.prompt)
     prefs = user.feed_preferences or {}
     cards = await load_intent_candidate_cards(
@@ -842,7 +840,9 @@ async def backfill_intent_matches(
         max_llm_cards=20,
         chat_fn=chat_fn,
     )
-    created = await _store_matches(session, intent, [*strong[:10], *weak[:5]], mark_notified=True)
+    # cursor_content_id 已对齐到创建时的最新内容且 _store_matches 幂等去重，
+    # 历史回填不写 notified_at，避免计入当天 daily_push_limit 导致首日新消息无法推送。
+    created = await _store_matches(session, intent, [*strong[:10], *weak[:5]])
     if any(m.verdict == "strong" for m, _ in created):
         intent.last_matched_at = utcnow()
     intent.last_evaluated_at = utcnow()

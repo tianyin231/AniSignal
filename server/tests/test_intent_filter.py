@@ -492,6 +492,165 @@ async def test_intent_sweep_advances_cursor_and_dispatches_email_and_webhook(ses
     assert stats_again["emails"] == 0
 
 
+@pytest.mark.asyncio
+async def test_backfill_does_not_consume_day1_push_quota(client, session, monkeypatch):
+    """新建意图静默回填 24 小时历史命中不写 notified_at，不占用首日 QQ/邮件/Webhook 推送配额。"""
+    from app.services.bot_clients import create_user_client
+
+    user, headers = await _make_user(session, "day1-quota@example.com", verified=True, notify=True)
+    await _enable_mock_ai(session)
+
+    bot_client, _token = await create_user_client(session, user, "首日配额测试机器人")
+    target = BotTarget(
+        client_id=bot_client.id,
+        name="我的私聊",
+        umo="qq:FriendMessage:88888",
+        enabled=True,
+        managed_by_plugin=True,
+        config={"delivery_mode": "astrbot", "quiet_start": 0, "quiet_end": 0},
+    )
+    wh = UserWebhook(
+        user_id=user.id,
+        name="意图推送通道",
+        provider="generic",
+        url="https://hooks.example.com/day1",
+        events_mode="intents",
+        enabled=True,
+    )
+    session.add_all([target, wh])
+    await session.commit()
+
+    # 先写入 5 条近 24h 历史内容，确保创建时回填数量超过 daily_push_limit=2
+    history_ids = []
+    for idx in range(5):
+        raw = await _seed_content(
+            session,
+            external_id=f"hist-api-price-{idx}",
+            title=f"厂商 {idx} 宣布模型 API 降价公告",
+            text=f"历史降价消息 {idx}。",
+            community="ai",
+            hours_ago=idx + 1,
+        )
+        history_ids.append(raw.id)
+
+    async def fake_backfill_chat(_cfg, _system, _user, **_kwargs):
+        return (
+            json.dumps(
+                {
+                    "results": [
+                        {"id": rid, "match": "strong", "confidence": 92, "reason": "历史 API 降价", "quote": "API 降价"}
+                        for rid in history_ids
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            {"prompt_tokens": 120, "completion_tokens": 60},
+        )
+
+    monkeypatch.setattr("app.services.ai.chat", fake_backfill_chat)
+
+    create_resp = await client.post(
+        "/api/account/intents",
+        headers=headers,
+        json={
+            "name": "首日限额测试",
+            "prompt": "关注模型 API 降价通知",
+            "communities": ["ai"],
+            "compiled_spec": {
+                "summary": "API 降价",
+                "recall_mode": "broad",
+                "recall_terms": ["API", "降价"],
+                "exclude_terms": [],
+                "positive_criteria": ["API 降价"],
+                "negative_criteria": [],
+                "compiled_with_ai": True,
+            },
+            "push_enabled": True,
+            "bot_target_ids": [target.id],
+            "daily_push_limit": 2,
+            "backfill_24h": True,
+        },
+    )
+    assert create_resp.status_code == 201
+    intent_id = create_resp.json()["id"]
+    assert create_resp.json()["match_count_7d"] == 5
+
+    # 回填的 5 条记录均应保留 notified_at=None，不计入当日已推配额
+    backfilled_rows = list(
+        await session.scalars(select(UserIntentMatch).where(UserIntentMatch.intent_id == intent_id))
+    )
+    assert len(backfilled_rows) == 5
+    assert all(row.notified_at is None for row in backfilled_rows)
+
+    # 同一天新入库 2 条消息，应当完整享有 daily_push_limit=2 的全部渠道推送额度
+    new_1 = await _seed_content(
+        session, external_id="new-day1-1", title="新厂商 A 宣布主力 API 降价 50%", text="即日起生效", community="ai"
+    )
+    new_2 = await _seed_content(
+        session, external_id="new-day1-2", title="新厂商 B 宣布推理 API 降价 40%", text="即日起生效", community="ai"
+    )
+
+    sent_emails: list[str] = []
+    sent_webhooks: list[dict] = []
+
+    async def fake_send_email(to_email, subject, _body, **_kwargs):
+        sent_emails.append(f"{to_email}:{subject}")
+        return True
+
+    async def fake_send_webhook(_provider, _url, _secret, payload):
+        sent_webhooks.append(payload)
+        return True, 200, None
+
+    monkeypatch.setattr("app.services.intent_filter.send_email", fake_send_email)
+    monkeypatch.setattr("app.services.intent_filter.send_webhook_http", fake_send_webhook)
+
+    async def fake_sweep_chat(_cfg, _system, _user, **_kwargs):
+        return (
+            json.dumps(
+                {
+                    "results": [
+                        {"id": new_1.id, "match": "strong", "confidence": 95, "reason": "新厂商 A API 降价", "quote": "API 降价 50%"},
+                        {"id": new_2.id, "match": "strong", "confidence": 93, "reason": "新厂商 B API 降价", "quote": "API 降价 40%"},
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            {"prompt_tokens": 120, "completion_tokens": 60},
+        )
+
+    stats = await run_intent_evaluation_sweep(session, chat_fn=fake_sweep_chat)
+    assert stats["strong"] == 2
+    assert stats["emails"] == 2
+    assert stats["webhooks"] == 2
+    assert stats["bot"] == 2
+    assert len(sent_emails) == 2
+    assert len(sent_webhooks) == 2
+
+    # 当日第 3 条新消息到达时，daily_push_limit=2 正常生效，只入关注流不再推送
+    new_3 = await _seed_content(
+        session, external_id="new-day1-3", title="新厂商 C 宣布 API 降价 30%", text="即日起生效", community="ai"
+    )
+
+    async def fake_sweep_chat_3(_cfg, _system, _user, **_kwargs):
+        return (
+            json.dumps(
+                {
+                    "results": [
+                        {"id": new_3.id, "match": "strong", "confidence": 91, "reason": "新厂商 C API 降价", "quote": "API 降价 30%"}
+                    ]
+                },
+                ensure_ascii=False,
+            ),
+            {"prompt_tokens": 100, "completion_tokens": 45},
+        )
+
+    stats_3 = await run_intent_evaluation_sweep(session, chat_fn=fake_sweep_chat_3)
+    assert stats_3["strong"] == 1
+    assert stats_3["emails"] == 0
+    assert stats_3["webhooks"] == 0
+    assert stats_3["bot"] == 0
+
+
 def test_intent_sweep_order_compiles_for_mysql():
     """确保轮询查询编译到 MySQL 8.4 方言时不包含 NULLS FIRST/LAST。"""
     from sqlalchemy.dialects import mysql
