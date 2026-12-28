@@ -495,13 +495,13 @@ html[data-wallpaper] .wall-heading::before {
     transform: scale(1.045);
   }
 }
-/* 封面底部渐进虚化：封面自带大字时，叠在上面的标题依然清楚 */
+/* 封面底部渐进虚化：封面自带大字或浅白底时，叠在上面的白字依然清晰可读 */
 .sd-tile-veil {
-  background: linear-gradient(180deg, transparent, rgb(6 10 18 / 0.3) 36%, rgb(6 10 18 / 0.54) 68%, rgb(6 10 18 / 0.66));
+  background: linear-gradient(180deg, transparent, rgb(6 10 18 / 0.44) 34%, rgb(6 10 18 / 0.72) 66%, rgb(6 10 18 / 0.86));
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
-  -webkit-mask-image: linear-gradient(180deg, transparent, #000 52%);
-  mask-image: linear-gradient(180deg, transparent, #000 52%);
+  -webkit-mask-image: linear-gradient(180deg, transparent, #000 44%);
+  mask-image: linear-gradient(180deg, transparent, #000 44%);
 }
 
 /* 可点按元素的统一按压反馈 */

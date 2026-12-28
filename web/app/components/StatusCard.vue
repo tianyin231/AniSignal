@@ -84,20 +84,20 @@ const footLine = computed(() => {
     :class="{ 'sd-loading-strip': status === 'pending' && Boolean(product) }"
   >
     <div class="flex items-center justify-between gap-2">
-      <h2 class="text-[17px] font-bold text-ink">
+      <h2 class="shrink-0 whitespace-nowrap text-[17px] font-bold text-ink">
         <NuxtLink :to="overviewTo" class="inline-flex min-h-11 items-center hover:text-brand-ink xl:min-h-0">履约追踪</NuxtLink>
       </h2>
-      <div class="flex items-center gap-2">
+      <div class="flex min-w-0 items-center gap-1.5">
         <div v-if="products.length > 1" class="flex items-center" role="group" aria-label="切换追踪商品">
-          <button type="button" aria-label="上一件商品" class="grid size-11 shrink-0 place-items-center rounded-lg text-muted transition-colors hover:bg-chip hover:text-ink" @click="stepProduct(-1)">
+          <button type="button" aria-label="上一件商品" class="sd-press grid size-9 shrink-0 place-items-center rounded-lg text-muted transition-colors hover:bg-chip hover:text-ink xl:size-8" @click="stepProduct(-1)">
             <ChevronLeft :size="16" aria-hidden="true" />
           </button>
-          <span class="mono min-w-8 text-center text-xs text-faint" aria-live="polite">{{ productIndex + 1 }}/{{ products.length }}</span>
-          <button type="button" aria-label="下一件商品" class="grid size-11 shrink-0 place-items-center rounded-lg text-muted transition-colors hover:bg-chip hover:text-ink" @click="stepProduct(1)">
+          <span class="mono px-0.5 text-center text-xs text-faint" aria-live="polite">{{ productIndex + 1 }}/{{ products.length }}</span>
+          <button type="button" aria-label="下一件商品" class="sd-press grid size-9 shrink-0 place-items-center rounded-lg text-muted transition-colors hover:bg-chip hover:text-ink xl:size-8" @click="stepProduct(1)">
             <ChevronRight :size="16" aria-hidden="true" />
           </button>
         </div>
-        <NuxtLink :to="overviewTo" class="link inline-flex min-h-11 shrink-0 items-center text-[13px] xl:min-h-0">全部商品</NuxtLink>
+        <NuxtLink :to="overviewTo" class="link inline-flex min-h-11 shrink-0 items-center whitespace-nowrap text-[13px] xl:min-h-0">全部商品</NuxtLink>
       </div>
     </div>
     <p v-if="error" role="alert" class="mt-2 text-[13px] text-amber-700 dark:text-amber-300">履约信号暂时更新失败。<button class="ml-1 underline" type="button" @click="refresh()">重试</button></p>

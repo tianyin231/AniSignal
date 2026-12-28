@@ -98,7 +98,7 @@ const rowCols = computed(() => ({ 1: 'sm:grid-cols-1', 2: 'sm:grid-cols-2', 3: '
             :class="card.lead ? 'h-[46%]' : 'h-[62%]'"
             aria-hidden="true"
           />
-          <div class="p-4" :class="card.lead ? 'lg:p-6' : 'sm:p-3.5 lg:p-4'">
+          <div class="p-4 [text-shadow:0_1px_2px_rgb(0_0_0/0.45)]" :class="card.lead ? 'lg:p-6' : 'sm:p-3.5 lg:p-4'">
             <p class="flex min-w-0 items-center gap-1.5 text-[13px] font-medium text-white/90">
               <template v-if="card.game">
                 <span class="size-[7px] shrink-0 rounded-full" :class="card.dot" aria-hidden="true" />
