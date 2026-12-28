@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { ArrowRight, FileText, Sparkles } from 'lucide-vue-next'
+import { communityClasses } from '~/composables/useGameSection'
 import { REPORT_PERIOD_LABELS } from '~/utils/lexicon'
 import { relativeTime, toTimestamp } from '~/utils/schedule'
+import { hangClass } from '~/utils/text'
 
 interface ReportSummary {
   id: number
@@ -46,7 +48,8 @@ const period = computed(() => {
   return p === 'daily' || p === 'weekly' ? p : ''
 })
 const scopeKey = computed(() => (mine.value ? '' : String(route.query.community ?? '')))
-const now = ref(Date.now())
+const now = useState('reports-reference-time', () => Date.now())
+onMounted(() => { now.value = Date.now() })
 
 const { data: rawData, pending, error, refresh } = await useAsyncData(
   () => `periodic-reports-${mine.value ? 'mine' : 'pub'}-${scopeKey.value}-${period.value}`,
@@ -65,6 +68,25 @@ const data = useKeepPrevious(rawData)
 
 const items = computed(() => data.value?.items ?? [])
 const communities = computed(() => data.value?.communities ?? [])
+
+const SOURCE_OPTIONS = [{ key: 'public', label: '公开分区' }, { key: 'mine', label: '我的定制报告' }]
+const sourceModel = computed({
+  get: () => (mine.value ? 'mine' : 'public'),
+  set: value => setQuery(value === 'mine' ? { mine: '1', community: undefined } : { mine: undefined }),
+})
+const PERIOD_OPTIONS = [{ key: '', label: '全部周期' }, { key: 'daily', label: '日报' }, { key: 'weekly', label: '周报' }]
+const periodModel = computed({
+  get: () => period.value,
+  set: value => setQuery({ period: value || undefined }),
+})
+const communityOptions = computed(() => [
+  { key: '', label: '全部分区' },
+  ...communities.value.map(c => ({ key: c.key, label: c.label, dot: communityClasses(c.color).dot })),
+])
+const communityModel = computed({
+  get: () => scopeKey.value,
+  set: value => setQuery({ community: value || undefined }),
+})
 
 function setQuery(patch: Record<string, string | undefined>) {
   const next: Record<string, string> = {}
@@ -86,71 +108,22 @@ function setQuery(patch: Record<string, string | undefined>) {
     <section class="flex flex-wrap items-end justify-between gap-4">
       <div class="wall-heading">
         <p class="mono mb-1 text-xs tracking-wide text-muted">PERIODIC REPORTS</p>
-        <h1 class="text-[26px] font-bold leading-tight text-ink sm:text-[30px]">周期报告</h1>
+        <h1 class="sd-page-title">周期报告</h1>
         <p class="mt-1.5 max-w-2xl text-sm leading-relaxed text-muted">按日或按周归档分区与定制监控的重点动态，支持邮件与 Webhook 定时送达。</p>
       </div>
       <NuxtLink
         to="/account?tab=notify#periodic-reports"
-        class="btn-primary inline-flex h-10 shrink-0 items-center gap-1.5 px-4 text-sm"
+        class="btn-primary sd-press inline-flex h-10 shrink-0 items-center gap-1.5 !rounded-xl px-4 text-sm"
       >
         配置定时推送 <ArrowRight :size="15" aria-hidden="true" />
       </NuxtLink>
     </section>
 
-    <div class="wall-surface flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-card/85 p-3">
-      <div v-if="user" class="inline-flex rounded-xl bg-chip p-0.5 text-xs font-medium">
-        <button
-          type="button"
-          class="h-8 rounded-[10px] px-3 transition-colors"
-          :class="!mine ? 'bg-card font-semibold text-ink shadow-xs' : 'text-muted hover:text-ink'"
-          @click="setQuery({ mine: undefined })"
-        >
-          公开分区
-        </button>
-        <button
-          type="button"
-          class="h-8 rounded-[10px] px-3 transition-colors"
-          :class="mine ? 'bg-card font-semibold text-ink shadow-xs' : 'text-muted hover:text-ink'"
-          @click="setQuery({ mine: '1', community: undefined })"
-        >
-          我的定制报告
-        </button>
-      </div>
-
-      <div class="inline-flex rounded-xl bg-chip p-0.5 text-xs font-medium">
-        <button
-          v-for="opt in [{ key: '', label: '全部周期' }, { key: 'daily', label: '日报' }, { key: 'weekly', label: '周报' }]"
-          :key="opt.key"
-          type="button"
-          class="h-8 rounded-[10px] px-3 transition-colors"
-          :class="period === opt.key ? 'bg-card font-semibold text-ink shadow-xs' : 'text-muted hover:text-ink'"
-          @click="setQuery({ period: opt.key || undefined })"
-        >
-          {{ opt.label }}
-        </button>
-      </div>
-
-      <div v-if="!mine && communities.length" class="flex flex-wrap items-center gap-1.5 pl-1">
-        <button
-          type="button"
-          class="h-7 rounded-full px-2.5 text-xs transition-colors"
-          :class="!scopeKey ? 'bg-ink font-semibold text-card' : 'bg-chip text-ink-2 hover:text-ink'"
-          @click="setQuery({ community: undefined })"
-        >
-          全部分区
-        </button>
-        <button
-          v-for="comm in communities"
-          :key="comm.key"
-          type="button"
-          class="h-7 rounded-full px-2.5 text-xs transition-colors"
-          :class="scopeKey === comm.key ? 'bg-ink font-semibold text-card' : 'bg-chip text-ink-2 hover:text-ink'"
-          @click="setQuery({ community: comm.key })"
-        >
-          {{ comm.label }}
-        </button>
-      </div>
-    </div>
+    <section class="panel flex flex-wrap items-center gap-3 p-3.5 sm:p-4">
+      <SegTabs v-if="user" v-model="sourceModel" :options="SOURCE_OPTIONS" label="报告来源" />
+      <SegTabs v-model="periodModel" :options="PERIOD_OPTIONS" label="报告周期" />
+      <FilterChips v-if="!mine && communities.length" v-model="communityModel" :options="communityOptions" label="分区筛选" class="max-w-full" />
+    </section>
 
     <UiNotice v-if="error" tone="warn">
       报告列表加载失败。<button type="button" class="ml-2 font-semibold underline" @click="refresh()">重试</button>
@@ -161,14 +134,14 @@ function setQuery(patch: Record<string, string | undefined>) {
     <div
       v-else-if="items.length"
       :key="`${mine}-${scopeKey}-${period}`"
-      class="sd-reveal grid gap-4 transition-opacity duration-200 md:grid-cols-2"
+      class="sd-slide grid gap-4 transition-opacity duration-200 md:grid-cols-2 xl:grid-cols-3"
       :class="{ 'opacity-65': pending }"
     >
       <NuxtLink
         v-for="row in items"
         :key="row.id"
         :to="`/reports/${row.id}`"
-        class="panel group flex flex-col p-5 transition-colors hover:border-brand/50"
+        class="panel sd-tile group flex flex-col p-5 hover:border-brand/50"
       >
         <div class="flex flex-wrap items-center gap-1.5 text-xs">
           <span class="rounded bg-brand-soft px-2 py-0.5 font-semibold text-brand-ink">
@@ -181,7 +154,7 @@ function setQuery(patch: Record<string, string | undefined>) {
           <span class="mono ml-auto tabular-nums text-faint">{{ row.period_key }}</span>
         </div>
 
-        <h2 class="mt-3 text-base font-bold leading-snug text-ink group-hover:text-brand-ink">
+        <h2 class="mt-3 text-[17px] font-bold leading-snug text-ink group-hover:text-brand-ink" :class="hangClass(row.title)">
           {{ row.title }}
         </h2>
         <p v-if="row.overview" class="mt-2 line-clamp-2 text-sm leading-relaxed text-muted">

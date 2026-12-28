@@ -211,7 +211,11 @@ export function useActiveChannel() {
     if (newsKey) return newsKey
     if (route.path.startsWith('/custom')) return 'custom'
     if (['/sources', '/stats'].includes(route.path)) return 'home'
-    if (['/account', '/watch', '/project'].includes(route.path) || route.path === '/reports' || route.path.startsWith('/reports/')) return null
+    if (
+      ['/account', '/watch', '/project', '/about', '/legal', '/terms', '/privacy', '/copyright', '/bot-rules', '/login', '/register', '/forgot'].includes(route.path)
+      || route.path === '/reports'
+      || route.path.startsWith('/reports/')
+    ) return null
     const query = String(route.query.community || '')
     const queryKey = query && communityMeta(query) ? query : null
     if (route.path === '/') return queryKey ?? 'home'

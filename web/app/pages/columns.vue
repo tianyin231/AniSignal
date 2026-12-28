@@ -5,6 +5,7 @@ import { fmtTime } from '~/utils/admin-types'
 import { copyText } from '~/utils/clipboard'
 import type { ColumnArchive } from '~/utils/columns'
 import { COLUMN_TOPICS, platformLabel, TARGET_TYPE_LABELS } from '~/utils/lexicon'
+import { hangClass } from '~/utils/text'
 
 const route = useRoute()
 const router = useRouter()
@@ -95,7 +96,7 @@ function findTitles(term: string) {
 const archive = ref<HTMLElement | null>(null)
 async function goPage(number: number) {
   await router.push(location(tab.value, order.value, number))
-  archive.value?.scrollIntoView({ block: 'start' })
+  archive.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 const shareLabel = ref('复制链接')
 let shareTimer: ReturnType<typeof setTimeout> | undefined
@@ -137,7 +138,7 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
                 <span v-else-if="singlePage">{{ TARGET_TYPE_LABELS.page_watch }}</span>
                 <span v-else-if="current.platform === 'web_page'">{{ TARGET_TYPE_LABELS.list_watch }}</span>
               </p>
-              <h1 id="column-title" class="text-xl leading-snug font-bold text-balance text-ink [overflow-wrap:anywhere] sm:text-[26px]">{{ current.name }}</h1>
+              <h1 id="column-title" class="sd-page-title text-balance [overflow-wrap:anywhere]" :class="hangClass(current.name)">{{ current.name }}</h1>
               <p v-if="!singlePage" class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[13px] tabular-nums text-muted">
                 <span>收录 {{ current.count }} 条</span>
                 <span>
@@ -149,10 +150,13 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
               </p>
             </header>
             <button
-              type="button" class="ml-auto flex h-9 shrink-0 bg-chip text-ink-2 hover:text-brand-ink items-center gap-1.5 rounded-[10px] px-2.5 text-xs font-medium transition-colors"
+              type="button" class="sd-press ml-auto flex h-9 shrink-0 bg-chip text-ink-2 hover:text-brand-ink items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium transition-colors"
               :aria-label="shareLabel" :title="shareLabel" @click="share"
             >
-              <component :is="shareLabel === '已复制' ? Check : Link2" :size="16" aria-hidden="true" />
+              <Transition name="sd-pop" mode="out-in">
+                <Check v-if="shareLabel === '已复制'" :size="16" class="text-ok" aria-hidden="true" />
+                <Link2 v-else :size="16" aria-hidden="true" />
+              </Transition>
               <span aria-live="polite" class="sr-only sm:not-sr-only">{{ shareLabel }}</span>
             </button>
           </div>
@@ -168,10 +172,10 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
           :revision-count="singlePage.revisions" :has-source-revision="singlePage.has_source_revision"
           :image-mode="mediaMode(singlePage.platform, 'image') === 'hide' ? 'hide' : 'link'"
         />
-        <div v-if="!singlePage" ref="archive" class="grid grid-cols-1 items-start gap-5 scroll-mt-28" :class="{ 'lg:grid-cols-[minmax(0,1fr)_320px] xl:grid-cols-[minmax(0,1fr)_344px]': sideVisible }">
+        <div v-if="!singlePage" ref="archive" class="grid grid-cols-1 items-start gap-5 scroll-mt-20" :class="{ 'lg:grid-cols-[minmax(0,1fr)_320px] xl:grid-cols-[minmax(0,1fr)_344px] 2xl:grid-cols-[minmax(0,1fr)_368px]': sideVisible }">
           <div class="min-w-0 space-y-4">
             <section v-if="timeline && data.events.length" class="panel divide-y divide-line-soft px-5">
-              <h2 class="py-3 text-base font-bold text-ink">本版要点</h2>
+              <h2 class="py-3 text-[17px] font-bold text-ink">本版要点</h2>
               <NuxtLink v-for="event in data.events" :key="event.id" :to="'/events/' + event.id" class="group block py-3 text-sm [overflow-wrap:anywhere]">
                 <div class="flex flex-wrap items-center gap-2 font-semibold text-ink group-hover:text-brand-ink">
                   <span v-if="event.status_label" class="rounded bg-accent-soft px-1.5 py-0.5 text-xs text-accent-ink">{{ event.status_label }}</span>
@@ -186,9 +190,9 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
                 </dl>
               </NuxtLink>
             </section>
-            <section class="panel overflow-hidden" aria-labelledby="archive-title">
-              <div class="flex min-h-14 items-center justify-between gap-1 px-2 py-2 sm:gap-3 sm:px-5" :class="{ 'border-b border-line-soft': timeline }">
-                <h2 id="archive-title" class="shrink-0 pl-1 text-base font-bold text-ink" :class="{ 'max-sm:sr-only': tabs.length > 1 }">
+            <section class="panel" aria-labelledby="archive-title">
+              <div v-stuck class="sd-feed-head sticky top-14 z-20 flex min-h-14 items-center justify-between gap-1 rounded-t-[15px] px-2 py-2 sm:gap-3 sm:px-5 md:top-16" :class="{ 'border-b border-line-soft': timeline }">
+                <h2 id="archive-title" class="shrink-0 pl-1 text-[17px] font-bold text-ink" :class="{ 'max-sm:sr-only': tabs.length > 1 }">
                   {{ version ? '版本动态' : '收录记录' }}
                   <span v-if="tabs.length === 1" class="num ml-1.5 text-sm font-medium text-muted">{{ current.count }}</span>
                 </h2>
@@ -247,11 +251,7 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
                 <p v-else class="p-8 text-center text-sm text-muted">
                   此页暂无记录<NuxtLink class="link ml-2" :to="location('all')">返回第一页</NuxtLink>
                 </p>
-                <footer v-if="pages > 1" class="flex items-center justify-center gap-5 border-t border-line-soft p-3 text-sm">
-                  <button type="button" class="link h-9 disabled:opacity-40" :disabled="page <= 1" @click="goPage(page - 1)">上一页</button>
-                  <span class="num text-muted">{{ page }} / {{ pages }}</span>
-                  <button type="button" class="link h-9 disabled:opacity-40" :disabled="page >= pages" @click="goPage(page + 1)">下一页</button>
-                </footer>
+                <PagerBar v-if="data.total" :page="page" :pages="pages" :total="data.total" @go="goPage" />
               </template>
             </section>
             <ColumnSchedule v-if="tab === 'schedule'" :key="current.key" :entries="data.schedules" />

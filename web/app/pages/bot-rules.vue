@@ -75,9 +75,9 @@ const lines = computed(() => [
     <BackButton fallback="/legal" label="返回条款索引" />
 
     <section class="panel p-5 sm:p-6">
-      <p class="mono text-xs text-blue-600 dark:text-blue-300">ROBOTS</p>
-      <h1 class="mt-1 text-2xl font-bold text-ink">机器人守则</h1>
-      <p class="mt-2 text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
+      <p class="mono text-xs text-brand-ink">ROBOTS</p>
+      <h1 class="sd-page-title mt-1">机器人守则</h1>
+      <p class="mt-2 text-sm leading-relaxed text-ink-2">
         与
         <a href="/robots.txt" class="link mono" target="_blank" rel="noopener">/robots.txt</a>
         同源的规则说明：上半段给网络爬虫，下半段给 QQ 等消息通道。
@@ -87,12 +87,12 @@ const lines = computed(() => [
 
     <section class="panel overflow-hidden p-0">
       <div
-        class="flex items-center justify-between border-b border-slate-200/80 px-4 py-2.5 dark:border-zinc-800"
+        class="flex items-center justify-between border-b border-line px-4 py-2.5"
       >
-        <span class="mono text-xs text-slate-500 dark:text-zinc-400">robots.txt</span>
+        <span class="mono text-xs text-muted">robots.txt</span>
         <a
           href="/robots.txt"
-          class="mono text-xs text-blue-600 hover:underline dark:text-blue-300"
+          class="link mono text-xs"
           target="_blank"
           rel="noopener"
         >
@@ -100,31 +100,31 @@ const lines = computed(() => [
         </a>
       </div>
       <pre
-        class="overflow-x-auto bg-slate-50 px-4 py-4 text-[12px] leading-relaxed text-slate-700 dark:bg-zinc-950 dark:text-zinc-300"
+        class="overflow-x-auto bg-chip/55 px-4 py-4 text-[12px] leading-relaxed text-ink-2"
       ><code><span
           v-for="(line, i) in lines"
           :key="i"
           class="block min-h-[1.25em]"
           :class="{
-            'text-slate-400 dark:text-zinc-600': line.startsWith('#'),
-            'font-medium text-blue-700 dark:text-blue-300': /^(User-agent|Allow|Disallow|Crawl-delay|Sitemap|Merge-Window|Hourly-Limit|Quiet-Hours|Max-Images|Add-To-Group|Policy|Terms):/.test(line),
+            'text-faint': line.startsWith('#'),
+            'font-medium text-brand-ink': /^(User-agent|Allow|Disallow|Crawl-delay|Sitemap|Merge-Window|Hourly-Limit|Quiet-Hours|Max-Images|Add-To-Group|Policy|Terms):/.test(line),
           }"
         >{{ line || ' ' }}</span></code></pre>
     </section>
 
     <section class="panel p-5 sm:p-6">
-      <h2 class="text-base font-bold text-ink">说明</h2>
-      <ul class="mt-2 space-y-2 text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
+      <h2 class="text-[17px] font-bold text-ink">说明</h2>
+      <ul class="mt-2 space-y-2 text-sm leading-relaxed text-ink-2">
         <li class="flex gap-2">
-          <span class="mt-2 size-1 shrink-0 rounded-full bg-blue-500" />
+          <span class="mt-2 size-1 shrink-0 rounded-full bg-brand" />
           公开内容页可被索引；管理、账号与 <span class="mono text-xs">/api/</span> 禁止抓取。
         </li>
         <li class="flex gap-2">
-          <span class="mt-2 size-1 shrink-0 rounded-full bg-blue-500" />
+          <span class="mt-2 size-1 shrink-0 rounded-full bg-brand" />
           消息机器人只在已授权会话工作；添加进群不收费，禁止营销滥用。
         </li>
         <li class="flex gap-2">
-          <span class="mt-2 size-1 shrink-0 rounded-full bg-blue-500" />
+          <span class="mt-2 size-1 shrink-0 rounded-full bg-brand" />
           完整法律文本见
           <NuxtLink to="/terms" class="link">用户协议</NuxtLink>
           与

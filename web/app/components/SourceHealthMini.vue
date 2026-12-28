@@ -48,17 +48,17 @@ const shown = computed(() => {
 <template>
   <section v-if="shown.length" class="panel p-4 sm:p-5">
     <div class="flex items-center justify-between gap-2">
-      <h2 class="text-sm font-bold text-ink">{{ title }}</h2>
-      <NuxtLink v-if="showMoreLink" to="/sources" class="link text-xs">全部来源</NuxtLink>
-      <span v-else class="num text-xs text-faint">{{ shown.length }} 源</span>
+      <h2 class="text-[17px] font-bold text-ink">{{ title }}</h2>
+      <NuxtLink v-if="showMoreLink" to="/sources" class="link text-[13px]">全部来源</NuxtLink>
+      <span v-else class="num text-[13px] text-faint">{{ shown.length }} 源</span>
     </div>
     <ul class="mt-3 space-y-2">
-      <li v-for="s in shown" :key="`${s.platform || ''}-${s.name}`" class="flex items-center justify-between gap-2 text-xs">
+      <li v-for="s in shown" :key="`${s.platform || ''}-${s.name}`" class="flex items-center justify-between gap-2 text-[13px]">
         <span class="flex min-w-0 items-center gap-2">
           <span class="size-1.5 shrink-0 rounded-full" :class="s.ok ? 'bg-ok' : 'bg-warn'" aria-hidden="true" />
           <span class="truncate text-ink-2">{{ s.name }}</span>
         </span>
-        <span class="mono shrink-0 text-[11px] text-faint">{{ s.last_success_at ? fmtTime(s.last_success_at).slice(5, 16) : '待同步' }}</span>
+        <span class="mono shrink-0 text-xs text-faint">{{ s.last_success_at ? fmtTime(s.last_success_at).slice(5, 16) : '待同步' }}</span>
       </li>
     </ul>
   </section>

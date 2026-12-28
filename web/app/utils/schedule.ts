@@ -197,3 +197,78 @@ export function upNextItems(
   }
   return items.sort((a, b) => a.at - b.at).slice(0, limit)
 }
+
+export interface AgendaItem {
+  key: string
+  title: string
+  at: number
+  time: string
+  /** 节点文案：活动开始 / 活动结束 / 兑换码到期 … */
+  kind: string
+  /** 结束、截止与到期类节点 */
+  closing: boolean
+  community?: string
+  to?: string
+}
+
+export interface AgendaDay {
+  key: string
+  month: number
+  day: number
+  label: string
+  items: AgendaItem[]
+}
+
+/** 从今天起连续数天的日程节点（开始 / 结束 / 截止 / 兑换码到期），以及窗口之后仍待发生的节点数。 */
+export function weekAgenda(
+  calendar: CalendarDto | null | undefined,
+  codes: RedeemCodeDto[] | null | undefined,
+  now: number,
+  span = 7,
+): { days: AgendaDay[], later: number } {
+  const dayIndex = (ts: number) => Math.floor((ts + BEIJING_OFFSET) / DAY)
+  const first = dayIndex(now)
+  const days = Array.from({ length: span }, (_, i): AgendaDay => {
+    const parts = beijingParts(now + i * DAY)
+    return { key: `${parts.year}-${pad(parts.month)}-${pad(parts.day)}`, month: parts.month, day: parts.day, label: i === 0 ? '今天' : parts.weekday, items: [] }
+  })
+  let later = 0
+  const push = (item: Omit<AgendaItem, 'time'>, allDay = false) => {
+    if (!Number.isFinite(item.at) || item.at <= now) return
+    const slot = days[dayIndex(item.at) - first]
+    if (slot) slot.items.push({ ...item, time: allDay ? '全天' : beijingParts(item.at).hm })
+    else later += 1
+  }
+  for (const entry of [...(calendar?.ongoing ?? []), ...(calendar?.upcoming ?? [])]) {
+    const label = KIND_LABELS[entry.kind] ?? '日程'
+    const base = { title: entry.title, community: entry.community, to: `/contents/${entry.content_id}` }
+    if (entry.kind === 'deadline') {
+      push({ ...base, key: `s-${entry.id}`, at: toTimestamp(entry.start_at), kind: '截止', closing: true }, entry.all_day)
+      continue
+    }
+    push({ ...base, key: `s-${entry.id}`, at: toTimestamp(entry.start_at), kind: `${label}开始`, closing: false }, entry.all_day)
+    // 直播等当天结束的短日程只保留开始节点
+    const start = toTimestamp(entry.start_at)
+    const end = toTimestamp(entry.end_at)
+    if (!(end - start < DAY)) push({ ...base, key: `e-${entry.id}`, at: end, kind: `${label}结束`, closing: true }, entry.all_day)
+  }
+  for (const code of codes ?? []) {
+    push({ key: `c-${code.community ?? ''}-${code.code}`, title: `兑换码 ${code.code}`, at: toTimestamp(code.expires_at), kind: '兑换码到期', closing: true, community: code.community })
+  }
+  for (const day of days) day.items.sort((a, b) => a.at - b.at)
+  return { days, later }
+}
+
+/** 列表里的紧凑时间：今天 / 昨天只留时分，今年省略年份；入参为已格式化的北京时间 YYYY/MM/DD HH:mm。 */
+export function compactTime(value: string, now: number): string {
+  const match = /^(\d{4})\/(\d{2}\/\d{2}) (\d{2}:\d{2})$/.exec(value)
+  if (!match) return value
+  const day = (ts: number) => {
+    const p = beijingParts(ts)
+    return `${p.year}/${pad(p.month)}/${pad(p.day)}`
+  }
+  const date = `${match[1]}/${match[2]}`
+  if (date === day(now)) return `今天 ${match[3]}`
+  if (date === day(now - DAY)) return `昨天 ${match[3]}`
+  return match[1] === String(beijingParts(now).year) ? `${match[2]} ${match[3]}` : value
+}

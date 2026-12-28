@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { hangClass } from '~/utils/text'
 import { GitCompareArrows } from 'lucide-vue-next'
 import type { ApiEvent } from '~/composables/usePublicApi'
 import { toAppEvent } from '~/utils/public-utils'
@@ -20,6 +21,7 @@ const event = computed(() => toAppEvent(raw.value!))
 usePageCommunity(() => raw.value?.community)
 const detail = computed(() => raw.value!)
 const evidenceView = ref<'timeline' | 'table'>('timeline')
+const EVIDENCE_VIEWS: { key: 'timeline' | 'table', label: string }[] = [{ key: 'timeline', label: '时间线' }, { key: 'table', label: '表格' }]
 
 const confidenceClass: Record<string, string> = {
   高: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
@@ -41,16 +43,16 @@ useSeoMeta({
   <div class="space-y-4" v-if="event">
     <BackButton fallback="/events" label="返回事件库" />
 
-    <section class="panel p-4 sm:p-5">
+    <section class="panel p-4 sm:p-7">
       <div class="flex flex-wrap items-center gap-2">
         <IdentityBadge :identity="event.identity" />
         <span class="chip bg-slate-500/10 text-slate-600 dark:text-zinc-300">{{ event.category }}</span>
         <span v-if="event.important" class="chip bg-red-500/10 font-medium text-red-600 dark:text-red-400">重要</span>
       </div>
-      <h1 class="mt-3 text-2xl font-bold leading-snug text-ink">
+      <h1 class="mt-3 text-pretty text-[26px] font-bold leading-[1.3] tracking-tight text-ink sm:text-[34px] sm:leading-[1.25]" :class="hangClass(event.title)">
         {{ event.title }}
       </h1>
-      <p class="mono mt-2 text-xs text-faint">
+      <p class="mt-2.5 text-[13px] tabular-nums text-muted">
         首次发现 {{ event.firstSeenAt }} · 最近更新 {{ event.updatedAt }} · 证据 {{ event.evidenceCount }} 条
       </p>
       <div class="mt-3">
@@ -84,22 +86,7 @@ useSeoMeta({
     <section class="panel p-4 sm:p-5">
       <div class="flex items-center justify-between gap-2">
         <h2 class="text-base font-bold text-ink">证据链</h2>
-        <div class="flex gap-1 text-xs">
-          <button
-            class="rounded-md px-2 py-1 transition-colors"
-            :class="evidenceView === 'timeline' ? 'bg-blue-600 text-white' : 'bg-slate-500/10 text-slate-500 hover:text-slate-700 dark:text-zinc-400'"
-            @click="evidenceView = 'timeline'"
-          >
-            时间线
-          </button>
-          <button
-            class="rounded-md px-2 py-1 transition-colors"
-            :class="evidenceView === 'table' ? 'bg-blue-600 text-white' : 'bg-slate-500/10 text-slate-500 hover:text-slate-700 dark:text-zinc-400'"
-            @click="evidenceView = 'table'"
-          >
-            表格
-          </button>
-        </div>
+        <SegTabs v-model="evidenceView" :options="EVIDENCE_VIEWS" label="证据链视图" />
       </div>
       <div v-if="evidenceView === 'timeline'" class="mt-3">
         <ol class="space-y-3 border-l border-slate-200 pl-4 dark:border-zinc-800">

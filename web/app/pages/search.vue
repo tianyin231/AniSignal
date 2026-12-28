@@ -1,10 +1,8 @@
 <script setup lang="ts">
-import { LayoutGroup, motion } from 'motion-v'
 import { Search } from 'lucide-vue-next'
 import type { ApiEventList, PublicContentList } from '~/composables/usePublicApi'
 import { toAppEvent, toRawItem } from '~/utils/public-utils'
 import { communityMeta } from '~/composables/useGameSection'
-import { SPRING_PILL } from '~/utils/motion'
 
 const route = useRoute()
 const router = useRouter()
@@ -54,6 +52,16 @@ const contents = computed(() => (contentsData.value?.items ?? []).map(toRawItem)
 const total = computed(() => (tab.value === 'events' ? eventsData.value?.total : contentsData.value?.total) ?? 0)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / 30)))
 
+const resultTabs = computed(() => [
+  { key: 'events' as const, label: `事件 ${(eventsData.value?.total ?? 0).toLocaleString('zh-CN')}` },
+  { key: 'contents' as const, label: `内容 ${(contentsData.value?.total ?? 0).toLocaleString('zh-CN')}` },
+])
+
+function goPage(value: number) {
+  router.replace({ query: { ...route.query, page: value > 1 ? String(value) : undefined } })
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
 const hotWords = ['版本更新', '前瞻', '兑换码', '联动', '开源模型']
 
 useSeoMeta({ title: '搜索' })
@@ -61,88 +69,66 @@ useSeoMeta({ title: '搜索' })
 
 <template>
   <div>
-    <h1 class="sr-only">搜索</h1>
+    <PageHead title="搜索" />
     <form class="panel flex flex-wrap items-center gap-2 p-2 pl-3.5" @submit.prevent="submit">
       <Search :size="16" class="shrink-0 text-muted" />
       <input
         v-model="input"
         type="search"
         placeholder="搜索事件、正文与译文关键词"
-        class="min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-muted"
+        class="h-11 min-w-0 flex-1 bg-transparent text-[17px] text-ink outline-none placeholder:text-muted"
       >
-      <button type="submit" class="btn-primary shrink-0 px-3.5 py-1.5">搜索</button>
-      <select v-model="community" aria-label="搜索范围" class="select w-full pl-2 py-1.5 text-sm sm:w-auto">
+      <button type="submit" class="btn-primary sd-press h-11 shrink-0 !rounded-xl px-5 md:h-10">搜索</button>
+      <select v-model="community" aria-label="搜索范围" class="select h-11 w-full !rounded-xl pl-3 py-2 text-sm sm:w-auto md:h-10">
         <option value="all">全站</option>
         <option v-for="c in communities" :key="c.key" :value="c.key">{{ c.label }}</option>
       </select>
     </form>
 
-    <div class="wall-surface mt-3 flex flex-wrap items-center gap-2 text-xs text-muted">
+    <div class="wall-surface mt-3 flex flex-wrap items-center gap-2 text-[13px] text-muted">
       <span>热门：</span>
       <button
         v-for="w in hotWords"
         :key="w"
-        class="rounded bg-chip px-2 py-1 transition-colors hover:text-brand-ink"
+        class="sd-press h-10 rounded-full bg-chip px-3.5 text-ink-2 hover:text-brand-ink md:h-8"
         @click="router.replace({ query: { ...route.query, q: w, page: undefined } })"
       >
         {{ w }}
       </button>
     </div>
 
-    <LayoutGroup id="search-tabs">
-      <div class="mt-4 inline-flex rounded-lg bg-chip p-1 text-sm">
-        <button
-          v-for="t in [{ k: 'events', l: `事件 ${(eventsData?.total ?? 0).toLocaleString('zh-CN')}` }, { k: 'contents', l: `内容 ${(contentsData?.total ?? 0).toLocaleString('zh-CN')}` }]"
-          :key="t.k"
-          type="button"
-          class="relative isolate rounded-md px-3 py-1 transition-colors"
-          :class="tab === t.k ? 'font-semibold text-brand-ink' : 'text-muted hover:text-ink'"
-          @click="tab = t.k"
-        >
-          <motion.span
-            v-if="tab === t.k"
-            layout-id="search-tab-pill"
-            :transition="SPRING_PILL"
-            class="pointer-events-none absolute inset-0 rounded-md bg-brand-soft"
-            aria-hidden="true"
-          />
-          <span class="relative z-10">{{ t.l }}</span>
-        </button>
-      </div>
-    </LayoutGroup>
+    <SegTabs v-if="q" v-model="tab" :options="resultTabs" label="结果类型" class="mt-4" />
 
     <section v-if="!q" class="panel mt-4 px-4 py-12 text-center text-sm text-muted">
       输入关键词搜索事件结论与原始内容。
     </section>
     <template v-else-if="tab === 'events'">
       <UiSkeleton v-if="eventsStatus === 'pending' && !eventsData" variant="feed" :rows="5" label="正在搜索事件…" class="mt-4" />
-      <section v-else class="panel mt-4 overflow-hidden" :class="{ 'sd-loading-strip opacity-65 transition-opacity': eventsStatus === 'pending' }">
+      <section v-else class="panel mt-4 overflow-clip" :class="{ 'sd-loading-strip': eventsStatus === 'pending' }">
         <p v-if="eventsError && !eventsData" role="alert" class="px-4 py-10 text-center text-sm text-hot">搜索暂时失败。<button type="button" class="ml-1 underline" @click="refreshEvents()">重试</button></p>
-        <div v-else :key="`ev-${community}-${q}-${page}`" class="sd-reveal">
-          <EventRow v-for="e in events" :key="e.id" :event="e" :show-community="community === 'all'" />
-          <p v-if="!events.length" class="px-4 py-10 text-center text-sm text-muted">
+        <template v-else>
+          <div v-if="events.length" :key="`ev-${community}-${q}-${page}`" class="sd-rows-2 sd-slide transition-opacity duration-200" :class="{ 'opacity-65': eventsStatus === 'pending' }">
+            <EventRow v-for="e in events" :key="e.id" :event="e" :show-community="community === 'all'" />
+          </div>
+          <p v-else class="px-4 py-16 text-center text-sm text-muted">
             没有匹配的事件；可试试「内容」页签查看原始内容。
           </p>
-        </div>
+        </template>
+        <PagerBar v-if="total" :page="page" :pages="totalPages" :total="total" @go="goPage" />
       </section>
     </template>
     <template v-else>
       <UiSkeleton v-if="contentsStatus === 'pending' && !contentsData" variant="feed" :rows="5" label="正在搜索内容…" class="mt-4" />
-      <section v-else class="panel mt-4 overflow-hidden" :class="{ 'sd-loading-strip opacity-65 transition-opacity': contentsStatus === 'pending' }">
+      <section v-else class="panel mt-4 overflow-clip" :class="{ 'sd-loading-strip': contentsStatus === 'pending' }">
         <p v-if="contentsError && !contentsData" role="alert" class="px-4 py-10 text-center text-sm text-hot">搜索暂时失败。<button type="button" class="ml-1 underline" @click="refreshContents()">重试</button></p>
-        <div v-else :key="`ct-${community}-${q}-${page}`" class="sd-reveal">
-          <RawFeedRow v-for="c in contents" :key="c.id" :item="c" :show-community="community === 'all'" />
-          <p v-if="!contents.length" class="px-4 py-10 text-center text-sm text-muted">没有匹配的内容。</p>
-        </div>
+        <template v-else>
+          <div v-if="contents.length" :key="`ct-${community}-${q}-${page}`" class="sd-rows-2 sd-slide transition-opacity duration-200" :class="{ 'opacity-65': contentsStatus === 'pending' }">
+            <RawFeedRow v-for="c in contents" :key="c.id" :item="c" :show-community="community === 'all'" />
+          </div>
+          <p v-else class="px-4 py-16 text-center text-sm text-muted">没有匹配的内容。</p>
+        </template>
+        <PagerBar v-if="total" :page="page" :pages="totalPages" :total="total" @go="goPage" />
       </section>
     </template>
-    <nav v-if="q && totalPages > 1" aria-label="搜索结果分页" class="wall-surface mt-4 flex items-center justify-between text-xs text-muted">
-      <span>共 {{ total.toLocaleString('zh-CN') }} 条</span>
-      <div class="flex items-center gap-3">
-        <button :disabled="page <= 1" class="disabled:opacity-40" @click="router.replace({ query: { ...route.query, page: String(page - 1) } })">上一页</button>
-        <span>{{ page }} / {{ totalPages.toLocaleString('zh-CN') }}</span>
-        <button :disabled="page >= totalPages" class="disabled:opacity-40" @click="router.replace({ query: { ...route.query, page: String(page + 1) } })">下一页</button>
-      </div>
-    </nav>
   </div>
 </template>

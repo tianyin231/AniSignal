@@ -54,13 +54,13 @@ const links = computed(() => [
 </script>
 
 <template>
-  <div class="wall-surface mb-3 flex items-center justify-between gap-2 md:mb-5 md:gap-3">
+  <div class="wall-surface mb-3 flex items-center justify-between gap-2 max-sm:-mx-1 md:mb-6 md:gap-3">
     <nav ref="nav" class="scroll-hint flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]" aria-label="站点栏目">
       <NuxtLink
         v-for="link in links"
         :key="link.key"
         :to="link.to"
-        class="relative isolate inline-flex h-9 shrink-0 items-center whitespace-nowrap rounded-full px-3.5 text-sm transition-colors"
+        class="sd-press relative isolate inline-flex h-10 shrink-0 items-center whitespace-nowrap rounded-full px-4 text-[15px] transition-colors md:h-9 md:px-3.5"
         :class="link.active ? 'font-semibold text-card' : 'text-ink-2 hover:bg-chip hover:text-ink'"
         :aria-current="link.active ? 'page' : undefined"
       >

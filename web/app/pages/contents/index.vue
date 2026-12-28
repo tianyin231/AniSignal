@@ -122,7 +122,7 @@ const overviewTopics = computed(() => overviewData.value?.topics ?? [])
 const hasActiveFilters = computed(() => Boolean(q.value || activeTopic.value || platform.value))
 const mobileFilterOpen = ref(false)
 const mobileDrawerFilterCount = computed(() => Number(Boolean(platform.value)) + Number(Boolean(activeTopic.value)))
-const hasMobileDrawerFilters = computed(() => (visiblePlatformTabs.value.length > 1 && tab.value !== 'trending') || (Boolean(topic.value) && overviewTopics.value.length > 1))
+const hasMobileDrawerFilters = computed(() => Boolean(topic.value) && ((visiblePlatformTabs.value.length > 1 && tab.value !== 'trending') || (Boolean(topic.value) && overviewTopics.value.length > 1)))
 
 watch(scope, () => {
   if (platform.value && !visiblePlatformTabs.value.includes(platform.value)) {
@@ -134,10 +134,22 @@ function applyQuery(patch: Record<string, string | undefined>) {
   router.replace({ query: { ...route.query, page: undefined, ...patch } })
 }
 
+function goPage(value: number) {
+  applyQuery({ page: value > 1 ? String(value) : undefined })
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
 function selectMode(hot: boolean) {
   if (topic.value) applyQuery({ sort: hot ? 'hot' : undefined })
   else applyQuery({ tab: hot ? 'trending' : undefined })
 }
+
+const modeOptions = computed(() => [{ key: 'latest', label: '最新' }, { key: 'hot', label: topic.value ? '热门' : '热度飙升', icon: Flame }])
+const modeModel = computed({ get: () => (isHotMode.value ? 'hot' : 'latest'), set: v => selectMode(v === 'hot') })
+const platformOptions = computed(() => [{ key: '', label: '全部平台' }, ...visiblePlatformTabs.value.map(key => ({ key: key as string, label: platformMeta[key as Platform]?.label ?? key }))])
+const platformModel = computed({ get: () => platform.value as string, set: v => applyQuery({ platform: v || undefined }) })
+const topicOptions = computed(() => [{ key: '', label: '全部话题' }, ...overviewTopics.value.slice(0, 10).map(t => ({ key: t.name, label: t.name, count: t.count }))])
+const topicModel = computed({ get: () => activeTopic.value as string, set: v => applyQuery({ ...(hasGitEditions.value ? { view: 'feed' } : {}), topic: v || undefined }) })
 
 function switchFeedView(view: 'editions' | 'feed') {
   if (view === 'editions') {
@@ -196,8 +208,8 @@ const customCreateTo = computed(() =>
       @switch-view="switchFeedView"
     />
     <template v-else>
-      <h1 class="sr-only">内容库</h1>
       <SectionNav />
+      <PageHead title="内容库" :count="tab === 'trending' ? null : data?.total" />
     </template>
 
     <!-- 趋势刊物视图（有 GitHub Trending 归档且未切入全部收录时） -->
@@ -211,7 +223,7 @@ const customCreateTo = computed(() =>
     />
 
     <!-- 统一内容流骨架（按分区配置按需挂出话题筛选与右侧信号栏） -->
-    <div v-else :class="topic ? 'grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_300px]' : ''">
+    <div v-else :class="topic ? 'grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_300px] 2xl:grid-cols-[minmax(0,1fr)_340px]' : ''">
       <div class="min-w-0 space-y-4">
         <section class="panel p-3.5 sm:p-4">
           <div class="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
@@ -228,39 +240,18 @@ const customCreateTo = computed(() =>
                   type="search"
                   :aria-label="topic ? '关键词搜索' : '标题关键词'"
                   :placeholder="topic ? '搜索标题、正文或项目名' : '搜索标题关键词'"
-                  class="input h-9 w-full pl-9 text-[13px] sm:w-64"
+                  class="input h-11 w-full !rounded-xl pl-9 text-[15px] sm:w-72 md:h-9 md:text-[13px]"
                 >
               </div>
-              <button type="submit" class="btn-primary h-9 shrink-0 px-3.5 text-xs">搜索</button>
+              <button type="submit" class="btn-primary sd-press h-11 shrink-0 !rounded-xl px-4 !text-[13px] md:h-9">搜索</button>
             </form>
 
             <div class="flex items-center justify-between gap-2 sm:justify-end">
-              <div class="flex gap-0.5 rounded-[10px] bg-chip p-[3px]" role="tablist" aria-label="排序">
-                <button
-                  type="button"
-                  role="tab"
-                  :aria-selected="!isHotMode"
-                  class="h-8 rounded-lg px-3.5 text-[13px] transition-colors"
-                  :class="!isHotMode ? 'bg-card font-semibold text-ink shadow-sm' : 'text-muted hover:text-ink'"
-                  @click="selectMode(false)"
-                >
-                  最新
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  :aria-selected="isHotMode"
-                  class="inline-flex h-8 items-center gap-1 rounded-lg px-3.5 text-[13px] transition-colors"
-                  :class="isHotMode ? 'bg-card font-semibold text-ink shadow-sm' : 'text-muted hover:text-ink'"
-                  @click="selectMode(true)"
-                >
-                  <Flame :size="14" class="text-hot" aria-hidden="true" />{{ topic ? '热门' : '热度飙升' }}
-                </button>
-              </div>
+              <SegTabs v-model="modeModel" :options="modeOptions" label="排序" block class="max-sm:flex-1" />
               <button
                 v-if="hasMobileDrawerFilters"
                 type="button"
-                class="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] border px-3 text-xs font-semibold transition-colors md:hidden"
+                class="sd-press inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl border px-3.5 text-[13px] font-semibold transition-colors md:hidden"
                 :class="mobileDrawerFilterCount > 0 ? 'border-brand/50 bg-brand-soft text-brand-ink' : 'border-line bg-card text-ink-2 hover:bg-chip'"
                 aria-label="打开内容筛选抽屉"
                 :aria-expanded="mobileFilterOpen"
@@ -276,7 +267,7 @@ const customCreateTo = computed(() =>
           </div>
 
           <!-- 手机端已选平台/话题速览条 -->
-          <div v-if="mobileDrawerFilterCount > 0" class="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] md:hidden">
+          <div v-if="topic && mobileDrawerFilterCount > 0" class="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px] md:hidden">
             <button
               v-if="platform"
               type="button"
@@ -295,53 +286,9 @@ const customCreateTo = computed(() =>
             </button>
           </div>
 
-          <!-- 桌面端（md+）保持原有内联平台与话题筛选 -->
-          <div v-if="visiblePlatformTabs.length > 1 && tab !== 'trending'" class="mt-3 hidden flex-wrap gap-1.5 border-t border-line-soft pt-3 md:flex" aria-label="平台筛选">
-            <button
-              type="button"
-              class="h-7 rounded-full px-3 text-xs transition-colors"
-              :class="!platform ? 'bg-ink font-semibold text-card' : 'bg-chip text-ink-2 hover:text-ink'"
-              :aria-pressed="!platform"
-              @click="applyQuery({ platform: undefined })"
-            >
-              全部平台
-            </button>
-            <button
-              v-for="key in visiblePlatformTabs"
-              :key="key"
-              type="button"
-              class="h-7 rounded-full px-3 text-xs transition-colors"
-              :class="platform === key ? 'bg-ink font-semibold text-card' : 'bg-chip text-ink-2 hover:text-ink'"
-              :aria-pressed="platform === key"
-              @click="applyQuery({ platform: key })"
-            >
-              {{ platformMeta[key as Platform]?.label }}
-            </button>
-          </div>
-
-          <div v-if="topic && overviewTopics.length > 1" class="mt-3 hidden flex-wrap items-center gap-1.5 border-t border-line-soft pt-3 md:flex" aria-label="话题筛选">
-            <button
-              type="button"
-              class="h-7 rounded-full px-3 text-xs transition-colors"
-              :class="!activeTopic ? 'bg-ink font-semibold text-card' : 'bg-chip text-ink-2 hover:text-ink'"
-              :aria-pressed="!activeTopic"
-              @click="applyQuery({ topic: undefined })"
-            >
-              全部话题
-            </button>
-            <button
-              v-for="t in overviewTopics.slice(0, 10)"
-              :key="t.name"
-              type="button"
-              class="inline-flex h-7 items-center gap-1 rounded-full px-3 text-xs transition-colors"
-              :class="activeTopic === t.name ? 'bg-ink font-semibold text-card' : 'bg-chip text-ink-2 hover:text-ink'"
-              :aria-pressed="activeTopic === t.name"
-              @click="toggleTopic(t.name)"
-            >
-              <span>{{ t.name }}</span>
-              <span class="num text-[11px] opacity-70">{{ t.count }}</span>
-            </button>
-          </div>
+          <!-- 平台与话题各占一行，横向滑动；主题频道两组并存，手机端收进筛选抽屉 -->
+          <FilterChips v-if="visiblePlatformTabs.length > 1 && tab !== 'trending'" v-model="platformModel" :options="platformOptions" label="平台筛选" class="mt-3" :class="{ 'max-md:hidden': topic }" />
+          <FilterChips v-if="topic && overviewTopics.length > 1" v-model="topicModel" :options="topicOptions" label="话题筛选" class="mt-2 max-md:hidden" />
         </section>
 
         <UiSkeleton v-if="activeStatus === 'pending' && !list.length" variant="feed" :rows="8" label="正在加载内容…" />
@@ -352,7 +299,7 @@ const customCreateTo = computed(() =>
           <div
             v-if="topic"
             :key="revealKey"
-            class="sd-reveal space-y-3 transition-opacity duration-200"
+            class="sd-slide space-y-3 transition-opacity duration-200"
             :class="{ 'opacity-65': activeStatus === 'pending' }"
           >
             <TopicFeedCard
@@ -366,10 +313,10 @@ const customCreateTo = computed(() =>
           </div>
           <section
             v-else
-            class="panel overflow-hidden transition-opacity duration-200"
-            :class="{ 'sd-loading-strip opacity-65': activeStatus === 'pending' }"
+            class="panel overflow-clip"
+            :class="{ 'sd-loading-strip': activeStatus === 'pending' }"
           >
-            <div :key="revealKey" class="sd-reveal">
+            <div :key="revealKey" class="sd-rows-2 sd-slide transition-opacity duration-200" :class="{ 'opacity-65': activeStatus === 'pending' }">
               <RawFeedRow
                 v-for="item in list"
                 :key="item.id"
@@ -378,15 +325,11 @@ const customCreateTo = computed(() =>
                 :delta-view="tab === 'trending' ? trendingDelta.get(item.id) ?? 0 : 0"
               />
             </div>
+            <PagerBar v-if="tab !== 'trending' && data?.total" :page="page" :pages="totalPages" :total="data.total" @go="goPage" />
           </section>
 
-          <div v-if="tab !== 'trending' && totalPages > 1" class="panel flex items-center justify-between px-4 py-2.5 text-xs text-muted">
-            <span class="num">共 {{ data?.total ?? 0 }} 条</span>
-            <div class="flex items-center gap-3">
-              <button type="button" :disabled="page <= 1" class="transition-colors hover:text-ink disabled:opacity-40" @click="applyQuery({ page: String(page - 1) })">« 上一页</button>
-              <span class="mono tabular-nums">{{ page }} / {{ totalPages }}</span>
-              <button type="button" :disabled="page >= totalPages" class="transition-colors hover:text-ink disabled:opacity-40" @click="applyQuery({ page: String(page + 1) })">下一页 »</button>
-            </div>
+          <div v-if="topic && tab !== 'trending' && totalPages > 1" class="panel overflow-clip [&>footer]:border-t-0">
+            <PagerBar :page="page" :pages="totalPages" :total="data?.total ?? 0" @go="goPage" />
           </div>
         </template>
         <section v-else class="panel px-5 py-12 text-center text-sm text-muted">

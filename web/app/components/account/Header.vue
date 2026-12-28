@@ -32,7 +32,7 @@ const pill = 'panel flex flex-col items-start gap-0.5 rounded-xl px-3 py-2.5 tex
         <p class="mono truncate text-xs tracking-wide text-muted">
           {{ profile?.email }}<template v-if="joined"> · {{ joined }}</template>
         </p>
-        <h1 class="mt-1 flex items-center gap-2 text-[26px] font-bold leading-tight text-ink sm:text-[30px]">
+        <h1 class="mt-1 flex items-center gap-2 sd-page-title">
           <span class="truncate">{{ name }}</span>
           <BadgeCheck v-if="profile?.is_verified" :size="22" class="shrink-0 text-ok" aria-label="邮箱已验证" />
         </h1>

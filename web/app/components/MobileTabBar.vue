@@ -23,6 +23,13 @@ const tabs = computed(() => [
   { key: 'products', label: '商品', icon: Package, to: { path: '/products', query: { community: gameScope.value } }, active: route.path.startsWith('/products') },
   { key: 'me', label: '我的', icon: UserRound, to: { path: user.value ? '/account' : '/login' }, active: ['/account', '/watch', '/login', '/register', '/forgot'].includes(route.path) },
 ])
+// 已在首页时再点一次「首页」回到顶部
+function onTap(event: MouseEvent, active: boolean, to: { path?: string } | string) {
+  const path = typeof to === 'string' ? to.split('?')[0] : to.path
+  if (!active || route.path !== path) return
+  event.preventDefault()
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
 </script>
 
 <template>
@@ -34,11 +41,12 @@ const tabs = computed(() => [
       v-for="tab in tabs"
       :key="tab.key"
       :to="tab.to"
-      class="flex flex-col items-center justify-center gap-1 text-[11px] transition-colors"
+      class="flex flex-col items-center justify-center gap-1 text-xs transition-colors"
       :class="tab.active ? 'font-semibold text-accent-ink' : 'text-faint hover:text-ink'"
       :aria-current="tab.active ? 'page' : undefined"
+      @click="onTap($event, tab.active, tab.to)"
     >
-      <component :is="tab.icon" :size="21" :stroke-width="tab.active ? 2.3 : 1.9" aria-hidden="true" />
+      <component :is="tab.icon" :size="22" :stroke-width="tab.active ? 2.3 : 1.9" :class="{ 'sd-tab-pop': tab.active }" aria-hidden="true" />
       {{ tab.label }}
     </NuxtLink>
   </nav>

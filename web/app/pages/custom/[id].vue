@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ArrowLeft, ChevronLeft, ChevronRight, ExternalLink, RefreshCw, Settings2 } from 'lucide-vue-next'
+import { ExternalLink, RefreshCw, Settings2 } from 'lucide-vue-next'
 import type { SteamPulseApp } from '~/composables/usePublicApi'
 import { apiErrorDetail } from '~/utils/api-errors'
 import { customFeedBadge, customKindLabel, STEAM_MONITOR, XIAOHEIHE_ACCOUNT_MONITOR, XIAOHEIHE_MONITOR } from '~/utils/custom-feeds'
 import { platformLabel } from '~/utils/lexicon'
 import { imageSrcset, imageUrl } from '~/utils/image'
 import { fmtShort, relativeTime, toTimestamp } from '~/utils/schedule'
+import { hangClass } from '~/utils/text'
 
 interface CustomItem {
   id: number
@@ -77,7 +78,10 @@ useSeoMeta({ title: () => `${data.value?.name ?? '定制监控'} · 定制监控
 
 const badge = computed(() => customFeedBadge(data.value?.platform ?? ''))
 const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.total ?? 0) / pageSize)))
-const goPage = (value: number) => router.replace({ query: { ...route.query, page: value > 1 ? value : undefined } })
+function goPage(value: number) {
+  router.replace({ query: { ...route.query, page: value > 1 ? value : undefined } })
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
 const triggering = ref(false)
 const triggerMsg = ref('')
 async function triggerCollect() {
@@ -121,10 +125,8 @@ const emptyText = computed(() => {
 </script>
 
 <template>
-  <div>
-    <NuxtLink to="/custom" class="-ml-1 mb-3 inline-flex h-8 items-center gap-1 rounded-lg px-1 text-sm text-muted transition-colors hover:text-ink">
-      <ArrowLeft :size="15" /> 定制监控
-    </NuxtLink>
+  <div class="space-y-4">
+    <BackButton fallback="/custom" label="返回定制监控" />
 
     <div v-if="status === 'pending' && !data" role="status" class="space-y-4">
       <span class="sr-only">正在加载监控详情…</span>
@@ -140,12 +142,12 @@ const emptyText = computed(() => {
     </section>
 
     <template v-else>
-      <section class="mb-6 flex flex-wrap items-start justify-between gap-4">
+      <section class="mb-2 flex flex-wrap items-start justify-between gap-4">
         <div class="wall-heading flex min-w-0 items-start gap-4">
           <span class="grid size-12 shrink-0 place-items-center rounded-2xl text-base font-bold text-white shadow-card" :class="badge.badge" :title="badge.label">{{ badge.short }}</span>
           <div class="min-w-0">
             <p v-if="data.kind !== XIAOHEIHE_MONITOR.kind" class="mono text-xs tracking-wide text-muted">{{ customKindLabel(data.kind) }} · {{ data.target_label || data.target_value }}</p>
-            <h1 class="mt-1 text-[24px] font-bold leading-tight text-ink sm:text-[28px]">{{ data.name }}</h1>
+            <h1 class="sd-page-title mt-1" :class="hangClass(data.name)">{{ data.name }}</h1>
             <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
               <span class="rounded px-1.5 py-0.5 font-medium" :class="data.site_managed ? 'bg-brand-soft text-brand-ink' : 'bg-chip text-ink-2'">{{ data.site_managed ? '站点维护' : data.owner_name || '匿名用户' }}</span>
               <span v-if="!data.is_public" class="rounded bg-chip px-1.5 py-0.5 font-medium text-ink-2">私有 · 仅自己可见</span>
@@ -156,82 +158,77 @@ const emptyText = computed(() => {
           </div>
         </div>
         <div class="flex flex-wrap gap-2">
-          <a v-if="data.source_url" :href="data.source_url" target="_blank" rel="noopener" class="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-line bg-card px-3.5 text-sm font-medium text-ink-2 transition-colors hover:text-ink">
+          <a v-if="data.source_url" :href="data.source_url" target="_blank" rel="noopener" class="sd-press inline-flex h-10 items-center gap-1.5 rounded-xl border border-line bg-card px-3.5 text-sm font-medium text-ink-2 transition-colors hover:text-ink md:h-9">
             <ExternalLink :size="14" /> {{ data.kind === XIAOHEIHE_ACCOUNT_MONITOR.kind ? '打开小黑盒主页' : data.kind === STEAM_MONITOR.kind ? '打开 Steam 商店' : data.platform === 'web_page' ? '打开目标网页' : data.platform === 'github' ? '打开 GitHub 仓库' : '源地址' }}
           </a>
-          <NuxtLink v-if="data.kind === XIAOHEIHE_MONITOR.kind" to="/contents?community=xiaoheihe" class="inline-flex h-9 items-center rounded-[10px] border border-line bg-card px-3.5 text-sm font-medium text-ink-2 hover:text-ink">
+          <NuxtLink v-if="data.kind === XIAOHEIHE_MONITOR.kind" to="/contents?community=xiaoheihe" class="sd-press inline-flex h-10 items-center rounded-xl border border-line bg-card px-3.5 text-sm font-medium text-ink-2 hover:text-ink md:h-9">
             小黑盒分区
           </NuxtLink>
           <button
             v-if="data.kind !== XIAOHEIHE_MONITOR.kind && data.is_owner && data.enabled && data.status === 'active'"
             type="button"
-            class="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-line bg-card px-3.5 text-sm font-medium text-ink-2 transition-colors hover:bg-chip hover:text-ink disabled:opacity-50"
+            class="sd-press inline-flex h-10 items-center gap-1.5 rounded-xl border border-line bg-card px-3.5 text-sm font-medium text-ink-2 transition-colors hover:bg-chip hover:text-ink disabled:opacity-50 md:h-9"
             :disabled="triggering"
             @click="triggerCollect"
           >
             <RefreshCw :size="14" /> {{ triggering ? '排队中…' : '立即采集' }}
           </button>
-          <NuxtLink v-if="data.is_owner" to="/account?tab=custom" class="btn-primary inline-flex h-9 items-center gap-1.5 px-3.5">
+          <NuxtLink v-if="data.is_owner" to="/account?tab=custom" class="btn-primary sd-press inline-flex h-10 items-center gap-1.5 !rounded-xl px-3.5 md:h-9">
             <Settings2 :size="15" /> 管理监控
           </NuxtLink>
         </div>
       </section>
       <p v-if="triggerMsg" class="mb-4 rounded-xl bg-chip px-3.5 py-2 text-xs text-ink-2">{{ triggerMsg }}</p>
 
-      <div class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <section class="panel min-w-0 overflow-hidden" aria-label="监控内容">
-          <article v-for="item in rows" :key="item.id" class="flex gap-4 border-b border-line-soft px-5 py-4 last:border-0">
-            <a
-              v-if="item.cover"
-              :href="item.url ?? undefined"
-              target="_blank"
-              rel="noopener"
-              tabindex="-1"
-              aria-hidden="true"
-              class="relative aspect-video w-28 shrink-0 self-start overflow-hidden rounded-lg bg-chip sm:w-40"
-            >
-              <img
-                :src="imageUrl(item.cover, 320)"
-                :srcset="imageSrcset(item.cover, [160, 320])"
-                sizes="(min-width: 640px) 160px, 112px"
-                alt=""
-                referrerpolicy="no-referrer"
-                loading="lazy"
-                decoding="async"
-                class="size-full object-cover"
+      <div class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_344px]">
+        <section class="panel min-w-0 overflow-clip" aria-label="监控内容">
+          <div class="sd-rows-2">
+            <article v-for="item in rows" :key="item.id" class="sd-feed-row group flex gap-3.5 border-b border-line-soft px-4 py-4 transition-colors last:border-0 hover:bg-line-soft/70 sm:gap-6 sm:px-5 sm:py-[18px]">
+              <div class="min-w-0 flex-1">
+                <p class="flex min-w-0 items-center gap-1.5 text-[13px] leading-5 text-muted">
+                  <span class="font-medium text-ink-2">{{ item.platformLabel }}</span>
+                  <span v-if="item.author_name" class="truncate before:mr-1.5 before:content-['·']">{{ item.author_name }}</span>
+                  <span v-if="item.time" class="shrink-0 whitespace-nowrap tabular-nums text-faint before:mr-1.5 before:content-['·']" :title="item.exactTime">{{ item.time }}</span>
+                </p>
+                <a v-if="item.url" :href="item.url" target="_blank" rel="noopener" class="mt-1 line-clamp-2 block text-pretty text-[17px] font-semibold leading-[1.4] text-ink transition-colors group-hover:text-brand-ink" :class="hangClass(item.title || item.url)">
+                  {{ item.title || item.url }}
+                </a>
+                <p v-else class="mt-1 line-clamp-2 text-pretty text-[17px] font-semibold leading-[1.4] text-ink" :class="hangClass(item.title)">{{ item.title }}</p>
+                <p v-if="item.views" class="mt-1.5 text-[13px] text-muted">{{ item.views }}</p>
+                <ul v-if="item.change_lines?.length" class="mt-2 space-y-1 rounded-xl bg-chip/70 px-3 py-2 text-xs leading-relaxed text-ink-2">
+                  <li v-for="(line, idx) in item.change_lines" :key="idx" class="break-words">{{ line }}</li>
+                </ul>
+              </div>
+              <a
+                v-if="item.cover"
+                :href="item.url ?? undefined"
+                target="_blank"
+                rel="noopener"
+                tabindex="-1"
+                aria-hidden="true"
+                class="aspect-[4/3] w-[108px] shrink-0 self-start overflow-hidden rounded-xl bg-chip sm:aspect-[16/10] sm:w-[160px]"
               >
-            </a>
-            <div class="min-w-0 flex-1">
-              <a v-if="item.url" :href="item.url" target="_blank" rel="noopener" class="line-clamp-2 text-[15px] font-semibold leading-snug text-ink hover:text-brand-ink">
-                {{ item.title || item.url }}
+                <img
+                  :src="imageUrl(item.cover, 320)"
+                  :srcset="imageSrcset(item.cover, [160, 320])"
+                  sizes="(min-width: 640px) 160px, 108px"
+                  alt=""
+                  referrerpolicy="no-referrer"
+                  loading="lazy"
+                  decoding="async"
+                  class="sd-tile-img size-full object-cover"
+                >
               </a>
-              <p v-else class="line-clamp-2 text-[15px] font-semibold leading-snug text-ink">{{ item.title }}</p>
-              <p class="mt-1.5 flex flex-wrap items-center gap-x-1.5 text-xs text-muted">
-                <span>{{ item.platformLabel }}</span>
-                <span v-if="item.author_name">· {{ item.author_name }}</span>
-                <span v-if="item.views">· {{ item.views }}</span>
-                <span v-if="item.time" class="mono text-faint" :title="item.exactTime">· {{ item.time }}</span>
-              </p>
-              <ul v-if="item.change_lines?.length" class="mt-2 space-y-1 rounded-lg bg-chip/70 px-3 py-2 text-xs leading-relaxed text-ink-2">
-                <li v-for="(line, idx) in item.change_lines" :key="idx" class="break-words">{{ line }}</li>
-              </ul>
-            </div>
-          </article>
-          <p v-if="!rows.length" class="px-5 py-14 text-center text-sm text-muted">{{ emptyText }}</p>
-          <footer v-if="totalPages > 1" class="flex items-center justify-between border-t border-line-soft px-5 py-3 text-xs text-muted">
-            <span>共 {{ data.total }} 条 · 每页 {{ pageSize }} 条</span>
-            <div class="flex items-center gap-1">
-              <button type="button" class="grid size-8 place-items-center rounded-full hover:bg-chip" :disabled="page <= 1" aria-label="上一页" @click="goPage(page - 1)"><ChevronLeft :size="16" /></button>
-              <span class="mono min-w-14 text-center">{{ page }} / {{ totalPages }}</span>
-              <button type="button" class="grid size-8 place-items-center rounded-full hover:bg-chip" :disabled="page >= totalPages" aria-label="下一页" @click="goPage(page + 1)"><ChevronRight :size="16" /></button>
-            </div>
-          </footer>
+            </article>
+          </div>
+          <p v-if="!rows.length" class="px-5 py-16 text-center text-sm text-muted">{{ emptyText }}</p>
+          <PagerBar v-if="data.total" :page="page" :pages="totalPages" :total="data.total" @go="goPage" />
         </section>
 
         <aside class="space-y-4 lg:sticky lg:top-[88px]">
           <SteamPulseCard v-if="data.steam_pulse" :apps="[data.steam_pulse]" />
           <section class="panel p-5" aria-labelledby="about-title">
-            <h2 id="about-title" class="text-base font-bold text-ink">关于此监控</h2>
+            <h2 id="about-title" class="text-[17px] font-bold text-ink">关于此监控</h2>
             <p v-if="data.description" class="mt-2 text-[13px] leading-relaxed text-muted">{{ data.description }}</p>
             <dl class="mt-3 divide-y divide-line-soft border-t border-line-soft text-[13px]">
               <div class="flex justify-between gap-3 py-2"><dt class="text-muted">类型</dt><dd class="text-ink-2">{{ customKindLabel(data.kind) }}</dd></div>
@@ -242,7 +239,7 @@ const emptyText = computed(() => {
           </section>
           <section v-if="sidebar.length" class="panel px-5 pb-2 pt-4" aria-labelledby="others-title">
             <header class="flex items-center justify-between">
-              <h2 id="others-title" class="text-base font-bold text-ink">其他公开监控</h2>
+              <h2 id="others-title" class="text-[17px] font-bold text-ink">其他公开监控</h2>
               <NuxtLink to="/custom" class="link text-[13px]">全部</NuxtLink>
             </header>
             <ul class="mt-2">

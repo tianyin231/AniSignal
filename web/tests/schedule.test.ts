@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { beijingParts, fmtRemaining, homeChanges, ongoingActivities, relativeDay, relativeTime, toTimestamp, upNextItems } from '../app/utils/schedule.ts'
+import { beijingParts, compactTime, fmtRemaining, homeChanges, ongoingActivities, relativeDay, relativeTime, toTimestamp, upNextItems, weekAgenda } from '../app/utils/schedule.ts'
 import type { CalendarEntry } from '../app/composables/usePublicApi'
 
 function entry(id: number, start_at: string | null, end_at: string | null, extra: Partial<CalendarEntry> = {}): CalendarEntry {
@@ -86,4 +86,30 @@ test('相对时间按分钟、小时、天递进，超过 30 天回到日期', (
   assert.equal(relativeTime(now - 5 * 86400_000, now), '5 天前')
   assert.equal(relativeTime(Date.parse('2026-09-01T12:00:00Z'), now), '09/01')
   assert.equal(relativeTime(Number.NaN, now), '')
+})
+
+test('未来一周按北京日期归组，窗口外计入其后数量', () => {
+  const base = Date.UTC(2030, 0, 1, 4) // 北京时间 2030/01/01 12:00
+  const at = (hours: number) => new Date(base + hours * 3_600_000).toISOString()
+  const entry = (id: number, kind: string, start: number, end: number | null) =>
+    ({ id, content_id: id, title: `t${id}`, kind, start_at: at(start), end_at: end === null ? null : at(end), all_day: false, delayed: false, url: null })
+  const calendar = {
+    ongoing: [entry(1, 'activity', -48, 30), entry(2, 'pool', -48, 24 * 12)],
+    upcoming: [entry(3, 'broadcast', 6, 8), entry(4, 'deadline', 13, null)],
+    recent: [], ended: [],
+  }
+  const { days, later } = weekAgenda(calendar, [{ code: 'ABC', expires_at: at(1) }] as never, base)
+  assert.equal(days.length, 7)
+  assert.deepEqual(days[0]!.items.map(i => i.kind), ['兑换码到期', '直播开始'])
+  assert.deepEqual(days[1]!.items.map(i => i.kind), ['截止', '活动结束'])
+  assert.equal(later, 1)
+})
+
+test('紧凑时间只省略可由当天推断的部分', () => {
+  const now = Date.UTC(2030, 0, 2, 4)
+  assert.equal(compactTime('2030/01/02 09:05', now), '今天 09:05')
+  assert.equal(compactTime('2030/01/01 23:59', now), '昨天 23:59')
+  assert.equal(compactTime('2029/12/30 08:00', now), '2029/12/30 08:00')
+  assert.equal(compactTime('2030/01/20 08:00', now), '01/20 08:00')
+  assert.equal(compactTime('发布时间未知', now), '发布时间未知')
 })

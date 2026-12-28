@@ -47,12 +47,12 @@ const showCover = computed(() => Boolean(props.cover && !coverFailed.value))
         fetchpriority="high"
         referrerpolicy="no-referrer"
         class="aspect-[16/9] w-full object-cover sm:aspect-auto sm:h-full"
-        :class="coverWidth === 'wide' ? 'opacity-70' : 'opacity-60'"
+        :class="coverWidth === 'wide' ? 'opacity-85' : 'opacity-60'"
         @error="coverFailed = true"
       >
       <div
         v-if="coverWidth === 'wide'"
-        class="absolute inset-0 bg-[linear-gradient(90deg,#0c0d11_30%,rgb(12_13_17/0.85)_46%,rgb(12_13_17/0.15)_80%,rgb(12_13_17/0.35)_100%)] max-sm:bg-[linear-gradient(180deg,rgb(12_13_17/0.35)_0%,#0c0d11_75%)]"
+        class="absolute inset-0 bg-[linear-gradient(90deg,#0c0d11_4%,rgb(12_13_17/0.82)_26%,rgb(12_13_17/0.12)_66%,rgb(12_13_17/0.22)_100%)] max-sm:bg-[linear-gradient(180deg,rgb(12_13_17/0.35)_0%,#0c0d11_75%)]"
         aria-hidden="true"
       />
       <template v-else>

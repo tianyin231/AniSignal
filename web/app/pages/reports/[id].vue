@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ArrowLeft, Check, Copy, ExternalLink, Sparkles } from 'lucide-vue-next'
+import { Check, Copy, ExternalLink, Sparkles } from 'lucide-vue-next'
 import { REPORT_PERIOD_LABELS, platformLabel } from '~/utils/lexicon'
 import { fmtTime } from '~/utils/admin-types'
+import { hangClass } from '~/utils/text'
 
 interface ReportItem {
   title: string
@@ -67,12 +68,10 @@ async function copyMarkdown() {
 </script>
 
 <template>
-  <div class="mx-auto max-w-3xl space-y-5">
+  <div class="mx-auto max-w-[56rem] space-y-5">
     <div class="flex items-center justify-between gap-3">
-      <NuxtLink to="/reports" class="inline-flex items-center gap-1.5 text-sm text-muted hover:text-ink">
-        <ArrowLeft :size="15" aria-hidden="true" /> 返回全部报告
-      </NuxtLink>
-      <NuxtLink to="/account?tab=notify#periodic-reports" class="text-xs font-medium text-brand-ink hover:underline">
+      <BackButton fallback="/reports" label="返回全部报告" />
+      <NuxtLink to="/account?tab=notify#periodic-reports" class="wall-surface text-xs font-medium text-brand-ink hover:underline">
         管理定时推送
       </NuxtLink>
     </div>
@@ -82,7 +81,7 @@ async function copyMarkdown() {
       <button type="button" class="ml-2 font-semibold text-brand-ink hover:underline" @click="refresh()">重试</button>
     </div>
 
-    <article v-else-if="report" class="panel p-5 sm:p-8">
+    <article v-else-if="report" class="panel px-5 py-6 sm:px-9 sm:py-8">
       <header class="flex flex-col items-start gap-3 sm:flex-row sm:justify-between sm:gap-4">
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-1.5 text-xs">
@@ -95,21 +94,23 @@ async function copyMarkdown() {
             </span>
             <span class="mono tabular-nums text-faint">{{ report.period_key }}</span>
           </div>
-          <h1 class="mt-3 text-2xl font-bold leading-snug text-ink sm:text-[28px]">
+          <h1 class="mt-3 text-pretty text-[26px] font-bold leading-[1.3] tracking-tight text-ink sm:text-[34px] sm:leading-[1.25]" :class="hangClass(report.title)">
             {{ report.title }}
           </h1>
-          <p class="mono mt-2 text-xs tabular-nums text-faint">
+          <p class="mt-2 text-[13px] tabular-nums text-muted">
             统计区间 {{ fmtTime(report.window_start) }} – {{ fmtTime(report.window_end) }} · 共 {{ report.item_count }} 条
           </p>
         </div>
 
         <button
           type="button"
-          class="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] border border-line px-3 text-xs font-medium text-ink-2 transition-colors hover:bg-chip hover:text-ink"
+          class="sd-press inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-line px-3.5 text-xs font-medium text-ink-2 transition-colors hover:bg-chip hover:text-ink md:h-9"
           @click="copyMarkdown"
         >
-          <Check v-if="copied" :size="14" class="text-ok" aria-hidden="true" />
-          <Copy v-else :size="14" aria-hidden="true" />
+          <Transition name="sd-pop" mode="out-in">
+            <Check v-if="copied" :size="14" class="text-ok" aria-hidden="true" />
+            <Copy v-else :size="14" aria-hidden="true" />
+          </Transition>
           {{ copied ? '已复制 Markdown' : '复制 Markdown' }}
         </button>
       </header>

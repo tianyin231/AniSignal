@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { LayoutGroup, motion } from 'motion-v'
 import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp } from 'lucide-vue-next'
 import { communityClasses, communityMeta } from '~/composables/useGameSection'
 import type { CalendarEntry } from '~/composables/usePublicApi'
@@ -11,7 +10,6 @@ import {
 import { KIND_LABELS } from '~/utils/schedule'
 import { decodeEntities } from '~/utils/text'
 import type { TimelineBar, TimelineLane, TimelineModel } from '~/utils/timeline'
-import { SPRING_PILL } from '~/utils/motion'
 
 const props = defineProps<{
   model: TimelineModel
@@ -108,6 +106,11 @@ const compactRangeLabel = computed(() => {
 
 const tzShortLabel = computed(() => timezoneMeta(props.timeZone).shortLabel)
 const shiftStep = computed(() => (props.spanDays <= 14 ? 7 : 14))
+const SPAN_OPTIONS = [{ key: 14, label: '14 天' }, { key: 30, label: '30 天' }]
+const spanModel = computed({
+  get: () => props.spanDays,
+  set: days => emit('update:spanDays', days),
+})
 const minGridWidth = computed(() => (
   props.spanDays <= 14 ? 'min-w-[540px] sm:min-w-[780px]' : 'min-w-[900px] sm:min-w-[1040px]'
 ))
@@ -177,32 +180,11 @@ function isCompleted(entry: CalendarEntry) {
       </div>
       <div class="mt-1.5 flex items-center justify-between gap-2">
         <div class="flex items-center gap-1.5">
-          <LayoutGroup id="timeline-span-days-mobile">
-            <div class="inline-flex rounded-lg bg-chip/70 p-0.5 text-[11px]" role="group" aria-label="时间跨度">
-              <button
-                v-for="opt in [14, 30]"
-                :key="opt"
-                type="button"
-                class="relative isolate h-7 rounded-[6px] px-2 font-medium transition-colors"
-                :class="spanDays === opt ? 'text-ink' : 'text-muted'"
-                :aria-pressed="spanDays === opt"
-                @click="emit('update:spanDays', opt)"
-              >
-                <motion.span
-                  v-if="spanDays === opt"
-                  layout-id="timeline-span-pill-mobile"
-                  :transition="SPRING_PILL"
-                  class="pointer-events-none absolute inset-0 rounded-[6px] bg-card shadow-xs"
-                  aria-hidden="true"
-                />
-                <span class="relative z-10">{{ opt }} 天</span>
-              </button>
-            </div>
-          </LayoutGroup>
+          <SegTabs v-model="spanModel" :options="SPAN_OPTIONS" label="时间跨度" class="[&>button]:h-7 [&>button]:px-2.5 [&>button]:text-xs" />
           <button
             v-if="foldableLaneKeys.length > 0"
             type="button"
-            class="inline-flex h-7 items-center gap-0.5 rounded-lg border border-line bg-card px-2 text-[11px] font-medium text-ink-2"
+            class="sd-press inline-flex h-8 items-center gap-0.5 rounded-xl border border-line bg-card px-2.5 text-xs font-medium text-ink-2"
             @click="toggleAllLanes"
           >
             <ChevronUp v-if="allFoldablesExpanded" :size="12" aria-hidden="true" />
@@ -213,7 +195,7 @@ function isCompleted(entry: CalendarEntry) {
         <nav aria-label="时间窗口切换" class="flex items-center gap-0.5">
           <button
             type="button"
-            class="grid size-7 place-items-center rounded-lg text-ink-2 transition-colors hover:bg-chip"
+            class="sd-press grid size-8 place-items-center rounded-xl text-ink-2 transition-colors hover:bg-chip"
             :aria-label="`向前 ${shiftStep} 天`"
             @click="emit('shift', -shiftStep)"
           >
@@ -221,14 +203,14 @@ function isCompleted(entry: CalendarEntry) {
           </button>
           <button
             type="button"
-            class="h-7 rounded-lg px-2 text-xs font-medium text-ink-2 transition-colors hover:bg-chip"
+            class="sd-press h-8 rounded-xl px-2 text-xs font-medium text-ink-2 transition-colors hover:bg-chip"
             @click="emit('today')"
           >
             今天
           </button>
           <button
             type="button"
-            class="grid size-7 place-items-center rounded-lg text-ink-2 transition-colors hover:bg-chip"
+            class="sd-press grid size-8 place-items-center rounded-xl text-ink-2 transition-colors hover:bg-chip"
             :aria-label="`向后 ${shiftStep} 天`"
             @click="emit('shift', shiftStep)"
           >
@@ -238,7 +220,7 @@ function isCompleted(entry: CalendarEntry) {
       </div>
     </div>
 
-    <!-- 桌面端（sm+）原有单行舒展工具头，完全不变 -->
+    <!-- 桌面端（sm+）原有单行舒展工具头 -->
     <div class="hidden flex-wrap items-center justify-between gap-2 px-5 py-3 sm:flex">
       <div class="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
         <h2 class="num text-lg font-bold text-ink sm:text-xl">{{ rangeLabel }}</h2>
@@ -255,39 +237,18 @@ function isCompleted(entry: CalendarEntry) {
         <button
           v-if="foldableLaneKeys.length > 0"
           type="button"
-          class="inline-flex h-9 items-center gap-1 rounded-[10px] border border-line bg-card px-2.5 text-xs font-medium text-ink-2 transition-colors hover:bg-chip hover:text-ink"
+          class="sd-press inline-flex h-9 items-center gap-1 rounded-xl border border-line bg-card px-2.5 text-xs font-medium text-ink-2 transition-colors hover:bg-chip hover:text-ink"
           @click="toggleAllLanes"
         >
           <ChevronUp v-if="allFoldablesExpanded" :size="14" aria-hidden="true" />
           <ChevronDown v-else :size="14" aria-hidden="true" />
           {{ allFoldablesExpanded ? '折叠长泳道' : '展开全部泳道' }}
         </button>
-        <LayoutGroup id="timeline-span-days">
-          <div class="inline-flex rounded-[10px] bg-chip/70 p-0.5 text-xs" role="group" aria-label="时间跨度">
-            <button
-              v-for="opt in [14, 30]"
-              :key="opt"
-              type="button"
-              class="relative isolate h-9 rounded-[8px] px-2.5 font-medium transition-colors"
-              :class="spanDays === opt ? 'text-ink' : 'text-muted hover:text-ink'"
-              :aria-pressed="spanDays === opt"
-              @click="emit('update:spanDays', opt)"
-            >
-              <motion.span
-                v-if="spanDays === opt"
-                layout-id="timeline-span-pill"
-                :transition="SPRING_PILL"
-                class="pointer-events-none absolute inset-0 rounded-[8px] bg-card shadow-xs"
-                aria-hidden="true"
-              />
-              <span class="relative z-10">{{ opt }} 天</span>
-            </button>
-          </div>
-        </LayoutGroup>
+        <SegTabs v-model="spanModel" :options="SPAN_OPTIONS" label="时间跨度" />
         <nav aria-label="时间窗口切换" class="flex items-center gap-0.5">
           <button
             type="button"
-            class="grid size-10 place-items-center rounded-[10px] text-ink-2 transition-colors hover:bg-chip"
+            class="sd-press grid size-10 place-items-center rounded-xl text-ink-2 transition-colors hover:bg-chip"
             :aria-label="`向前 ${shiftStep} 天`"
             @click="emit('shift', -shiftStep)"
           >
@@ -295,14 +256,14 @@ function isCompleted(entry: CalendarEntry) {
           </button>
           <button
             type="button"
-            class="h-10 rounded-[10px] px-2.5 text-[13px] font-medium text-ink-2 transition-colors hover:bg-chip"
+            class="sd-press h-10 rounded-xl px-2.5 text-[13px] font-medium text-ink-2 transition-colors hover:bg-chip"
             @click="emit('today')"
           >
             回到今天
           </button>
           <button
             type="button"
-            class="grid size-10 place-items-center rounded-[10px] text-ink-2 transition-colors hover:bg-chip"
+            class="sd-press grid size-10 place-items-center rounded-xl text-ink-2 transition-colors hover:bg-chip"
             :aria-label="`向后 ${shiftStep} 天`"
             @click="emit('shift', shiftStep)"
           >

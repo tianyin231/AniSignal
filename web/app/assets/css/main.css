@@ -8,6 +8,9 @@
 @theme {
   --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Noto Sans SC", "Microsoft YaHei", "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+  /* 1920 及以上的大屏：首页三栏、列表双列从这里开始 */
+  --breakpoint-3xl: 112rem;
+  --breakpoint-4xl: 144rem;
   --font-display: "Space Grotesk", ui-sans-serif, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
@@ -26,14 +29,14 @@
   --sd-ink: #0d1b2a;
   --sd-ink-2: #2e3d52;
   --sd-muted: #56657a;
-  --sd-faint: #74828f;
+  --sd-faint: #617081;
   --sd-brand: #2354f0;
   --sd-brand-ink: #1c45d0;
   --sd-brand-soft: #e9efff;
   --sd-chip: #eef2f7;
   --sd-ok: #139a63;
   --sd-warn: #c9761f;
-  --sd-hot: #d6492a;
+  --sd-hot: #c83f20;
   --sd-shadow: 0 1px 2px rgb(13 27 42 / 0.04), 0 10px 28px -14px rgb(13 27 42 / 0.16);
 
   --sd-wuwa: #d4a21c;
@@ -71,7 +74,7 @@
   --sd-ink: #edf1f7;
   --sd-ink-2: #c2cbd8;
   --sd-muted: #98a3b3;
-  --sd-faint: #7a8698;
+  --sd-faint: #8491a3;
   --sd-brand: #5c87ff;
   --sd-brand-ink: #9db6ff;
   --sd-brand-soft: rgb(92 135 255 / 0.14);
@@ -166,7 +169,8 @@
 }
 
 @layer base {
-  html {
+  /* 平滑滚动只留给产品介绍页的页内锚点；换页时应当直接回到顶部 */
+  html:has(#as-main) {
     scroll-behavior: smooth;
   }
   /* Tailwind v4 preflight 不给 button 手型；操作型元素统一手型与禁用态 */
@@ -212,6 +216,53 @@
     border: 1px solid var(--sd-line);
     box-shadow: var(--sd-shadow);
   }
+  /* 页面主体宽度随屏幕分三档放宽，顶栏、正文、页脚共用，左右边缘始终对齐 */
+  .sd-shell {
+    margin-inline: auto;
+    width: 100%;
+    max-width: 1280px;
+    padding-inline: 16px;
+  }
+  @media (min-width: 64rem) {
+    .sd-shell {
+      padding-inline: 32px;
+    }
+  }
+  @media (min-width: 96rem) {
+    .sd-shell {
+      max-width: 1440px;
+    }
+  }
+  @media (min-width: 112rem) {
+    .sd-shell {
+      max-width: 1720px;
+    }
+  }
+  @media (min-width: 144rem) {
+    .sd-shell {
+      max-width: 2120px;
+    }
+  }
+  /* 栏目页大标题 */
+  .sd-page-title {
+    @apply text-[28px] font-bold leading-tight text-ink md:text-[34px];
+    letter-spacing: -0.02em;
+  }
+  /* 标题以《「【 开头时左移半格，让笔画与上下行的左边缘对齐 */
+  .sd-hang {
+    text-indent: -0.46em;
+  }
+  /* 分段筛选的滑块：浅色为白卡，深色提亮一档，避免比底槽更暗 */
+  .sd-seg-pill {
+    background: var(--sd-card);
+    box-shadow:
+      0 1px 2px rgb(13 27 42 / 0.1),
+      0 3px 8px -2px rgb(13 27 42 / 0.12);
+  }
+  .dark .sd-seg-pill {
+    background: #2c3648;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.4);
+  }
   /* 横向滑动卡带：隐藏滚动条，保持流畅触屏惯性 */
   .rail-scroll {
     scrollbar-width: none;
@@ -253,11 +304,15 @@
     background: var(--sd-brand);
     transition: background-color 0.15s ease, box-shadow 0.15s ease;
   }
+  /* 深色底上的论坛蓝偏亮，白字需要更深的填充色 */
+  .dark .btn-primary {
+    background: #3d6af0;
+  }
   .btn-primary:hover {
     background: var(--sd-brand-ink);
   }
   .dark .btn-primary:hover {
-    background: #4a76f0;
+    background: #345fe0;
   }
   .btn-primary:active {
     box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.25);
@@ -306,10 +361,14 @@
   .select {
     @apply cursor-pointer pr-8;
     -webkit-appearance: none;
+    -moz-appearance: none;
     appearance: none;
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 0.6rem center;
+  }
+  .select::picker-icon {
+    display: none;
   }
   .textarea {
     @apply leading-relaxed;
@@ -330,6 +389,12 @@
     outline: 2px solid rgb(59 130 246 / 0.5);
     outline-offset: 2px;
   }
+}
+
+/* 防止部分浏览器/WebView 的未分层 select 样式覆盖 @layer components 内的 appearance: none */
+select.select {
+  -webkit-appearance: none;
+  appearance: none;
 }
 
 /*
@@ -408,6 +473,195 @@ html[data-wallpaper] .wall-heading::before {
   filter: blur(16px);
 }
 
+/* 图片卡：悬停时整卡轻抬、画面缓慢推近，按下时回缩 */
+.sd-tile {
+  transition:
+    transform 0.45s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.sd-tile:active {
+  transform: scale(0.98);
+  transition-duration: 0.12s;
+}
+.sd-tile-img {
+  transition: transform 0.8s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (hover: hover) {
+  .sd-tile:hover:not(:active) {
+    transform: translateY(-3px);
+    box-shadow: 0 22px 44px -20px rgb(13 27 42 / 0.42);
+  }
+  .group:hover .sd-tile-img {
+    transform: scale(1.045);
+  }
+}
+/* 封面底部渐进虚化：封面自带大字时，叠在上面的标题依然清楚 */
+.sd-tile-veil {
+  background: linear-gradient(180deg, transparent, rgb(6 10 18 / 0.3) 36%, rgb(6 10 18 / 0.54) 68%, rgb(6 10 18 / 0.66));
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  -webkit-mask-image: linear-gradient(180deg, transparent, #000 52%);
+  mask-image: linear-gradient(180deg, transparent, #000 52%);
+}
+
+/* 可点按元素的统一按压反馈 */
+.sd-press {
+  transition-property: color, background-color, border-color, opacity, transform;
+  transition-duration: 0.18s;
+}
+.sd-press:active:not(:disabled) {
+  transform: scale(0.955);
+  transition-duration: 0.06s;
+}
+
+/* 入场：首屏各块依次到位（先主后次），不影响内容可见时间 */
+@keyframes sd-arrive {
+  from {
+    opacity: 0.2;
+    transform: translateY(14px) scale(0.985);
+  }
+}
+.sd-stagger > * {
+  animation: sd-arrive 0.55s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation-delay: calc(min(var(--i, 0), 9) * 45ms);
+}
+/* 滚动到眼前时浮入一次（v-rise） */
+.sd-rise-wait {
+  opacity: 0;
+}
+.sd-rise {
+  animation: sd-rise 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes sd-rise {
+  from {
+    opacity: 0;
+    transform: translateY(22px);
+  }
+}
+/* 切换筛选或日期：新内容从所选方向滑入（--dir 为 1 / -1） */
+@keyframes sd-slide {
+  from {
+    opacity: 0.15;
+    transform: translateX(calc(var(--dir, 0) * 26px)) translateY(calc((1 - var(--dir, 0) * var(--dir, 0)) * 6px));
+  }
+}
+.sd-slide {
+  animation: sd-slide 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* 图标与小浮层的弹出、收回 */
+.sd-pop-enter-active {
+  transition: opacity 0.2s ease, transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.sd-pop-leave-active {
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+.sd-pop-enter-from,
+.sd-pop-leave-to {
+  opacity: 0;
+  transform: scale(0.6);
+}
+/* 大图浮层 */
+.sd-lightbox-enter-active,
+.sd-lightbox-leave-active {
+  transition: opacity 0.22s ease;
+}
+.sd-lightbox-enter-active img {
+  transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.sd-lightbox-enter-from,
+.sd-lightbox-leave-to {
+  opacity: 0;
+}
+.sd-lightbox-enter-from img {
+  transform: scale(0.94);
+}
+/* 底部导航选中时图标轻弹一下 */
+@keyframes sd-tab-pop {
+  40% {
+    transform: translateY(-3px) scale(1.14);
+  }
+}
+.sd-tab-pop {
+  animation: sd-tab-pop 0.42s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* 大屏双列列表：每行两条，中缝一条细线 */
+@media (min-width: 112rem) {
+  .sd-rows-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-bottom: -1px;
+  }
+  .sd-rows-2 > * {
+    border-bottom: 1px solid var(--sd-line-soft) !important;
+  }
+  .sd-rows-2 > :nth-child(odd) {
+    border-right: 1px solid var(--sd-line-soft);
+  }
+}
+/* 首页已是三栏，更宽的屏幕才把信息流再分成两列 */
+@media (min-width: 144rem) {
+  .sd-rows-2-wide {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-bottom: -1px;
+  }
+  .sd-rows-2-wide > * {
+    border-bottom: 1px solid var(--sd-line-soft) !important;
+  }
+  .sd-rows-2-wide > :nth-child(odd) {
+    border-right: 1px solid var(--sd-line-soft);
+  }
+}
+/* 长列表离屏行跳过布局与绘制 */
+.sd-feed-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 136px;
+}
+/* 内容流吸顶筛选条 */
+.sd-feed-head {
+  background: color-mix(in srgb, var(--sd-card) 94%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(1.5);
+  backdrop-filter: blur(20px) saturate(1.5);
+}
+/*
+ * 壁纸模式：筛选条与所在卡片共用同一层玻璃，不再叠第二层底色（浅色下会整条发白）。
+ * 卡片玻璃移到伪元素，筛选条的模糊才能取到壁纸与列表，而不是把卡片底色再叠一遍。
+ */
+html[data-wallpaper] .panel:has(> .sd-feed-head) {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+html[data-wallpaper] .panel:has(> .sd-feed-head)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--sd-wall-card);
+  -webkit-backdrop-filter: blur(20px) saturate(1.1);
+  backdrop-filter: blur(20px) saturate(1.1);
+}
+html[data-wallpaper] .sd-feed-head {
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  transition: background-color 0.25s ease;
+}
+/* 吸顶后有内容从下方滑过，才补上模糊与一点底色保证可读 */
+html[data-wallpaper] .sd-feed-head[data-stuck] {
+  background: color-mix(in srgb, var(--sd-bg) 34%, transparent);
+  -webkit-backdrop-filter: blur(24px) saturate(1.1);
+  backdrop-filter: blur(24px) saturate(1.1);
+}
+html.dark[data-wallpaper] .sd-feed-head[data-stuck] {
+  background: color-mix(in srgb, var(--sd-card) 46%, transparent);
+}
+
 /* 履约阶梯当前节点的雷达脉冲 */
 .stage-pulse {
   position: relative;
@@ -433,7 +687,7 @@ html[data-wallpaper] .wall-heading::before {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html {
+  html:has(#as-main) {
     scroll-behavior: auto;
   }
   .stage-pulse::after {
@@ -444,6 +698,7 @@ html[data-wallpaper] .wall-heading::before {
   *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
   }
 }
 
@@ -506,6 +761,31 @@ html[data-wallpaper] .wall-heading::before {
 }
 ::view-transition-new(root) {
   z-index: 9999;
+}
+
+/* 点开内容：列表封面展开为详情大图，其余画面交叉淡化（useCoverMorph） */
+html[data-morph] .sd-cover-target {
+  view-transition-name: sd-cover;
+}
+html[data-morph]::view-transition-old(root) {
+  animation: sd-fade-out 0.18s ease-out both;
+}
+html[data-morph]::view-transition-new(root) {
+  animation: sd-fade-in 0.34s ease-out both;
+}
+html[data-morph]::view-transition-group(sd-cover) {
+  z-index: 10000;
+  overflow: hidden;
+  border-radius: 14px;
+  animation-duration: 0.46s;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+html[data-morph]::view-transition-old(sd-cover),
+html[data-morph]::view-transition-new(sd-cover) {
+  height: 100%;
+  width: 100%;
+  object-fit: cover;
+  animation-duration: 0.3s;
 }
 
 /* 平滑高度展开/收起容器（SmoothCollapse） */

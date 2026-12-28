@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { ChevronLeft, ChevronRight, ExternalLink, Sparkles, ThumbsDown, Undo2 } from 'lucide-vue-next'
-import { FEED_PAGE_SIZE, type IntentMatchRow } from '~/composables/useAccountCenter'
+import { ExternalLink, Sparkles, ThumbsDown, Undo2 } from 'lucide-vue-next'
+import { type IntentMatchRow } from '~/composables/useAccountCenter'
 import { platformLabel } from '~/utils/lexicon'
 import { toRawItem } from '~/utils/public-utils'
 import { relativeTime, toTimestamp } from '~/utils/schedule'
+import { hangClass } from '~/utils/text'
 
 // 我的关注流：支持在「语义意图」与「关键词」两种筛选流之间无缝切换。
 const emit = defineEmits<{ addKeyword: [], addIntent: [] }>()
@@ -34,7 +35,31 @@ const actionBusyId = ref<number | null>(null)
 
 const selectedKeyword = computed(() => enabledKeywords.value.find(k => k.id === feedKeywordId.value) ?? null)
 const selectedIntent = computed(() => intents.value.find(item => item.id === intentFilterId.value) ?? null)
-const pillClass = (active: boolean) => active ? 'bg-ink font-semibold text-card' : 'bg-chip text-ink-2 hover:text-ink'
+
+const feedModeOptions = computed(() => [
+  { key: 'intents' as const, label: intentMatchesTotal.value > 0 ? `语义意图 ${intentMatchesTotal.value}` : '语义意图', icon: Sparkles },
+  { key: 'keywords' as const, label: (feed.value?.total ?? 0) > 0 ? `关键词 ${feed.value?.total}` : '关键词' },
+])
+const feedModeModel = computed<'intents' | 'keywords'>({
+  get: () => feedMode.value,
+  set: mode => center.selectFeedMode(mode),
+})
+const intentFilterOptions = computed(() => [
+  { key: '', label: '全部意图' },
+  ...enabledIntents.value.map(item => ({ key: String(item.id), label: item.name, count: item.match_count_7d || undefined })),
+])
+const intentFilterModel = computed({
+  get: () => (intentFilterId.value ? String(intentFilterId.value) : ''),
+  set: val => center.filterIntentMatches(val ? Number(val) : null),
+})
+const keywordFilterOptions = computed(() => [
+  { key: '', label: '全部' },
+  ...enabledKeywords.value.map(k => ({ key: String(k.id), label: k.keyword, count: k.matches || undefined })),
+])
+const keywordFilterModel = computed({
+  get: () => (feedKeywordId.value ? String(feedKeywordId.value) : ''),
+  set: val => center.filterFeed(val ? Number(val) : null),
+})
 
 async function dismissRow(row: IntentMatchRow) {
   if (actionBusyId.value !== null) return
@@ -69,35 +94,11 @@ watch(intentMatches, () => {
 </script>
 
 <template>
-  <section class="panel min-w-0 overflow-hidden" aria-labelledby="feed-title">
-    <header class="flex flex-wrap items-center justify-between gap-2 px-5 pt-4">
+  <section class="panel min-w-0 overflow-clip" aria-labelledby="feed-title">
+    <header class="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 sm:px-5">
       <div class="flex flex-wrap items-center gap-2.5">
-        <h2 id="feed-title" class="text-base font-bold text-ink">我的关注流</h2>
-        <div class="inline-flex rounded-full bg-chip p-0.5 text-xs" role="tablist" aria-label="关注流视图">
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="feedMode === 'intents'"
-            class="inline-flex h-7 items-center gap-1 rounded-full px-3 transition-colors"
-            :class="feedMode === 'intents' ? 'bg-card font-semibold text-ink shadow-xs' : 'text-muted hover:text-ink'"
-            @click="center.selectFeedMode('intents')"
-          >
-            <Sparkles :size="12" aria-hidden="true" />
-            <span>语义意图</span>
-            <span v-if="intentMatchesTotal > 0" class="num text-[11px] opacity-75">{{ intentMatchesTotal }}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            :aria-selected="feedMode === 'keywords'"
-            class="inline-flex h-7 items-center gap-1 rounded-full px-3 transition-colors"
-            :class="feedMode === 'keywords' ? 'bg-card font-semibold text-ink shadow-xs' : 'text-muted hover:text-ink'"
-            @click="center.selectFeedMode('keywords')"
-          >
-            <span>关键词</span>
-            <span v-if="(feed?.total ?? 0) > 0" class="num text-[11px] opacity-75">{{ feed?.total }}</span>
-          </button>
-        </div>
+        <h2 id="feed-title" class="text-[17px] font-bold text-ink">我的关注流</h2>
+        <SegTabs v-model="feedModeModel" :options="feedModeOptions" label="关注流视图" />
       </div>
 
       <span v-if="feedMode === 'keywords' && !loading.feed && !errors.feed" class="flex items-center gap-2 text-xs text-muted">
@@ -119,29 +120,7 @@ watch(intentMatches, () => {
 
     <!-- 语义意图筛选流 -->
     <template v-if="feedMode === 'intents'">
-      <nav v-if="enabledIntents.length > 1" class="mt-3 flex gap-1.5 overflow-x-auto px-5 [scrollbar-width:none]" aria-label="按语义意图筛选">
-        <button
-          type="button"
-          class="h-8 shrink-0 rounded-full px-3 text-[13px] transition-colors"
-          :class="pillClass(!intentFilterId)"
-          :aria-pressed="!intentFilterId"
-          @click="center.filterIntentMatches(null)"
-        >
-          全部意图
-        </button>
-        <button
-          v-for="item in enabledIntents"
-          :key="item.id"
-          type="button"
-          class="h-8 shrink-0 rounded-full px-3 text-[13px] transition-colors"
-          :class="pillClass(intentFilterId === item.id)"
-          :aria-pressed="intentFilterId === item.id"
-          @click="center.filterIntentMatches(intentFilterId === item.id ? null : item.id)"
-        >
-          {{ item.name }}
-          <span v-if="item.match_count_7d > 0" class="num ml-0.5 text-[11px] opacity-70">{{ item.match_count_7d }}</span>
-        </button>
-      </nav>
+      <FilterChips v-if="enabledIntents.length > 1" v-model="intentFilterModel" :options="intentFilterOptions" label="按语义意图筛选" class="mt-3 px-4 sm:px-5" />
 
       <div class="mt-3 border-t border-line-soft">
         <UiSkeleton v-if="loading.intentMatches && !intentMatches.length" variant="agenda" :rows="4" label="正在加载语义命中…" />
@@ -149,7 +128,7 @@ watch(intentMatches, () => {
           <UiNotice tone="warn">{{ errors.intentMatches }}<button type="button" class="ml-2 font-semibold underline" @click="center.fetchIntentMatches()">重试</button></UiNotice>
         </div>
         <ul v-else-if="intentMatches.length" class="divide-y divide-line-soft" :class="loading.intentMatches ? 'opacity-60 transition-opacity' : ''">
-          <li v-for="row in intentMatches" :key="row.id" class="px-5 py-3.5 transition-colors hover:bg-canvas/40">
+          <li v-for="row in intentMatches" :key="row.id" class="px-4 py-3.5 transition-colors hover:bg-canvas/40 sm:px-5">
             <div v-if="dismissedLocal[row.id]" class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-chip/60 px-3.5 py-2.5 text-xs text-muted">
               <span>已标记为不相关，后续将减少此类相似内容</span>
               <button
@@ -178,11 +157,12 @@ watch(intentMatches, () => {
                   :href="row.url"
                   target="_blank"
                   rel="noopener noreferrer"
-                  class="text-[15px] font-semibold leading-snug text-ink hover:text-brand-ink"
+                  class="text-[16px] font-semibold leading-snug text-ink hover:text-brand-ink"
+                  :class="hangClass(row.title)"
                 >
                   {{ row.title }}
                 </a>
-                <span v-else class="text-[15px] font-semibold leading-snug text-ink">{{ row.title }}</span>
+                <span v-else class="text-[16px] font-semibold leading-snug text-ink" :class="hangClass(row.title)">{{ row.title }}</span>
                 <ExternalLink v-if="row.url" :size="14" class="mt-1 shrink-0 text-faint" aria-hidden="true" />
               </div>
 
@@ -196,7 +176,7 @@ watch(intentMatches, () => {
               <div class="mt-2 flex items-center justify-end gap-2 text-xs text-faint">
                 <button
                   type="button"
-                  class="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-muted transition-colors hover:bg-chip hover:text-ink disabled:opacity-40"
+                  class="sd-press inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-muted transition-colors hover:bg-chip hover:text-ink disabled:opacity-40"
                   :disabled="actionBusyId === row.id"
                   title="隐藏本条并减少后续相似内容"
                   @click="dismissRow(row)"
@@ -218,38 +198,12 @@ watch(intentMatches, () => {
         </div>
       </div>
 
-      <footer v-if="!errors.intentMatches && intentMatchesTotal > FEED_PAGE_SIZE" class="flex items-center justify-between gap-3 border-t border-line-soft px-5 py-3 text-xs text-muted">
-        <span>每页 {{ FEED_PAGE_SIZE }} 条</span>
-        <div class="flex items-center gap-1">
-          <button type="button" class="grid size-8 place-items-center rounded-full hover:bg-chip" :disabled="intentMatchesPage <= 1 || loading.intentMatches" aria-label="上一页" @click="center.intentMatchesGoPage(intentMatchesPage - 1)">
-            <ChevronLeft :size="16" />
-          </button>
-          <span class="mono min-w-16 text-center">{{ intentMatchesPage }} / {{ intentMatchesTotalPages }}</span>
-          <button type="button" class="grid size-8 place-items-center rounded-full hover:bg-chip" :disabled="intentMatchesPage >= intentMatchesTotalPages || loading.intentMatches" aria-label="下一页" @click="center.intentMatchesGoPage(intentMatchesPage + 1)">
-            <ChevronRight :size="16" />
-          </button>
-        </div>
-      </footer>
+      <PagerBar v-if="!errors.intentMatches && intentMatchesTotal > 0" :page="intentMatchesPage" :pages="intentMatchesTotalPages" :total="intentMatchesTotal" @go="center.intentMatchesGoPage" />
     </template>
 
     <!-- 关键词筛选流 -->
     <template v-else>
-      <nav v-if="enabledKeywords.length > 1" class="mt-3 flex gap-1.5 overflow-x-auto px-5 [scrollbar-width:none]" aria-label="按关键词筛选">
-        <button type="button" class="h-8 shrink-0 rounded-full px-3 text-[13px] transition-colors" :class="pillClass(!feedKeywordId)" :aria-pressed="!feedKeywordId" @click="center.filterFeed(null)">
-          全部
-        </button>
-        <button
-          v-for="k in enabledKeywords"
-          :key="k.id"
-          type="button"
-          class="h-8 shrink-0 rounded-full px-3 text-[13px] transition-colors"
-          :class="pillClass(feedKeywordId === k.id)"
-          :aria-pressed="feedKeywordId === k.id"
-          @click="center.filterFeed(feedKeywordId === k.id ? null : k.id)"
-        >
-          {{ k.keyword }} <span class="num ml-0.5 text-[11px] opacity-70">{{ k.matches }}</span>
-        </button>
-      </nav>
+      <FilterChips v-if="enabledKeywords.length > 1" v-model="keywordFilterModel" :options="keywordFilterOptions" label="按关键词筛选" class="mt-3 px-4 sm:px-5" />
 
       <div class="mt-3 border-t border-line-soft">
         <UiSkeleton v-if="loading.feed && !feed" variant="agenda" :rows="5" label="正在加载关注流…" />
@@ -270,18 +224,7 @@ watch(intentMatches, () => {
         </div>
       </div>
 
-      <footer v-if="!errors.feed && (feed?.total ?? 0) > FEED_PAGE_SIZE" class="flex items-center justify-between gap-3 border-t border-line-soft px-5 py-3 text-xs text-muted">
-        <span>每页 {{ FEED_PAGE_SIZE }} 条</span>
-        <div class="flex items-center gap-1">
-          <button type="button" class="grid size-8 place-items-center rounded-full hover:bg-chip" :disabled="feedPage <= 1 || loading.feed" aria-label="上一页" @click="center.feedGoPage(feedPage - 1)">
-            <ChevronLeft :size="16" />
-          </button>
-          <span class="mono min-w-16 text-center">{{ feedPage }} / {{ feedTotalPages }}</span>
-          <button type="button" class="grid size-8 place-items-center rounded-full hover:bg-chip" :disabled="feedPage >= feedTotalPages || loading.feed" aria-label="下一页" @click="center.feedGoPage(feedPage + 1)">
-            <ChevronRight :size="16" />
-          </button>
-        </div>
-      </footer>
+      <PagerBar v-if="!errors.feed && (feed?.total ?? 0) > 0" :page="feedPage" :pages="feedTotalPages" :total="feed?.total ?? 0" @go="center.feedGoPage" />
     </template>
   </section>
 </template>

@@ -101,7 +101,7 @@ onBeforeUnmount(center.dispose)
             :key="t.key"
             :to="tabRoute(t.key)"
             replace
-            class="relative isolate inline-flex h-9 shrink-0 items-center whitespace-nowrap rounded-full px-3.5 text-sm transition-colors"
+            class="sd-press relative isolate inline-flex h-10 shrink-0 items-center whitespace-nowrap rounded-full px-4 text-[15px] transition-colors md:h-9 md:px-3.5 md:text-sm"
             :class="tab === t.key ? 'font-semibold text-card' : 'text-ink-2 hover:bg-chip hover:text-ink'"
             :aria-current="tab === t.key ? 'page' : undefined"
           >
@@ -117,7 +117,7 @@ onBeforeUnmount(center.dispose)
         </nav>
       </LayoutGroup>
 
-    <div v-if="tab === 'feed'" class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_350px]">
+    <div v-if="tab === 'feed'" class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_350px] 2xl:grid-cols-[minmax(0,1fr)_380px]">
       <AccountFeed class="min-w-0" @add-keyword="focusKeywords" @add-intent="openIntentCreate" />
       <div class="space-y-5">
         <AccountIntents ref="intentsPanel" />

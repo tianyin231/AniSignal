@@ -123,7 +123,7 @@ const signedIn = computed(() => loaded.value && !!user.value)
     <section class="mb-6 flex flex-wrap items-end justify-between gap-4">
       <div class="wall-heading">
         <p class="mono mb-1.5 text-xs tracking-wide text-muted">选择接收信号的方式</p>
-        <h1 class="text-[28px] font-bold leading-tight text-ink sm:text-[32px]">订阅与通知</h1>
+        <h1 class="sd-page-title">订阅与通知</h1>
         <p class="mt-2 max-w-xl text-sm leading-relaxed text-muted">全站内容不登录也能看。想让新动态主动找到你，可以挑一种或几种方式组合使用。</p>
       </div>
       <NuxtLink v-if="!signedIn" :to="loginRoute('/watch')" class="btn-primary inline-flex h-10 items-center px-5">登录 / 注册</NuxtLink>

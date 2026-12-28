@@ -26,7 +26,8 @@ import {
 import { imageSrcset, imageUrl } from '~/utils/image'
 import { CONTENT_TYPE_LABELS } from '~/utils/lexicon'
 import { revisionBadgeLabel } from '~/utils/content-diff'
-import { isRedundantExcerpt } from '~/utils/text'
+import { compactTime } from '~/utils/schedule'
+import { hangClass, isRedundantExcerpt } from '~/utils/text'
 
 /**
  * 统一主题流内容卡片：同时承载「全部收录」图文/项目卡片与 GitHub Trending 排名卡片。
@@ -43,6 +44,9 @@ const emit = defineEmits<{
 }>()
 
 const { mediaMode } = useSiteConfig()
+const feedNow = useState('feed-now', () => Date.now())
+const openWithCover = useCoverMorph()
+const timeLabel = computed(() => compactTime(props.item.publishedAt, feedNow.value))
 const imageMode = computed(() => mediaMode(props.item.platform, 'image'))
 const failedUrls = ref<string[]>([])
 
@@ -89,12 +93,13 @@ function markFailed(url: string) {
 </script>
 
 <template>
-  <article class="panel group overflow-hidden transition-colors hover:border-brand/35">
+  <article class="panel sd-feed-row group overflow-hidden transition-colors hover:border-brand/35">
     <NuxtLink
       :to="detailTo"
       :external="externalOnlyJump"
       :target="externalOnlyJump ? '_blank' : undefined"
       class="flex min-w-0 items-start gap-3.5 p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand sm:gap-4 sm:p-5"
+      @click.capture="!externalOnlyJump && visibleImages.length === 1 && openWithCover($event, item.id)"
     >
       <!-- 可选排名列（Trending 刊物模式） -->
       <div v-if="trending" class="flex w-9 shrink-0 flex-col items-center pt-0.5 text-center">
@@ -146,13 +151,13 @@ function markFailed(url: string) {
           >
             <GitCompareArrows :size="11" aria-hidden="true" />{{ revisionLabel }}
           </span>
-          <time v-if="item.publishedAt" class="mono ml-auto shrink-0 text-[11px] text-faint">{{ item.publishedAt }}</time>
+          <time v-if="item.publishedAt" class="ml-auto shrink-0 whitespace-nowrap tabular-nums text-xs text-faint" :title="item.publishedAt">{{ timeLabel }}</time>
         </div>
 
         <!-- 标题 / AI 中文解读 / 正文摘录 + 可选单图或多图画廊 -->
         <div class="mt-2 flex gap-4" :class="visibleImages.length === 1 ? 'items-start' : 'flex-col'">
           <div class="min-w-0 flex-1">
-            <h3 v-if="!trending" class="line-clamp-2 text-[16px] font-bold leading-snug text-ink transition-colors group-hover:text-brand-ink">
+            <h3 v-if="!trending" class="line-clamp-2 text-pretty text-[17px] font-bold leading-snug text-ink transition-colors group-hover:text-brand-ink" :class="hangClass(item.brief?.headline && isGitRepo ? item.brief.headline : item.title)">
               {{ item.brief?.headline && isGitRepo ? item.brief.headline : item.title }}
             </h3>
             <p v-if="!trending && item.brief?.headline && isGitRepo" class="mono mt-0.5 truncate text-xs text-muted">
@@ -193,7 +198,8 @@ function markFailed(url: string) {
               referrerpolicy="no-referrer"
               :loading="priority ? 'eager' : 'lazy'"
               decoding="async"
-              class="absolute inset-0 size-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+              data-cover
+              class="sd-tile-img absolute inset-0 size-full object-cover"
               @error="markFailed(visibleImages[0]!)"
             >
           </div>

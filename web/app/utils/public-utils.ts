@@ -29,7 +29,7 @@ export const categoryMeta: Record<string, { label: string }> = {
   other: { label: '其他' },
 }
 
-const CONFIDENCE_LABEL: Record<string, '高' | '中' | '低'> = {
+export const CONFIDENCE_LABEL: Record<string, '高' | '中' | '低'> = {
   high: '高',
   medium: '中',
   low: '低',

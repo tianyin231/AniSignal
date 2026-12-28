@@ -1,11 +1,9 @@
 <script setup lang="ts">
-import { LayoutGroup, motion } from 'motion-v'
-import { RefreshCw } from 'lucide-vue-next'
+import { ChevronDown, RefreshCw } from 'lucide-vue-next'
 import { communityHomeTo, communityMeta } from '~/composables/useGameSection'
 import type { ApiEventBrief, ApiEventList, PublicContentList, PublicContentItem, CalendarDto, CodesDto, HomeChanges, PublicSource } from '~/composables/usePublicApi'
 import { toRawItem, utcTimestamp } from '~/utils/public-utils'
 import { ongoingActivities, upNextItems } from '~/utils/schedule'
-import { SPRING_PILL } from '~/utils/motion'
 
 useSeoMeta({ title: '首页 · AniSignal' })
 definePageMeta({
@@ -196,7 +194,20 @@ const trendingList = computed(() => (trendingData.value?.items ?? []).map(toRawI
 const trendingDelta = computed(() =>
   new Map((trendingData.value?.items ?? []).map(item => [String(item.id), item.delta_view ?? 0])),
 )
-const feedItems = computed(() => (feedData.value?.items ?? []).map(toRawItem))
+// 首屏「全部」列表略过上方精选已经展示的内容，避免同一条紧接着出现两次；
+// 若去重后首屏内容流会彻底为空（如小分区/新站点仅数条内容），则保留原列表避免误显空态。
+const feedItems = computed(() => {
+  const all = (feedData.value?.items ?? []).map(toRawItem)
+  if (feedTab.value !== 'all' || page.value !== 1 || !all.length) return all
+  const shown = new Set(featuredHighlights.value.slice(0, aggregate.value ? 5 : 4).map(i => i.id))
+  const filtered = all.filter(i => !shown.has(i.id))
+  return filtered.length ? filtered : all
+})
+// 手机端先给一屏多的量，其余点开再看，让下方的兑换码、热度榜够得着
+const PHONE_ROWS = 8
+const phoneExpanded = ref(false)
+watch([homeCommunity, feedTab], () => { phoneExpanded.value = false })
+const phoneFolded = computed(() => !phoneExpanded.value && page.value === 1 && feedItems.value.length > PHONE_ROWS)
 const totalPages = computed(() => feedData.value?.pages ?? 1)
 const feedTotal = computed(() => feedData.value?.total ?? 0)
 
@@ -213,16 +224,11 @@ const heroCover = computed(() => {
   return (rest.find(i => i.identity === 'official' && i.cover) ?? rest.find(i => i.cover) ?? items.find(i => i.cover))?.cover
 })
 const latestEvent = computed(() => {
-  const event = eventsData.value?.items[0]
+  // 精选里已有的不在头图重复预告
+  const titles = featuredHighlights.value.map(i => i.title)
+  const event = eventsData.value?.items.find(e => !titles.some(t => t.includes(e.title)))
   return event ? { title: event.title, to: `/events/${event.id}` } : null
 })
-
-// 精选大图在桌面端按 16:9 定高，右栏不再把它撑高：
-// 即将到来条目多时右栏只放它（最多 6 条，与大图等高），履约追踪移到下方侧栏顶部；
-// 条目少时两张卡仍并排放在右栏，总高与大图相当。手机端顺序不变。
-const UP_NEXT_INLINE_MAX = 3
-const statusInline = computed(() => upcomingCount.value <= UP_NEXT_INLINE_MAX)
-const upNextLimit = computed(() => (statusInline.value ? UP_NEXT_INLINE_MAX : 6))
 
 const refreshing = ref(false)
 const homeError = computed(() => requests.some(request => request.error.value))
@@ -233,9 +239,17 @@ async function goPage(p: number) {
   // 翻页按钮在列表底部：换页后回到内容流顶部，而不是停在新一页的末尾
   feedSection.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
-function selectTab(key: FeedTab) {
-  router.replace({ query: { ...route.query, feed: key === 'all' ? undefined : key, page: undefined } })
-}
+// 新列表从所选标签的方向滑入；换频道、翻页时为 0，仅轻微上浮
+const slideDir = ref(0)
+const feedTabModel = computed<FeedTab>({
+  get: () => feedTab.value,
+  set: (key) => {
+    const order = FEED_TABS.map(t => t.key)
+    slideDir.value = Math.sign(order.indexOf(key) - order.indexOf(feedTab.value))
+    router.replace({ query: { ...route.query, feed: key === 'all' ? undefined : key, page: undefined } })
+  },
+})
+watch([homeCommunity, page], () => { slideDir.value = 0 })
 
 async function refreshHome() {
   if (refreshing.value) return
@@ -324,6 +338,27 @@ onBeforeUnmount(() => {
 
 <template>
   <div>
+    <SectionNav>
+      <button
+        v-if="pendingNewContent"
+        type="button"
+        class="sd-press inline-flex h-10 items-center gap-1.5 whitespace-nowrap rounded-full bg-brand-soft px-3.5 text-[13px] font-semibold text-brand-ink transition-colors hover:bg-brand/20 md:h-9"
+        @click="applyUpdates"
+      >
+        <span class="size-1.5 animate-pulse rounded-full bg-brand" aria-hidden="true" />
+        有新内容
+      </button>
+      <button
+        type="button"
+        :disabled="refreshing"
+        class="sd-press inline-flex h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-full text-[13px] text-muted hover:bg-chip hover:text-ink disabled:cursor-wait max-sm:w-10 sm:px-3 md:h-9"
+        aria-label="刷新"
+        @click="pendingNewContent ? applyUpdates() : refreshHome()"
+      >
+        <RefreshCw :size="16" :class="{ 'animate-spin': refreshing }" aria-hidden="true" />
+        <span class="max-sm:hidden">{{ refreshing ? '刷新中…' : '刷新' }}</span>
+      </button>
+    </SectionNav>
     <Transition name="sd-view-fade" mode="out-in">
       <ChannelHero
         v-if="!aggregate"
@@ -346,124 +381,49 @@ onBeforeUnmount(() => {
       />
     </Transition>
 
-    <VersionOverview v-if="!aggregate" :key="homeCommunity" :game="homeCommunity" :now="referenceTime" />
-    <SectionNav>
-      <button
-        v-if="pendingNewContent"
-        type="button"
-        class="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full bg-brand-soft px-3 text-xs font-semibold text-brand-ink transition-colors hover:bg-brand/20"
-        @click="applyUpdates"
-      >
-        <span class="size-1.5 animate-pulse rounded-full bg-brand" aria-hidden="true" />
-        有新内容
-      </button>
-      <button
-        type="button"
-        :disabled="refreshing"
-        class="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[13px] text-muted transition-colors hover:bg-chip hover:text-ink disabled:cursor-wait"
-        @click="pendingNewContent ? applyUpdates() : refreshHome()"
-      >
-        <RefreshCw :size="14" :class="{ 'animate-spin': refreshing }" aria-hidden="true" />
-        {{ refreshing ? '刷新中…' : '刷新' }}
-      </button>
-    </SectionNav>
-
     <section v-if="homeError" role="alert" class="panel mb-5 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
       部分内容暂时加载失败。<button type="button" class="ml-1 underline" :disabled="refreshing" @click="refreshHome">重新加载</button>
     </section>
+    <VersionOverview v-if="!aggregate" :key="homeCommunity" :game="homeCommunity" :now="referenceTime" />
 
-    <!-- 精选大图 16:9 定高，右栏最后一张卡吸收余量保持底边对齐 -->
-    <div v-if="featuredHighlights.length" class="grid gap-3 md:gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-      <FeaturedHero :items="featuredHighlights" :show-community="aggregate" />
-      <div class="flex min-w-0 flex-col gap-3 md:gap-5">
-        <UpNextCard
-          class="lg:flex-1"
-          :calendar="calendarData"
-          :codes="codesData"
-          :now="referenceTime"
-          :calendar-scope="homeCommunity"
-          :limit="upNextLimit"
-          :footer="statusInline ? 'auto' : 'always'"
-        />
-        <StatusCard embedded :class="{ 'lg:hidden': !statusInline }" />
-      </div>
-    </div>
+    <HighlightShelf v-if="featuredHighlights.length" :items="featuredHighlights" :show-community="aggregate" :layout="aggregate ? 'bento' : 'row'" />
     <!-- 精选加载中：低干扰骨架，避免先闪"暂无"再替换 -->
-    <div v-else-if="highlightsStatus === 'pending' && !highlightsData" class="grid items-start gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]" aria-hidden="true">
-      <div class="panel min-h-[220px] w-full overflow-hidden p-5 sm:min-h-[380px] lg:aspect-video">
-        <div class="sd-skeleton size-full rounded-xl" />
-      </div>
-      <div class="panel space-y-3 p-5">
-        <div class="sd-skeleton h-4 w-24 rounded" />
-        <div class="sd-skeleton h-3.5 w-full rounded" />
-        <div class="sd-skeleton h-3.5 w-4/5 rounded" />
-        <div class="sd-skeleton h-3.5 w-3/5 rounded" />
-      </div>
-    </div>
-    <!-- 精选缺位（无数据/加载失败）：不放大空框，右栏卡片双列补位 -->
-    <div v-else class="grid items-start gap-5 md:grid-cols-2">
-      <UpNextCard :calendar="calendarData" :codes="codesData" :now="referenceTime" :calendar-scope="homeCommunity" />
-      <StatusCard embedded />
-    </div>
+    <div v-else-if="highlightsStatus === 'pending' && !highlightsData" class="sd-skeleton h-[200px] rounded-[20px] sm:h-[340px] lg:h-[388px] 2xl:h-[420px] 3xl:h-[468px] 4xl:h-[540px]" aria-hidden="true" />
 
-    <ActivityStrip
-      :entries="calendarData?.ongoing ?? []"
-      :now="referenceTime"
-      :calendar-scope="homeCommunity"
-      :show-community="aggregate"
-    />
-
-    <HomeChangesList
-      :key="homeCommunity"
-      class="mt-4 md:mt-6 lg:mt-10"
-      :calendar="calendarData"
-      :changes="changesData"
-      :now="referenceTime"
-      :show-community="aggregate"
-    />
-
-    <div class="mt-4 grid items-start gap-3 md:mt-6 md:gap-5 lg:mt-10 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:gap-6">
+    <!--
+      桌面端：内容流 + 侧栏，大屏侧栏拆成两列；侧栏滚到末尾后停在原处，不会随长列表留下整片空白。
+      手机端按「未来一周 → 内容流 → 进行中 → 其余」重排。
+    -->
+    <div class="mt-4 grid grid-cols-1 items-start gap-4 md:mt-5 md:grid-cols-2 md:gap-5 lg:grid-cols-[minmax(0,1fr)_352px] lg:gap-6 2xl:grid-cols-[minmax(0,1fr)_384px] 3xl:grid-cols-[minmax(0,1fr)_372px_372px]">
       <section
         ref="feedSection"
-        class="panel min-w-0 scroll-mt-28 overflow-hidden md:scroll-mt-20"
+        class="panel min-w-0 scroll-mt-16 max-lg:order-2 md:scroll-mt-20 md:max-lg:col-span-2"
         :class="{ 'sd-loading-strip': feedStatus === 'pending' && feedItems.length > 0 }"
         aria-labelledby="feed-title"
       >
-        <header class="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-5">
-          <h2 id="feed-title" class="text-lg font-bold text-ink">最新 · 最热</h2>
-          <LayoutGroup id="home-feed-tabs">
-            <div role="tablist" aria-label="内容筛选" class="flex gap-0.5 rounded-[10px] bg-chip p-[3px]">
-              <button
-                v-for="tab in FEED_TABS"
-                :key="tab.key"
-                type="button"
-                role="tab"
-                :aria-selected="feedTab === tab.key"
-                class="relative isolate h-8 rounded-lg px-3.5 text-[13px] transition-colors"
-                :class="feedTab === tab.key ? 'font-semibold text-ink' : 'text-muted hover:text-ink'"
-                @click="selectTab(tab.key)"
-              >
-                <motion.span
-                  v-if="feedTab === tab.key"
-                  layout-id="home-feed-pill"
-                  :transition="SPRING_PILL"
-                  class="pointer-events-none absolute inset-0 rounded-lg bg-card shadow-sm"
-                  aria-hidden="true"
-                />
-                <span class="relative z-10">{{ tab.label }}</span>
-              </button>
-            </div>
-          </LayoutGroup>
+        <!-- 筛选随列表吸顶，翻到深处也能直接切换 -->
+        <header v-stuck class="sd-feed-head sticky top-14 z-20 flex items-center justify-between gap-3 rounded-t-[15px] border-b border-line px-4 py-2.5 sm:px-5 sm:py-3 md:top-16">
+          <h2 id="feed-title" class="text-[17px] font-bold text-ink max-sm:sr-only">最新 · 最热</h2>
+          <SegTabs v-model="feedTabModel" :options="FEED_TABS" label="内容筛选" block />
         </header>
         <UiSkeleton v-if="feedStatus === 'pending' && !feedItems.length" variant="feed" :rows="6" label="正在加载动态…" />
         <div
           v-else
           :key="feedRevealKey"
-          class="sd-reveal transition-opacity duration-200"
+          class="sd-rows-2-wide sd-slide transition-opacity duration-200"
           :class="{ 'opacity-65': feedStatus === 'pending' }"
+          :style="{ '--dir': slideDir }"
         >
-          <RawFeedRow v-for="row in feedItems" :key="row.id" :item="row" :show-community="aggregate" />
-          <div v-if="!feedItems.length" class="px-4 py-16 text-center text-sm text-muted">
+          <RawFeedRow v-for="(row, index) in feedItems" :key="row.id" :item="row" :show-community="aggregate" :class="{ 'max-md:hidden': phoneFolded && index >= PHONE_ROWS }" />
+          <button
+            v-if="phoneFolded"
+            type="button"
+            class="sd-press flex h-12 w-full items-center justify-center gap-1 text-[15px] font-semibold text-brand-ink md:hidden"
+            @click="phoneExpanded = true"
+          >
+            再看 {{ feedItems.length - PHONE_ROWS }} 条<ChevronDown :size="17" aria-hidden="true" />
+          </button>
+          <div v-if="!feedItems.length" class="col-span-full px-4 py-16 text-center text-sm text-muted">
             <template v-if="!enabledSources.length && sourcesRequest.status.value !== 'pending'">
               <p>当前尚未启用采集信源。</p>
               <NuxtLink to="/admin/targets" class="mt-2 inline-block font-medium text-brand-ink hover:underline">
@@ -473,24 +433,22 @@ onBeforeUnmount(() => {
             <p v-else>近 7 天暂无内容。</p>
           </div>
         </div>
-        <footer class="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-2.5 text-xs text-muted sm:px-5">
-          <span>近 7 天共 <span class="num text-[13px] font-semibold text-ink-2">{{ feedTotal }}</span> 条</span>
-          <div v-if="totalPages > 1" class="flex items-center gap-1">
-            <button :disabled="page <= 1" class="h-9 rounded-[10px] px-3 transition-colors hover:bg-chip hover:text-ink disabled:opacity-40" @click="goPage(page - 1)">上一页</button>
-            <span class="mono px-1.5">{{ page }} / {{ totalPages }}</span>
-            <button :disabled="page >= totalPages" class="h-9 rounded-[10px] px-3 transition-colors hover:bg-chip hover:text-ink disabled:opacity-40" @click="goPage(page + 1)">下一页</button>
-          </div>
-        </footer>
+        <PagerBar :class="{ 'max-md:hidden': phoneFolded }" :page="page" :pages="totalPages" :total="feedTotal" label="近 7 天共" @go="goPage" />
       </section>
 
-      <aside class="flex min-w-0 flex-col gap-3 md:gap-5" aria-label="首页侧栏">
-        <!-- 桌面端右栏放不下时，履约追踪排在侧栏第一位 -->
-        <StatusCard v-if="featuredHighlights.length && !statusInline" embedded class="hidden lg:block" />
-        <TrendingCard :items="trendingList" :deltas="trendingDelta" :more-to="{ path: '/contents', query: { ...sectionQuery, tab: 'trending' } }" />
-        <EventsCard :events="eventsData?.items ?? []" :show-community="aggregate" :more-to="{ path: '/events', query: sectionQuery }" />
-        <CodesCard compact :codes="codesData?.items ?? []" :show-community="aggregate" />
-        <SourceHealthCard :sources="sourcesData?.items ?? []" compact />
-        <SubscribeCta />
+      <aside class="contents min-w-0 lg:sticky lg:bottom-6 lg:flex lg:min-h-[calc(100dvh-112px)] lg:flex-col lg:gap-5 lg:self-end 3xl:contents" aria-label="首页侧栏">
+        <div class="min-w-0 max-lg:contents lg:grid lg:gap-5 3xl:sticky 3xl:bottom-6 3xl:min-h-[calc(100dvh-112px)] 3xl:content-start 3xl:self-end">
+          <WeekAgendaCard class="min-w-0 max-lg:order-1 md:max-lg:self-stretch" :class="{ 'md:max-lg:col-span-2': !ongoingCount }" :calendar="calendarData" :codes="codesData" :now="referenceTime" :calendar-scope="homeCommunity" :show-community="aggregate" />
+          <OngoingCard class="min-w-0 max-md:order-3 md:max-lg:order-1 md:max-lg:self-stretch" :entries="calendarData?.ongoing ?? []" :now="referenceTime" :show-community="aggregate" />
+          <CodesCard v-rise class="min-w-0 max-lg:order-3" :codes="codesData?.items ?? []" :show-community="aggregate" />
+          <ChangesCard v-rise class="min-w-0 max-lg:order-3" :changes="changesData" :now="referenceTime" :show-community="aggregate" />
+        </div>
+        <div class="min-w-0 max-lg:contents lg:grid lg:gap-5 3xl:sticky 3xl:bottom-6 3xl:min-h-[calc(100dvh-112px)] 3xl:content-start 3xl:self-end">
+          <TrendingCard v-rise class="min-w-0 max-lg:order-4" :items="trendingList" :show-community="aggregate" :deltas="trendingDelta" :more-to="{ path: '/contents', query: { ...sectionQuery, tab: 'trending' } }" />
+          <EventsCard v-rise class="min-w-0 max-lg:order-4" :events="eventsData?.items ?? []" :show-community="aggregate" :more-to="{ path: '/events', query: sectionQuery }" />
+          <StatusCard v-rise class="max-lg:order-4" embedded />
+          <SubscribeCta v-rise class="min-w-0 max-lg:order-4 md:max-lg:col-span-2" />
+        </div>
       </aside>
     </div>
   </div>

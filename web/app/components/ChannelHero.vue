@@ -27,39 +27,40 @@ const quickLinks = computed(() => links.value.slice(0, 6))
 <template>
   <SignalHero
     v-if="meta"
-    class="mb-5"
+    class="mb-4 md:mb-5"
     :aria-label="`${meta.label}频道`"
     :cover="cover"
     cover-width="wide"
     :theme-class="channelThemeClass(communityKey)"
   >
-    <div class="flex flex-col gap-2 sm:gap-4 sm:py-3" :class="{ 'max-sm:-mt-8': cover }">
-      <p class="num text-xs font-medium uppercase tracking-[0.28em]" :class="tone.text">{{ meta.en }}</p>
-      <h1 class="text-[40px] font-extrabold leading-none tracking-wide text-white sm:text-[56px]">{{ meta.label }}</h1>
-      <div class="h-6 min-w-0">
+    <div class="flex flex-col sm:min-h-[184px]" :class="{ 'max-sm:-mt-24': cover }">
+      <p class="num text-xs font-medium uppercase tracking-[0.24em]" :class="tone.text">{{ meta.en }}</p>
+      <h1 class="mt-1.5 text-[36px] font-extrabold leading-none text-white sm:text-[48px]">{{ meta.label }}</h1>
+      <div class="mt-3 h-6 min-w-0">
         <NuxtLink v-if="latest" :to="latest.to" class="block max-w-xl truncate text-[15px] text-white/85 hover:text-white">
           最新：{{ latest.title }}
         </NuxtLink>
       </div>
-      <div class="mt-1 flex flex-wrap gap-x-7 gap-y-2">
-        <p><span class="num text-3xl font-bold" :class="tone.text">{{ ongoing }}</span><span class="ml-1.5 text-[13px] text-white/70">个活动进行中</span></p>
-        <p><span class="num text-3xl font-bold" :class="tone.text">{{ upcoming }}</span><span class="ml-1.5 text-[13px] text-white/70">项即将开始 / 截止</span></p>
-        <p><span class="num text-3xl font-bold" :class="tone.text">{{ newCount ?? '—' }}</span><span class="ml-1.5 text-[13px] text-white/70">条新内容 · 24h</span></p>
+      <div class="mt-auto flex flex-wrap items-end justify-between gap-x-8 gap-y-4 pt-5">
+        <div class="flex flex-wrap gap-x-6 gap-y-2 text-[13px] text-white/75">
+          <p><span class="num mr-1.5 text-2xl font-bold text-white">{{ ongoing }}</span>项进行中</p>
+          <p><span class="num mr-1.5 text-2xl font-bold text-white">{{ upcoming }}</span>项即将开始</p>
+          <p><span class="num mr-1.5 text-2xl font-bold text-white">{{ newCount ?? '—' }}</span>条新内容</p>
+        </div>
+        <nav v-if="quickLinks.length" class="-mx-5 flex h-9 max-w-[calc(100%+2.5rem)] gap-2 overflow-x-auto px-5 [scrollbar-width:none] sm:mx-0 sm:max-w-full sm:px-0" :aria-label="`${meta.label}官方入口`">
+          <a
+            v-for="link in quickLinks"
+            :key="link.url"
+            :href="link.url"
+            target="_blank"
+            rel="noopener"
+            class="inline-flex h-9 max-w-[16rem] shrink-0 items-center gap-1.5 rounded-full bg-white/12 px-3.5 text-[13px] text-white backdrop-blur-md transition-colors hover:bg-white/22"
+          >
+            <span class="truncate">{{ link.label || link.title }}</span>
+            <ArrowUpRight :size="13" class="shrink-0" aria-hidden="true" />
+          </a>
+        </nav>
       </div>
-      <!-- 桌面预留一行入口空间；过长时横滑，避免异步加载或换行改变头图高度。 -->
-      <nav :class="{ 'max-sm:hidden': !quickLinks.length }" class="-mx-5 mt-1 flex h-9 gap-2 overflow-x-auto px-5 [scrollbar-width:none] sm:mx-0 sm:px-0" :aria-label="`${meta.label}官方入口`">
-        <a
-          v-for="link in quickLinks"
-          :key="link.url"
-          :href="link.url"
-          target="_blank"
-          rel="noopener"
-          class="inline-flex h-9 max-w-[16rem] shrink-0 items-center gap-1.5 rounded-full border border-white/20 bg-white/5 px-3.5 text-[13px] text-white/90 transition-colors hover:border-accent hover:text-accent-ink"
-        >
-          <span class="truncate">{{ link.label || link.title }}</span>
-          <ArrowUpRight :size="13" class="shrink-0" aria-hidden="true" />
-        </a>
-      </nav>
     </div>
   </SignalHero>
 </template>

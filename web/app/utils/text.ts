@@ -227,3 +227,8 @@ export function isRedundantExcerpt(title: string | undefined, excerpt: string | 
   // 标题只是正文开头的几个字时，摘要仍有补充信息，保留
   return e.startsWith(t) && t.length >= Math.max(8, e.length * 0.5)
 }
+
+/** 标题以全角开括号、书名号开头时返回悬挂类名：符号自带半格空白，不左移会显得比上下行缩进。 */
+export function hangClass(title?: string | null): string {
+  return /^[《「『【〈（〔“]/.test(title?.trimStart() ?? '') ? 'sd-hang' : ''
+}

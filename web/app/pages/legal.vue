@@ -40,35 +40,35 @@ const docs = [
     <BackButton fallback="/" label="返回" />
 
     <section class="panel p-5 sm:p-6">
-      <p class="mono text-xs text-blue-600 dark:text-blue-300">LEGAL</p>
-      <h1 class="mt-1 text-2xl font-bold text-ink">条款、隐私与合规</h1>
-      <p class="mt-2 text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
+      <p class="mono text-xs text-brand-ink">LEGAL</p>
+      <h1 class="sd-page-title mt-1">条款、隐私与合规</h1>
+      <p class="mt-2 text-sm leading-relaxed text-ink-2">
         AniSignal 为试运行中的信息采集与订阅工具。以下文书说明服务能做什么、不能做什么，以及你如何控制自己的数据。
         与页面展示冲突时，以本站实际功能与本页文书为准。
       </p>
     </section>
 
-    <div class="grid gap-3 sm:grid-cols-2">
+    <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       <NuxtLink
         v-for="doc in docs"
         :key="doc.to"
         :to="doc.to"
-        class="panel block p-5 transition hover:border-blue-300/80 dark:hover:border-blue-500/40"
+        class="panel sd-tile block p-5 hover:border-brand/40"
       >
-        <h2 class="text-base font-bold text-ink">{{ doc.title }}</h2>
-        <p class="mt-1.5 text-xs leading-relaxed text-slate-500 dark:text-zinc-400">{{ doc.desc }}</p>
-        <span class="mt-3 inline-block text-xs text-blue-600 dark:text-blue-300">阅读 →</span>
+        <h2 class="text-[17px] font-bold text-ink">{{ doc.title }}</h2>
+        <p class="mt-1.5 text-[13px] leading-relaxed text-muted">{{ doc.desc }}</p>
+        <span class="mt-3 inline-block text-xs font-medium text-brand-ink">阅读 →</span>
       </NuxtLink>
     </div>
 
     <section class="panel p-5 sm:p-6">
-      <h2 class="text-base font-bold text-ink">数据边界一览</h2>
-      <ul class="mt-2.5 space-y-2 text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
-        <li class="flex gap-2"><span class="mt-2 size-1 shrink-0 rounded-full bg-blue-500" />站内内容以已配置采集目标与公开来源为准，不是全网镜像。</li>
-        <li class="flex gap-2"><span class="mt-2 size-1 shrink-0 rounded-full bg-blue-500" />原始链接指向源站；本站保存必要摘要与解析结果，用于检索、归并与订阅。</li>
-        <li class="flex gap-2"><span class="mt-2 size-1 shrink-0 rounded-full bg-blue-500" />账号邮箱、关注词、定制监控与投递记录仅用于提供服务，可申请删除。</li>
-        <li class="flex gap-2"><span class="mt-2 size-1 shrink-0 rounded-full bg-blue-500" />AI 摘要/翻译为辅助信息，可能出错；商品「待核验」不等于已确认事实。</li>
-        <li class="flex gap-2"><span class="mt-2 size-1 shrink-0 rounded-full bg-blue-500" />机器人推送依赖你或管理员配置的会话；添加进群本身不收费，增值服务另述。</li>
+      <h2 class="text-[17px] font-bold text-ink">数据边界一览</h2>
+      <ul class="mt-2.5 space-y-2 text-sm leading-relaxed text-ink-2">
+        <li class="flex gap-2"><span class="mt-2 size-1 shrink-0 rounded-full bg-brand" />站内内容以已配置采集目标与公开来源为准，不是全网镜像。</li>
+        <li class="flex gap-2"><span class="mt-2 size-1 shrink-0 rounded-full bg-brand" />原始链接指向源站；本站保存必要摘要与解析结果，用于检索、归并与订阅。</li>
+        <li class="flex gap-2"><span class="mt-2 size-1 shrink-0 rounded-full bg-brand" />账号邮箱、关注词、定制监控与投递记录仅用于提供服务，可申请删除。</li>
+        <li class="flex gap-2"><span class="mt-2 size-1 shrink-0 rounded-full bg-brand" />AI 摘要/翻译为辅助信息，可能出错；商品「待核验」不等于已确认事实。</li>
+        <li class="flex gap-2"><span class="mt-2 size-1 shrink-0 rounded-full bg-brand" />机器人推送依赖你或管理员配置的会话；添加进群本身不收费，增值服务另述。</li>
       </ul>
       <div class="mt-4 flex flex-wrap gap-4 text-sm">
         <NuxtLink to="/privacy" class="link">完整隐私政策</NuxtLink>

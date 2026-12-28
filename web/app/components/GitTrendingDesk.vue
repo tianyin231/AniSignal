@@ -36,6 +36,14 @@ watch(
 
 const current = computed(() => props.data.current)
 const activePeriod = computed<TrendingPeriod>(() => props.data.active_period)
+const periodOptions = computed(() => props.data.periods.map(p => ({
+  key: p.period,
+  label: p.edition_count > 0 ? `${p.label} ${p.edition_count}` : p.label,
+})))
+const periodModel = computed<TrendingPeriod>({
+  get: () => activePeriod.value,
+  set: value => emit('selectPeriod', value),
+})
 const filteredRows = computed(() =>
   (current.value?.entries ?? [])
     .filter(entry => (!onlyNew.value || entry.status === 'new') && (!activeLanguage.value || entry.language === activeLanguage.value))
@@ -43,6 +51,10 @@ const filteredRows = computed(() =>
 )
 
 const topLanguages = computed(() => (current.value?.languages ?? []).slice(0, 8))
+const languageOptions = computed(() => [
+  { key: '', label: '全部语言' },
+  ...topLanguages.value.map(l => ({ key: l.name, label: l.name, color: languageColor(l.name), count: l.count })),
+])
 const languageBarItems = computed(() =>
   topLanguages.value.map(l => ({ name: l.name, count: l.count, color: languageColor(l.name) })),
 )
@@ -57,41 +69,26 @@ function toggleLanguage(lang: string) {
     <!-- 刊头控制条：周期切换 + 期次翻阅 + 统计与语言筛选 -->
     <section class="panel p-4 sm:p-5">
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="inline-flex rounded-[10px] bg-chip p-[3px]" role="tablist" aria-label="刊物周期">
-          <button
-            v-for="p in data.periods"
-            :key="p.period"
-            type="button"
-            role="tab"
-            :aria-selected="activePeriod === p.period"
-            :disabled="loading"
-            class="inline-flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-[13px] transition-colors disabled:opacity-50"
-            :class="activePeriod === p.period ? 'bg-card font-semibold text-ink shadow-sm' : 'text-muted hover:text-ink'"
-            @click="emit('selectPeriod', p.period)"
-          >
-            <span>{{ p.label }}</span>
-            <span v-if="p.edition_count > 0" class="num text-[11px] opacity-70">{{ p.edition_count }}</span>
-          </button>
-        </div>
+        <SegTabs v-model="periodModel" :options="periodOptions" label="刊物周期" />
 
         <div v-if="current" class="flex items-center gap-1.5">
           <button
             type="button"
-            class="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-card px-2.5 text-xs text-ink-2 transition-colors hover:bg-chip hover:text-ink disabled:opacity-35"
+            class="sd-press inline-flex h-9 items-center gap-1 rounded-xl border border-line bg-card px-2.5 text-xs text-ink-2 transition-colors hover:bg-chip hover:text-ink disabled:opacity-35"
             :disabled="loading || !current.prev_key"
             @click="current.prev_key && emit('selectIssue', current.prev_key)"
           >
             <ChevronLeft :size="14" aria-hidden="true" />
             <span class="hidden sm:inline">上一期</span>
           </button>
-          <div class="flex items-center gap-2 rounded-lg bg-chip px-3 py-1.5 text-xs">
+          <div class="flex items-center gap-2 rounded-xl bg-chip px-3 py-1.5 text-xs">
             <span class="font-semibold text-ink">第 {{ current.issue_number }} 期</span>
             <span class="text-faint">·</span>
             <span class="mono tabular-nums text-ink-2">{{ formatPeriodKey(activePeriod, current.period_key) }}</span>
           </div>
           <button
             type="button"
-            class="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-card px-2.5 text-xs text-ink-2 transition-colors hover:bg-chip hover:text-ink disabled:opacity-35"
+            class="sd-press inline-flex h-9 items-center gap-1 rounded-xl border border-line bg-card px-2.5 text-xs text-ink-2 transition-colors hover:bg-chip hover:text-ink disabled:opacity-35"
             :disabled="loading || !current.next_key"
             @click="current.next_key && emit('selectIssue', current.next_key)"
           >
@@ -118,7 +115,7 @@ function toggleLanguage(lang: string) {
 
         <button
           type="button"
-          class="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors"
+          class="sd-press inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors"
           :class="onlyNew
             ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
             : 'border-line bg-card text-ink-2 hover:bg-chip hover:text-ink'"
@@ -130,34 +127,11 @@ function toggleLanguage(lang: string) {
         </button>
       </div>
 
-      <div v-if="topLanguages.length > 1" class="mt-3 flex flex-wrap items-center gap-1.5" aria-label="编程语言筛选">
-        <button
-          type="button"
-          class="h-7 rounded-full px-3 text-xs transition-colors"
-          :class="!activeLanguage ? 'bg-ink font-semibold text-card' : 'bg-chip text-ink-2 hover:text-ink'"
-          :aria-pressed="!activeLanguage"
-          @click="activeLanguage = ''"
-        >
-          全部语言
-        </button>
-        <button
-          v-for="lang in topLanguages"
-          :key="lang.name"
-          type="button"
-          class="inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-xs transition-colors"
-          :class="activeLanguage === lang.name ? 'bg-ink font-semibold text-card' : 'bg-chip text-ink-2 hover:text-ink'"
-          :aria-pressed="activeLanguage === lang.name"
-          @click="toggleLanguage(lang.name)"
-        >
-          <span class="size-2 shrink-0 rounded-full" :style="{ backgroundColor: languageColor(lang.name) }" aria-hidden="true" />
-          <span>{{ lang.name }}</span>
-          <span class="num text-[11px] opacity-70">{{ lang.count }}</span>
-        </button>
-      </div>
+      <FilterChips v-if="topLanguages.length > 1" v-model="activeLanguage" :options="languageOptions" label="编程语言筛选" class="mt-3" />
     </section>
 
     <!-- 两栏阅读台：左侧复用 TopicFeedCard，右侧往期目录 / 语言分布 / 主仓库发版 -->
-    <div v-if="current" class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
+    <div v-if="current" class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_300px] 2xl:grid-cols-[minmax(0,1fr)_340px]">
       <div class="min-w-0 space-y-3" :class="{ 'opacity-65 transition-opacity': loading }">
         <template v-if="filteredRows.length">
           <TopicFeedCard

@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { LayoutGroup, motion } from 'motion-v'
 import {
   ArrowUpRight,
   CalendarDays,
@@ -14,7 +13,6 @@ import {
   EyeOff,
   GanttChart,
   Globe,
-  ListChecks,
   RefreshCw,
   SlidersHorizontal,
   Ticket,
@@ -38,7 +36,6 @@ import { codeServerLabel, codeSourceBadge, formatCodeExpiry } from '~/utils/cale
 import { ENDING_SOON_MS, KIND_LABELS, fmtRemaining } from '~/utils/schedule'
 import { decodeEntities } from '~/utils/text'
 import { buildTimeline, effectiveScheduleBounds } from '~/utils/timeline'
-import { SPRING_PILL } from '~/utils/motion'
 
 useSeoMeta({
   title: '活动日历 · AniSignal',
@@ -446,6 +443,12 @@ const filters = computed(() => [
     .map(c => ({ ...c, label: c.key === 'ai' ? 'AI 快讯' : c.label })),
 ])
 
+const gameOptions = computed(() => filters.value.map(c => ({ key: c.key, label: c.label, dot: c.key === 'all' ? undefined : communityClasses(c.color).dot })))
+const kindOptions = computed(() => kindFilters.value.map(k => ({ key: k.key, label: k.label, count: kindCounts.value[k.key] })))
+const VIEW_OPTIONS = [{ key: 'timeline' as const, label: '时间轴', icon: GanttChart }, { key: 'month' as const, label: '月历', icon: CalendarDays }]
+const MOBILE_OPTIONS = [{ key: 'agenda' as const, label: '清单' }, { key: 'month' as const, label: '月历' }, { key: 'gantt' as const, label: '时间轴' }]
+const mobileModel = computed({ get: () => mobileActiveMode.value, set: mode => setMobileMode(mode) })
+
 const weekdays = ['一', '二', '三', '四', '五', '六', '日']
 const selectedLabel = computed(() => new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long', timeZone: 'UTC' }).format(new Date(`${selectedDay.value}T00:00:00Z`)))
 const kindLabels: Record<string, string> = { activity: '活动', maintenance: '更新 / 维护', pool: '卡池', broadcast: '直播', delay: '变更', deadline: '截止' }
@@ -491,6 +494,13 @@ function timeRange(item: CalendarEntry) {
   }
   if (item.end_at) return `${format(item.start_at)} — ${format(item.end_at)}`
   return `${format(item.start_at)} 起`
+}
+
+// 列表里只写此刻有用的那个时间：进行中写结束，未开始写开始，右侧胶囊已说明是哪一种；完整区间在悬停提示与详情里
+function keyTime(item: CalendarEntry, ongoing: boolean) {
+  const at = ongoing ? item.end_at : item.start_at
+  if (!at || item.kind === 'deadline') return timeRange(item)
+  return formatTimeInZone(at, timezone.value, { dateOnly: item.all_day })
 }
 
 function onTimezoneChange(event: Event) {
@@ -542,44 +552,16 @@ async function copyIcsUrl() {
 </script>
 
 <template>
-  <div>
+  <div class="flex flex-col [&>*]:min-w-0">
     <SectionNav class="hidden md:flex" />
 
     <!-- 手机端紧凑单行工具栏：清单/时间轴/月历 + 右侧筛选抽屉 + 刷新（省去桌面多层控件） -->
     <div class="mb-2.5 md:hidden">
       <div class="flex items-center gap-1.5">
-        <LayoutGroup id="calendar-mobile-view">
-          <div class="inline-flex min-w-0 flex-1 rounded-full bg-chip/80 p-1" role="group" aria-label="手机端日历视图切换">
-            <button
-              v-for="tab in ([
-                { key: 'agenda', label: '清单', icon: ListChecks },
-                { key: 'month', label: '月历', icon: CalendarDays },
-                { key: 'gantt', label: '时间轴', icon: GanttChart },
-              ] as const)"
-              :key="tab.key"
-              type="button"
-              class="relative isolate inline-flex h-8 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-full px-2 text-xs font-semibold transition-colors"
-              :class="mobileActiveMode === tab.key ? 'text-card' : 'text-ink-2 hover:text-ink'"
-              :aria-pressed="mobileActiveMode === tab.key"
-              @click="setMobileMode(tab.key)"
-            >
-              <motion.span
-                v-if="mobileActiveMode === tab.key"
-                layout-id="calendar-mobile-view-pill"
-                :transition="SPRING_PILL"
-                class="pointer-events-none absolute inset-0 rounded-full bg-ink shadow-2xs"
-                aria-hidden="true"
-              />
-              <span class="relative z-10 inline-flex items-center gap-1">
-                <component :is="tab.icon" :size="13" aria-hidden="true" />
-                {{ tab.label }}
-              </span>
-            </button>
-          </div>
-        </LayoutGroup>
+        <SegTabs v-model="mobileModel" :options="MOBILE_OPTIONS" label="日历视图" block class="min-w-0 flex-1 [&>button]:px-1" />
         <button
           type="button"
-          class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors"
+          class="sd-press inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-[13px] font-semibold"
           :class="mobileFilterCount > 0 ? 'border-brand/50 bg-brand-soft text-brand-ink' : 'border-line bg-card text-ink-2 hover:bg-chip'"
           aria-label="打开日历筛选与设置"
           :aria-expanded="mobileFilterOpen"
@@ -593,7 +575,7 @@ async function copyIcsUrl() {
         </button>
         <button
           type="button"
-          class="grid size-10 shrink-0 place-items-center rounded-full border border-line bg-card text-muted transition-colors hover:bg-chip hover:text-ink"
+          class="sd-press grid size-11 shrink-0 place-items-center rounded-xl border border-line bg-card text-muted hover:bg-chip hover:text-ink"
           aria-label="刷新日历"
           :disabled="status === 'pending'"
           @click="refreshAll()"
@@ -624,57 +606,8 @@ async function copyIcsUrl() {
     </div>
 
     <!-- 桌面端（md+）顶栏：保持原有完整布局不变 -->
-    <header class="mb-3 hidden flex-wrap items-center justify-between gap-3 md:flex">
-      <div class="flex flex-wrap items-center gap-3">
-        <div class="wall-heading">
-          <h1 class="text-2xl font-bold text-ink">活动日历</h1>
-        </div>
-        <LayoutGroup id="calendar-view-mode">
-          <div class="inline-flex rounded-full bg-chip/75 p-1" role="group" aria-label="日历视图切换">
-            <button
-              type="button"
-              class="relative isolate inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors"
-              :class="viewMode === 'timeline' ? 'text-card' : 'text-ink-2 hover:text-ink'"
-              :aria-pressed="viewMode === 'timeline'"
-              @click="viewMode = 'timeline'"
-            >
-              <motion.span
-                v-if="viewMode === 'timeline'"
-                layout-id="calendar-view-pill"
-                :transition="SPRING_PILL"
-                class="pointer-events-none absolute inset-0 rounded-full bg-ink shadow-2xs"
-                aria-hidden="true"
-              />
-              <span class="relative z-10 inline-flex items-center gap-1.5">
-                <GanttChart :size="14" aria-hidden="true" />
-                时间轴
-              </span>
-            </button>
-            <button
-              type="button"
-              class="relative isolate inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors"
-              :class="viewMode === 'month' ? 'text-card' : 'text-ink-2 hover:text-ink'"
-              :aria-pressed="viewMode === 'month'"
-              @click="viewMode = 'month'"
-            >
-              <motion.span
-                v-if="viewMode === 'month'"
-                layout-id="calendar-view-pill"
-                :transition="SPRING_PILL"
-                class="pointer-events-none absolute inset-0 rounded-full bg-ink shadow-2xs"
-                aria-hidden="true"
-              />
-              <span class="relative z-10 inline-flex items-center gap-1.5">
-                <CalendarDays :size="14" aria-hidden="true" />
-                月历
-              </span>
-            </button>
-          </div>
-        </LayoutGroup>
-      </div>
-
-      <!-- 右侧操作组：时区切换 + 订阅 + 刷新 -->
-      <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+    <PageHead title="活动日历" class="max-md:!hidden">
+      <SegTabs v-model="viewMode" :options="VIEW_OPTIONS" label="日历视图" />
         <label class="relative inline-flex h-10 shrink-0 items-center whitespace-nowrap rounded-full border border-line bg-card pl-3 pr-2.5 text-xs text-ink-2 transition-colors hover:bg-chip">
           <Globe :size="14" class="mr-1.5 shrink-0 text-muted" aria-hidden="true" />
           <span class="sr-only">选择显示时区</span>
@@ -708,69 +641,16 @@ async function copyIcsUrl() {
         >
           <RefreshCw :size="17" :class="{ 'animate-spin': status === 'pending' }" aria-hidden="true" />
         </button>
-      </div>
-    </header>
+    </PageHead>
 
-    <!-- 桌面端（md+）游戏分区筛选：手机端已收进右侧筛选抽屉 -->
-    <LayoutGroup id="calendar-community-filter">
-      <div class="mb-3 hidden min-w-0 flex-wrap items-center gap-1 rounded-2xl bg-chip/65 p-1 md:flex" role="group" aria-label="游戏范围">
-        <button
-          v-for="filter in filters"
-          :key="filter.key"
-          type="button"
-          class="relative isolate inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[13px] transition-colors"
-          :class="community === filter.key ? 'font-semibold text-card' : 'text-ink-2 hover:bg-card/60 hover:text-ink'"
-          :aria-pressed="community === filter.key"
-          @click="community = filter.key"
-        >
-          <motion.span
-            v-if="community === filter.key"
-            layout-id="calendar-community-pill"
-            :transition="SPRING_PILL"
-            class="pointer-events-none absolute inset-0 rounded-full bg-ink shadow-2xs"
-            aria-hidden="true"
-          />
-          <span class="relative z-10 inline-flex items-center gap-1.5">
-            <span v-if="filter.key !== 'all'" class="size-1.5 rounded-full" :class="communityClasses(filter.color).dot" aria-hidden="true" />
-            {{ filter.label }}
-          </span>
-        </button>
-      </div>
-    </LayoutGroup>
-
-    <!-- 桌面端（md+）分类筛选与个人打卡状态栏 -->
-    <div class="mb-4 hidden flex-wrap items-center justify-between gap-2.5 md:flex">
-      <LayoutGroup id="calendar-kind-filter">
-        <div class="flex min-w-0 flex-wrap items-center gap-1.5" role="group" aria-label="日程类型筛选">
-          <button
-            v-for="item in kindFilters"
-            :key="item.key"
-            type="button"
-            class="relative isolate inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors"
-            :class="selectedKind === item.key
-              ? 'border-transparent text-brand-ink'
-              : 'border-line bg-card text-ink-2 hover:bg-chip hover:text-ink'"
-            :aria-pressed="selectedKind === item.key"
-            @click="selectedKind = item.key"
-          >
-            <motion.span
-              v-if="selectedKind === item.key"
-              layout-id="calendar-kind-pill"
-              :transition="SPRING_PILL"
-              class="pointer-events-none absolute -inset-px rounded-full border border-brand/50 bg-brand-soft"
-              aria-hidden="true"
-            />
-            <span class="relative z-10 inline-flex items-center gap-1.5">
-              <span>{{ item.label }}</span>
-              <span v-if="kindCounts[item.key]" class="num text-[11px] opacity-70">{{ kindCounts[item.key] }}</span>
-            </span>
-          </button>
-        </div>
-      </LayoutGroup>
-      <div class="flex flex-wrap items-center gap-2.5 text-xs">
+    <!-- 桌面端（md+）筛选：游戏与类型各一组，大屏自动并到同一行 -->
+    <div class="mb-3 hidden flex-wrap items-center gap-x-5 gap-y-1 md:flex">
+      <FilterChips v-model="community" :options="gameOptions" label="游戏范围" class="max-w-full" />
+      <FilterChips v-model="selectedKind" :options="kindOptions" label="日程类型筛选" class="max-w-full" />
+      <div class="ml-auto flex flex-wrap items-center gap-2.5 text-[13px]">
         <button
           type="button"
-          class="inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors"
+          class="sd-press inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[13px] font-medium"
           :class="hideCompleted
             ? 'border-ok/50 bg-ok/10 text-ok'
             : 'border-line bg-card text-muted hover:bg-chip hover:text-ink'"
@@ -815,8 +695,8 @@ async function copyIcsUrl() {
     </div>
 
     <!-- 可用兑换码快捷打卡栏（手机端默认收成一行待领条不占首屏；桌面端常驻展开） -->
-    <SmoothCollapse :open="codeRows.length > 0">
-      <section class="panel mb-2.5 px-3.5 py-2 md:mb-5 md:px-5 md:py-3" aria-label="可用兑换码">
+    <SmoothCollapse :open="codeRows.length > 0" class="md:order-last">
+      <section class="panel mb-2.5 px-3.5 py-2 md:mb-0 md:mt-5 md:px-5 md:py-3" aria-label="可用兑换码">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
@@ -1127,9 +1007,9 @@ async function copyIcsUrl() {
         </template>
 
         <template v-else>
-          <header class="flex shrink-0 items-baseline justify-between gap-2 border-b border-line px-3.5 py-3 md:px-5 md:py-3.5">
+          <header class="flex shrink-0 items-baseline justify-between gap-2 border-b border-line px-4 py-3 md:px-5 md:py-3.5">
             <div class="min-w-0">
-              <h2 class="text-base font-bold text-ink">近期重点与临期提醒</h2>
+              <h2 class="text-[17px] font-bold text-ink">近期重点与临期提醒</h2>
               <p class="mt-0.5 text-xs text-muted">
                 <template v-if="status === 'pending' && !rawItems.length">
                   <span class="sd-skeleton inline-block h-3 w-36 rounded align-middle" aria-hidden="true" />
@@ -1147,24 +1027,24 @@ async function copyIcsUrl() {
               <article
                 v-for="item in timelineHighlights"
                 :key="item.entry.id"
-                class="flex flex-col justify-between gap-1.5 px-3.5 py-2.5 transition-colors hover:bg-chip/30 min-[560px]:border-b min-[560px]:border-line-soft min-[560px]:odd:border-r md:px-4 xl:border-0 xl:px-4 xl:py-3"
+                class="flex flex-col justify-between gap-1.5 px-4 py-3 transition-colors hover:bg-chip/30 min-[560px]:border-b min-[560px]:border-line-soft min-[560px]:odd:border-r md:px-4 xl:border-0 xl:px-4 xl:py-3"
                 :class="{ 'opacity-55': item.completed }"
               >
-                <div class="flex items-center gap-1.5 text-[11px] text-muted">
-                  <span v-if="community === 'all' && communityMeta(item.entry.community)" class="shrink-0 rounded px-1.5 py-px font-semibold" :class="itemColor(item.entry)">
+                <div class="flex items-center gap-1.5 text-xs text-muted">
+                  <span v-if="community === 'all' && communityMeta(item.entry.community)" class="shrink-0 rounded-lg px-1.5 py-px font-semibold" :class="itemColor(item.entry)">
                     {{ communityMeta(item.entry.community)!.label }}
                   </span>
-                  <span class="shrink-0 rounded bg-chip px-1.5 py-px text-[10px] font-medium text-ink-2">{{ KIND_LABELS[item.entry.kind] ?? '活动' }}</span>
-                  <span class="mono min-w-0 truncate text-faint">{{ timeRange(item.entry) }}</span>
+                  <span class="max-[379px]:hidden xl:max-3xl:hidden shrink-0 rounded-lg bg-chip px-1.5 py-px text-xs font-medium text-ink-2">{{ KIND_LABELS[item.entry.kind] ?? '活动' }}</span>
+                  <span class="min-w-0 truncate tabular-nums" :title="timeRange(item.entry)">{{ keyTime(item.entry, item.progress !== null) }}</span>
                   <span
-                    class="ml-auto inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-full px-2 text-[11px] font-semibold tabular-nums"
+                    class="ml-auto inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-full px-2 text-xs font-semibold tabular-nums"
                     :class="item.endingSoon && !item.completed ? 'bg-hot/12 text-hot' : 'bg-chip text-ink-2'"
                   >
                     {{ item.badge }}
                   </span>
                   <button
                     type="button"
-                    class="grid size-6 shrink-0 place-items-center rounded-full border transition-colors"
+                    class="sd-press relative grid size-7 shrink-0 place-items-center rounded-full border before:absolute before:-inset-2"
                     :class="item.completed
                       ? 'border-ok/40 bg-ok/10 text-ok'
                       : 'border-line text-muted hover:border-brand/40 hover:bg-chip hover:text-ink'"
@@ -1172,13 +1052,13 @@ async function copyIcsUrl() {
                     :aria-label="item.completed ? `取消 ${displayTitle(item.entry)} 已完成标记` : `标记 ${displayTitle(item.entry)} 为已完成`"
                     @click="toggleScheduleCompleted(item.entry.id)"
                   >
-                    <CheckCircle2 v-if="item.completed" :size="13" aria-hidden="true" />
-                    <Circle v-else :size="13" aria-hidden="true" />
+                    <CheckCircle2 v-if="item.completed" :size="15" aria-hidden="true" />
+                    <Circle v-else :size="15" aria-hidden="true" />
                   </button>
                 </div>
                 <button
                   type="button"
-                  class="line-clamp-2 w-full text-left text-[13.5px] font-semibold leading-snug text-ink hover:text-brand-ink"
+                  class="line-clamp-2 w-full text-left text-[15px] font-semibold leading-snug text-ink hover:text-brand-ink"
                   :class="{ 'line-through': item.completed }"
                   :title="displayTitle(item.entry)"
                   @click="selectTimelineEntry(item.entry)"

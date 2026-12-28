@@ -5,7 +5,8 @@ import { fmtTime } from '~/utils/admin-types'
 import { platformMeta, type Platform } from '~/utils/data'
 import { imageSrcset, imageUrl } from '~/utils/image'
 import { newsChannelCopy } from '~/utils/lexicon'
-import { beijingParts } from '~/utils/schedule'
+import { beijingParts, compactTime } from '~/utils/schedule'
+import { hangClass } from '~/utils/text'
 
 interface NewsItem {
   id: number | string
@@ -153,11 +154,53 @@ const kinds = [{ key: 'all', label: '全部快讯' }, { key: 'report', label: '�
 const modes = [{ key: 'time', label: '最新' }, { key: 'hot', label: '热点' }, { key: 'selected', label: '精选' }]
 const sourceLabels: Record<string, string> = { delayed: '更新延迟', pending: '等待首轮' }
 
+const feedSection = ref<HTMLElement | null>(null)
+const openWithCover = useCoverMorph()
+const slideDir = ref(0)
+const modeModel = computed<string>({
+  get: () => String(route.query.mode || 'time'),
+  set: (key) => {
+    const order = modes.map(m => m.key)
+    slideDir.value = Math.sign(order.indexOf(key) - order.indexOf(modeModel.value))
+    filterBy('mode', key === 'time' ? undefined : key)
+  },
+})
+const kindModel = computed<string>({
+  get: () => filters.value.kind,
+  set: (key) => {
+    slideDir.value = 0
+    filterBy('kind', key === 'all' ? undefined : key)
+  },
+})
+const topicOptions = computed(() => [
+  { key: '', label: '全部话题' },
+  ...(data.value?.topics?.length ? data.value.topics : copy.value.defaultTopics).map(t => ({ key: t, label: t })),
+])
+const topicModel = computed<string>({
+  get: () => filters.value.topic,
+  set: (key) => {
+    slideDir.value = 0
+    filterBy('topic', key)
+  },
+})
+
 const now = useState(`${props.community}-news-now`, () => Date.now())
+const feedNow = useState('feed-now', () => Date.now())
 const dateLine = computed(() => {
   const p = beijingParts(now.value)
   return `${p.year}.${String(p.month).padStart(2, '0')}.${String(p.day).padStart(2, '0')} ${p.weekday} · ${p.hm} 更新`
 })
+function itemTime(publishedAt: string | null) {
+  return publishedAt ? compactTime(fmtTime(publishedAt), feedNow.value) : '时间未知'
+}
+function isContentRoute(item: NewsItem) {
+  return !item.path || item.path.startsWith('/contents/')
+}
+async function goPage(value: number) {
+  slideDir.value = 0
+  await router.replace({ query: { ...route.query, page: value > 1 ? String(value) : undefined } })
+  feedSection.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
 const covers = computed(() => {
   const map = new Map<number, string>()
   for (const item of coverList.value?.items ?? []) {
@@ -262,15 +305,15 @@ onBeforeUnmount(() => {
       <div class="flex min-w-0 flex-col gap-2.5 sm:min-h-[260px] sm:justify-center sm:gap-3">
         <p class="mono text-[11px] tracking-wide text-white/55 sm:text-xs">{{ dateLine }}</p>
         <p class="num text-[11px] font-medium uppercase tracking-[0.28em] text-accent-ink sm:text-xs">{{ copy.en }}</p>
-        <h1 v-if="lead" class="min-w-0 max-w-full text-[21px] font-extrabold leading-[1.22] text-white sm:text-[34px] sm:leading-[1.18]">
+        <h1 v-if="lead" class="min-w-0 max-w-full text-pretty text-[21px] font-extrabold leading-[1.22] text-white sm:text-[34px] sm:leading-[1.18]" :class="hangClass(lead.headline)">
           <NuxtLink :to="newsLink(lead)" class="line-clamp-2 block max-w-full hover:text-white/85 sm:line-clamp-3">{{ lead.headline }}</NuxtLink>
         </h1>
         <h1 v-else-if="status !== 'pending'" class="text-[32px] font-extrabold leading-none tracking-wide text-white sm:text-[56px]">{{ copy.title }}</h1>
         <p v-if="lead?.summary" class="line-clamp-2 min-w-0 max-w-full text-sm leading-relaxed text-white/75 sm:line-clamp-3 sm:text-[15px]">{{ lead.summary }}</p>
         <div class="mt-1 grid grid-cols-3 gap-3">
-          <p class="min-w-0"><span class="num block text-2xl font-bold text-accent-ink sm:text-3xl">{{ pulse?.day ?? '—' }}</span><span class="mt-0.5 block text-[11px] leading-tight text-white/70 sm:text-[13px]">条 · 24h</span></p>
-          <p class="min-w-0"><span class="num block text-2xl font-bold text-accent-ink sm:text-3xl">{{ pulse?.week ?? '—' }}</span><span class="mt-0.5 block text-[11px] leading-tight text-white/70 sm:text-[13px]">条 · 7 天</span></p>
-          <p v-if="sourceCells.length" class="min-w-0"><span class="num block text-2xl font-bold text-accent-ink sm:text-3xl">{{ sourcesOk }}<span class="font-medium text-white/40">/{{ sourceCells.length }}</span></span><span class="mt-0.5 block text-[11px] leading-tight text-white/70 sm:text-[13px]">来源正常</span></p>
+          <p class="min-w-0"><span class="num block text-2xl font-bold text-accent-ink sm:text-3xl"><NumFlow :value="pulse?.day ?? null" /></span><span class="mt-0.5 block text-[11px] leading-tight text-white/70 sm:text-[13px]">条 · 24h</span></p>
+          <p class="min-w-0"><span class="num block text-2xl font-bold text-accent-ink sm:text-3xl"><NumFlow :value="pulse?.week ?? null" /></span><span class="mt-0.5 block text-[11px] leading-tight text-white/70 sm:text-[13px]">条 · 7 天</span></p>
+          <p v-if="sourceCells.length" class="min-w-0"><span class="num block text-2xl font-bold text-accent-ink sm:text-3xl"><NumFlow :value="sourcesOk" /><span class="font-medium text-white/40">/{{ sourceCells.length }}</span></span><span class="mt-0.5 block text-[11px] leading-tight text-white/70 sm:text-[13px]">来源正常</span></p>
         </div>
         <div v-if="lead" class="mt-1 flex w-full min-w-0 max-w-full flex-wrap items-center gap-2">
           <span class="inline-flex h-7 items-center rounded-full px-2.5 text-xs font-semibold" :class="lead.verification === 'unreviewed' ? 'bg-white/15 text-white' : lead.kind === 'rumor' ? 'bg-warn/20 text-warn' : 'bg-white/10 text-white'">{{ lead.verification === 'unreviewed' ? '原文直出' : lead.kind === 'rumor' ? '传闻线索' : '报道' }}</span>
@@ -308,85 +351,43 @@ onBeforeUnmount(() => {
         {{ showRaw ? '已包含未审原文（点击仅看精选）' : '同时显示未审原文' }}
       </button>
     </nav>
-    <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-      <section class="panel min-w-0 overflow-hidden" aria-labelledby="news-feed-title" :aria-busy="status === 'pending'">
-        <header class="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-5">
-          <h2 id="news-feed-title" class="text-lg font-bold text-ink">{{ feedTitle }}</h2>
-          <div class="flex items-center gap-1">
-            <div class="flex gap-0.5 rounded-[10px] bg-chip p-[3px]" role="tablist" aria-label="快讯排序">
-              <button
-                v-for="mode in modes"
-                :key="mode.key"
-                type="button"
-                role="tab"
-                :aria-selected="(route.query.mode || 'time') === mode.key"
-                class="h-8 rounded-lg px-3.5 text-[13px] transition-colors"
-                :class="(route.query.mode || 'time') === mode.key ? 'bg-card font-semibold text-ink shadow-sm' : 'text-muted hover:text-ink'"
-                @click="filterBy('mode', mode.key === 'time' ? undefined : mode.key)"
-              >
-                {{ mode.label }}
-              </button>
-            </div>
+    <div class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px] lg:gap-6 2xl:grid-cols-[minmax(0,1fr)_372px]">
+      <section ref="feedSection" class="panel min-w-0 scroll-mt-16 md:scroll-mt-20" :class="{ 'sd-loading-strip': status === 'pending' && Boolean(data) }" aria-labelledby="news-feed-title" :aria-busy="status === 'pending'">
+        <header v-stuck class="sd-feed-head sticky top-14 z-20 flex items-center justify-between gap-3 rounded-t-[15px] border-b border-line px-4 py-2.5 sm:px-5 sm:py-3 md:top-16">
+          <h2 id="news-feed-title" class="text-[17px] font-bold text-ink max-sm:sr-only">{{ feedTitle }}</h2>
+          <div class="flex min-w-0 flex-1 items-center justify-between gap-2 sm:flex-initial sm:justify-end">
+            <SegTabs v-model="modeModel" :options="modes" label="快讯排序" block class="max-sm:flex-1" />
             <button
               type="button"
               :disabled="refreshBusy || status === 'pending'"
-              class="inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-[13px] text-muted transition-colors hover:bg-chip hover:text-ink disabled:opacity-40"
+              class="sd-press inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full text-[13px] text-muted hover:bg-chip hover:text-ink disabled:opacity-40 max-sm:w-10 sm:px-3 md:h-9"
+              aria-label="刷新快讯"
               @click="reload"
             >
-              <RefreshCw :size="14" :class="{ 'animate-spin motion-reduce:animate-none': refreshBusy }" aria-hidden="true" />
-              {{ refreshBusy ? '刷新中…' : '刷新' }}
+              <RefreshCw :size="15" :class="{ 'animate-spin motion-reduce:animate-none': refreshBusy }" aria-hidden="true" />
+              <span class="max-sm:hidden">{{ refreshBusy ? '刷新中…' : '刷新' }}</span>
             </button>
           </div>
         </header>
 
-        <div class="flex flex-col gap-2 border-b border-line px-4 py-3 sm:flex-row sm:items-center sm:px-5">
+        <div class="flex flex-col gap-2 border-b border-line-soft px-4 py-3 sm:flex-row sm:items-center sm:px-5">
           <form class="flex min-w-0 flex-1 items-center gap-2" role="search" @submit.prevent="filterBy('q', search.trim())">
             <div class="relative min-w-0 flex-1">
               <Search :size="15" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" aria-hidden="true" />
-              <input v-model="search" maxlength="100" type="search" :aria-label="copy.searchLabel" :placeholder="copy.searchPlaceholder" class="input h-10 w-full pl-9 text-[13px]">
+              <input v-model="search" maxlength="100" type="search" :aria-label="copy.searchLabel" :placeholder="copy.searchPlaceholder" class="input h-11 w-full !rounded-xl pl-9 text-[15px] md:h-9 md:text-[13px]">
             </div>
-            <button type="submit" class="btn-primary h-10 shrink-0 px-4">搜索</button>
+            <button type="submit" class="btn-primary sd-press h-11 shrink-0 !rounded-xl px-4 !text-[13px] md:h-9">搜索</button>
           </form>
-          <select :value="filters.hours" aria-label="快讯时间范围" class="select h-10 w-full py-0 text-[13px] sm:w-auto" @change="filterBy('hours', ($event.target as HTMLSelectElement).value)">
+          <select :value="filters.hours" aria-label="快讯时间范围" class="select h-10 w-full !rounded-xl py-1.5 text-[13px] sm:w-auto md:h-9" @change="filterBy('hours', ($event.target as HTMLSelectElement).value)">
             <option :value="24">最近 24 小时</option>
             <option :value="168">最近 7 天</option>
             <option :value="720">最近 30 天</option>
           </select>
         </div>
 
-        <div class="scroll-hint flex gap-1.5 overflow-x-auto border-b border-line px-4 py-2.5 [scrollbar-width:none] sm:px-5">
-          <button
-            v-for="kind in data?.engine === 'aihot' ? [] : kinds"
-            :key="kind.key"
-            type="button"
-            class="h-8 shrink-0 rounded-full px-3.5 text-[13px] transition-colors"
-            :class="filters.kind === kind.key ? 'bg-ink font-semibold text-card' : 'bg-chip text-ink-2 hover:text-ink'"
-            :aria-pressed="filters.kind === kind.key"
-            @click="filterBy('kind', kind.key === 'all' ? undefined : kind.key)"
-          >
-            {{ kind.label }}
-          </button>
-          <span class="mx-0.5 w-px shrink-0 self-center bg-line" aria-hidden="true" />
-          <button
-            type="button"
-            class="h-8 shrink-0 rounded-full px-3.5 text-[13px] transition-colors"
-            :class="!filters.topic ? 'bg-ink font-semibold text-card' : 'bg-chip text-ink-2 hover:text-ink'"
-            :aria-pressed="!filters.topic"
-            @click="filterBy('topic', '')"
-          >
-            全部话题
-          </button>
-          <button
-            v-for="topic in data?.topics?.length ? data.topics : copy.defaultTopics"
-            :key="topic"
-            type="button"
-            class="h-8 shrink-0 rounded-full px-3.5 text-[13px] transition-colors"
-            :class="filters.topic === topic ? 'bg-ink font-semibold text-card' : 'bg-chip text-ink-2 hover:text-ink'"
-            :aria-pressed="filters.topic === topic"
-            @click="filterBy('topic', topic)"
-          >
-            {{ topic }}
-          </button>
+        <div class="flex flex-col gap-1.5 border-b border-line-soft px-4 py-2.5 sm:px-5">
+          <FilterChips v-if="data?.engine !== 'aihot'" v-model="kindModel" :options="kinds" label="报道类型" />
+          <FilterChips v-model="topicModel" :options="topicOptions" label="话题筛选" />
         </div>
 
         <button
@@ -405,45 +406,56 @@ onBeforeUnmount(() => {
         <div
           v-else
           class="transition-opacity duration-200"
-          :class="{ 'sd-loading-strip opacity-65': status === 'pending' }"
+          :class="{ 'opacity-65': status === 'pending' }"
         >
-          <div :key="newsRevealKey" class="sd-reveal">
-            <article v-for="item in feedItems" :key="item.story_id ? `event:${item.story_id}` : `content:${item.id}`" class="border-b border-line-soft last:border-0">
-            <div class="flex gap-3 px-4 py-3.5 transition-colors hover:bg-line-soft sm:gap-4 sm:px-5">
-              <NuxtLink
-                v-if="rowCover(item.id)"
-                :to="newsLink(item)"
-                class="relative aspect-video w-28 shrink-0 overflow-hidden rounded-[10px] bg-chip sm:w-40"
-              >
-                <img
-                  :src="imageUrl(rowCover(item.id), 320)"
-                  :srcset="imageSrcset(rowCover(item.id), [160, 320])"
-                  sizes="(min-width: 640px) 160px, 112px"
-                  alt=""
-                  referrerpolicy="no-referrer"
-                  loading="lazy"
-                  decoding="async"
-                  class="size-full object-cover"
-                  @error="markCoverFailed(item.id)"
-                >
-                <span class="absolute bottom-1.5 left-1.5 hidden rounded-[5px] px-1.5 py-px text-[10px] font-bold leading-4 text-white sm:block" :class="platformMark(item.platform).badge">{{ platformMark(item.platform).label }}</span>
-              </NuxtLink>
-              <span v-else class="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full text-[9px] font-bold text-white" :class="platformMark(item.platform).badge" aria-hidden="true">{{ platformMark(item.platform).short }}</span>
-              <div class="min-w-0 flex-1">
-                <NuxtLink :to="newsLink(item)" class="line-clamp-2 block text-[15px] font-semibold leading-normal text-ink hover:text-brand-ink">
-                  {{ item.headline }}
-                </NuxtLink>
-                <p class="mt-1 text-[13px] leading-relaxed text-muted" :class="rowCover(item.id) ? 'line-clamp-1' : 'line-clamp-2'">{{ item.summary }}</p>
-                <div class="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted">
-                  <span class="inline-flex h-5 items-center rounded-md px-1.5 font-semibold" :class="item.verification === 'unreviewed' ? 'bg-chip text-ink-2' : item.kind === 'rumor' ? 'bg-warn/10 text-warn' : 'bg-accent-soft text-accent-ink'">{{ item.verification === 'unreviewed' ? '原文直出' : item.kind === 'rumor' ? '传闻线索' : '报道' }}</span>
-                  <span v-if="item.participant_count >= 2" class="inline-flex items-center gap-1 text-hot"><Flame :size="13" aria-hidden="true" />{{ item.participant_count }} 个来源</span>
-                  <span class="max-w-[16rem] truncate">{{ rowCover(item.id) ? item.source_name : sourceByline(item.platform, item.source_name) }}</span>
-                  <time :datetime="item.published_at || undefined" class="mono text-faint">{{ item.published_at ? fmtTime(item.published_at) : '时间未知' }}</time>
-                  <span v-for="topic in item.topics" :key="topic" class="rounded-md bg-chip px-1.5 py-0.5 text-[11px] text-ink-2">{{ topic }}</span>
-                  <a v-if="item.url" :href="item.url" target="_blank" rel="noopener noreferrer" class="link ml-auto inline-flex min-h-8 items-center gap-1">原文 <ArrowUpRight :size="13" aria-hidden="true" /></a>
+          <div :key="newsRevealKey" class="sd-slide" :style="{ '--dir': slideDir }">
+            <article v-for="item in feedItems" :key="item.story_id ? `event:${item.story_id}` : `content:${item.id}`" class="sd-feed-row border-b border-line-soft last:border-0">
+              <div class="group flex gap-3.5 px-4 py-4 transition-colors hover:bg-line-soft/70 sm:gap-6 sm:px-5 sm:py-[18px]">
+                <div class="min-w-0 flex-1">
+                  <!-- 来源行：类型、来源、紧凑时间 -->
+                  <p class="flex min-w-0 items-center gap-1.5 text-[13px] leading-5 text-muted">
+                    <span class="grid size-4 shrink-0 place-items-center rounded-full text-[8px] font-bold text-white" :class="platformMark(item.platform).badge" aria-hidden="true">{{ platformMark(item.platform).short }}</span>
+                    <span class="truncate font-medium text-ink-2">{{ sourceByline(item.platform, item.source_name) }}</span>
+                    <time :datetime="item.published_at || undefined" class="shrink-0 whitespace-nowrap tabular-nums text-faint before:mr-1.5 before:content-['·']" :title="item.published_at ? fmtTime(item.published_at) : undefined">{{ itemTime(item.published_at) }}</time>
+                  </p>
+                  <NuxtLink
+                    :to="newsLink(item)"
+                    class="mt-1 line-clamp-2 block text-pretty text-[17px] font-semibold leading-[1.4] text-ink transition-colors hover:text-brand-ink"
+                    :class="hangClass(item.headline)"
+                    @click.capture="isContentRoute(item) && openWithCover($event, String(item.id))"
+                  >
+                    {{ item.headline }}
+                  </NuxtLink>
+                  <p v-if="item.summary" class="mt-1 text-sm leading-relaxed text-muted" :class="rowCover(item.id) ? 'line-clamp-1 max-sm:hidden' : 'line-clamp-2'">{{ item.summary }}</p>
+                  <div class="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] text-muted">
+                    <span class="inline-flex h-5 items-center rounded-lg px-1.5 text-xs font-semibold" :class="item.verification === 'unreviewed' ? 'bg-chip text-ink-2' : item.kind === 'rumor' ? 'bg-warn/10 text-warn' : 'bg-accent-soft text-accent-ink'">{{ item.verification === 'unreviewed' ? '原文直出' : item.kind === 'rumor' ? '传闻线索' : '报道' }}</span>
+                    <span v-if="item.participant_count >= 2" class="inline-flex items-center gap-1 font-medium text-hot"><Flame :size="13" aria-hidden="true" />{{ item.participant_count }} 个来源</span>
+                    <span v-for="topic in item.topics" :key="topic" class="rounded-lg bg-chip px-1.5 py-0.5 text-xs text-ink-2 max-sm:hidden">{{ topic }}</span>
+                    <a v-if="item.url" :href="item.url" target="_blank" rel="noopener noreferrer" class="link ml-auto inline-flex min-h-8 items-center gap-1 text-xs">原文 <ArrowUpRight :size="13" aria-hidden="true" /></a>
+                  </div>
                 </div>
+                <NuxtLink
+                  v-if="rowCover(item.id)"
+                  :to="newsLink(item)"
+                  tabindex="-1"
+                  aria-hidden="true"
+                  class="aspect-[4/3] w-[108px] shrink-0 self-start overflow-hidden rounded-xl bg-chip sm:aspect-[16/10] sm:w-[160px]"
+                  @click.capture="isContentRoute(item) && openWithCover($event, String(item.id))"
+                >
+                  <img
+                    :src="imageUrl(rowCover(item.id), 320)"
+                    :srcset="imageSrcset(rowCover(item.id), [160, 320])"
+                    sizes="(min-width: 640px) 160px, 108px"
+                    alt=""
+                    referrerpolicy="no-referrer"
+                    loading="lazy"
+                    decoding="async"
+                    data-cover
+                    class="sd-tile-img size-full object-cover"
+                    @error="markCoverFailed(item.id)"
+                  >
+                </NuxtLink>
               </div>
-            </div>
             <details v-if="item.report_count > 1 || item.developments.length > 1" class="px-4 pb-3 sm:px-5">
               <summary class="min-h-9 cursor-pointer content-center text-[13px] text-ink-2 hover:text-ink">
                 {{ item.report_count }} 条报道<template v-if="item.developments.length > 1"> · {{ item.developments.length }} 项进展</template>
@@ -477,38 +489,31 @@ onBeforeUnmount(() => {
             </details>
           </article>
           </div>
-          <div v-if="data && !feedItems.length && !lead && !error" class="px-5 py-14 text-center">
+          <div v-if="data && !feedItems.length && !lead && !error" class="px-5 py-16 text-center">
             <h2 class="text-base font-medium text-ink">{{ hasFilters ? '没有匹配的快讯' : '这段时间还没有快讯' }}</h2>
             <button v-if="hasFilters" type="button" class="link mt-3 min-h-10 text-sm" @click="clearFilters">清除筛选</button>
             <button v-else-if="filters.hours !== 720" type="button" class="link mt-3 min-h-10 text-sm" @click="filterBy('hours', 720)">查看最近 30 天</button>
           </div>
         </div>
-        <footer v-if="data?.total" class="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-2.5 text-xs text-muted sm:px-5">
-          <span>共 <span class="num text-[13px] font-semibold text-ink-2">{{ data.total }}</span> 条</span>
-          <div v-if="totalPages > 1" class="flex items-center gap-1">
-            <button type="button" :disabled="page <= 1" class="h-9 rounded-[10px] px-3 transition-colors hover:bg-chip hover:text-ink disabled:opacity-40" @click="router.replace({ query: { ...route.query, page: page - 1 } })">上一页</button>
-            <span class="mono px-1.5">{{ page }} / {{ totalPages }}</span>
-            <button type="button" :disabled="page >= totalPages" class="h-9 rounded-[10px] px-3 transition-colors hover:bg-chip hover:text-ink disabled:opacity-40" @click="router.replace({ query: { ...route.query, page: page + 1 } })">下一页</button>
-          </div>
-        </footer>
+        <PagerBar v-if="data?.total" :page="page" :pages="totalPages" :total="data.total" @go="goPage" />
       </section>
 
       <aside class="flex min-w-0 flex-col gap-5 lg:sticky lg:top-[88px]" aria-label="快讯侧栏">
-        <section v-if="edition?.items.length" class="panel p-5">
+        <section v-if="edition?.items.length" class="panel p-4 sm:p-5">
           <header class="flex items-baseline justify-between gap-2">
-            <h2 class="text-base font-bold text-ink">每日速报</h2>
+            <h2 class="text-[17px] font-bold text-ink">每日速报</h2>
             <time class="mono text-xs text-faint">{{ edition.day?.replaceAll('-', '/') }}</time>
           </header>
           <ol class="mt-3 space-y-2.5">
-            <li v-for="(item, index) in edition.items" :key="item.id" class="flex gap-2 text-sm leading-6">
-              <span class="num w-4 shrink-0 text-faint">{{ index + 1 }}</span>
-              <NuxtLink :to="newsLink(item)" class="text-ink hover:text-brand-ink">{{ item.headline }}</NuxtLink>
+            <li v-for="(item, index) in edition.items" :key="item.id" class="flex gap-2.5 text-[15px] leading-snug">
+              <span class="num w-4 shrink-0 text-sm font-semibold" :class="index < 3 ? 'text-ink' : 'text-faint'">{{ index + 1 }}</span>
+              <NuxtLink :to="newsLink(item)" class="font-medium text-ink transition-colors hover:text-brand-ink" :class="hangClass(item.headline)">{{ item.headline }}</NuxtLink>
             </li>
           </ol>
         </section>
-        <section class="panel p-5">
+        <section v-rise class="panel p-4 sm:p-5">
           <header class="flex items-baseline justify-between">
-            <h2 class="text-base font-bold text-ink">来源健康</h2>
+            <h2 class="text-[17px] font-bold text-ink">来源健康</h2>
             <span v-if="sourceCells.length" class="num text-[15px] font-bold text-ink">{{ sourcesOk }}<span class="font-medium text-faint">/{{ sourceCells.length }}</span></span>
           </header>
           <div
@@ -526,12 +531,12 @@ onBeforeUnmount(() => {
             />
           </div>
           <ul v-if="delayedSources.length" class="mt-3 space-y-1.5">
-            <li v-for="source in delayedSources" :key="`late-${source.platform}-${source.name}`" class="flex items-center justify-between gap-2 text-xs">
+            <li v-for="source in delayedSources" :key="`late-${source.platform}-${source.name}`" class="flex items-center justify-between gap-2 text-[13px]">
               <span class="min-w-0 truncate text-ink-2">{{ source.name }}</span>
               <span class="shrink-0 text-warn">{{ sourceLabels[source.status] || '等待更新' }}</span>
             </li>
           </ul>
-          <p v-else-if="data && !sourceCells.length" class="mt-3 text-xs text-muted">还没有启用的资讯来源。</p>
+          <p v-else-if="data && !sourceCells.length" class="mt-3 text-[13px] text-muted">还没有启用的资讯来源。</p>
           <div class="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1">
             <NuxtLink :to="`${routeBase}/sources`" class="link text-[13px]">全部来源</NuxtLink>
             <a :href="`${apiBase}/rss.xml`" class="link inline-flex items-center gap-1 text-[13px]">订阅 RSS <ArrowUpRight :size="13" aria-hidden="true" /></a>

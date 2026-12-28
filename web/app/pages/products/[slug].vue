@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ApiProduct, ApiProductSignalList } from '~/composables/usePublicApi'
 import { communityClasses, communityMeta as findCommunityMeta } from '~/composables/useGameSection'
+import { hangClass } from '~/utils/text'
 
 const route = useRoute()
 const { api } = usePublicApi()
@@ -73,8 +74,8 @@ useSeoMeta({
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div class="min-w-0 flex-1">
           <div class="mb-3 flex flex-wrap items-center gap-2"><span v-if="communityMeta" class="chip text-xs" :class="communityClasses(communityMeta.color).chip">{{ communityMeta.label }}</span><span v-if="product.product_type" class="text-xs text-muted">{{ product.product_type }}</span></div>
-          <h1 class="text-2xl font-bold leading-tight tracking-tight text-ink sm:text-3xl lg:text-4xl">{{ product.name }}</h1>
-          <p v-if="product.publisher || product.skus.length" class="mt-0.5 text-xs text-slate-600 dark:text-zinc-400">
+          <h1 class="text-pretty text-[26px] font-bold leading-[1.25] tracking-tight text-ink sm:text-[34px]" :class="hangClass(product.name)">{{ product.name }}</h1>
+          <p v-if="product.publisher || product.skus.length" class="mt-1 text-[13px] text-muted">
             {{ [product.publisher, product.skus.join(' / ')].filter(Boolean).join(' · ') }}
           </p>
         </div>

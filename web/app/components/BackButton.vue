@@ -17,10 +17,10 @@ function goBack() {
 <template>
   <button
     type="button"
-    class="wall-surface inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted transition-colors hover:bg-chip hover:text-ink"
+    class="wall-surface group inline-flex items-center sd-press -ml-2 h-10 gap-1.5 rounded-xl px-2 text-[13px] text-muted md:h-8 hover:bg-chip hover:text-ink"
     @click="goBack"
   >
-    <ArrowLeft :size="13" />
+    <ArrowLeft :size="16" class="transition-transform group-hover:-translate-x-0.5" aria-hidden="true" />
     {{ label }}
   </button>
 </template>

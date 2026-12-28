@@ -3,10 +3,11 @@ import { ArrowUpRight, GitCompareArrows } from 'lucide-vue-next'
 import { columnDays, compactMetric, versionLabel, type ColumnItem } from '~/utils/columns'
 import { revisionBadgeLabel } from '~/utils/content-diff'
 import { platformLabel } from '~/utils/lexicon'
-import { cleanPlatformTitle, isRedundantExcerpt } from '~/utils/text'
+import { cleanPlatformTitle, hangClass, isRedundantExcerpt } from '~/utils/text'
 
 const props = defineProps<{ items: ColumnItem[], version: boolean }>()
 const { mediaMode } = useSiteConfig()
+const openWithCover = useCoverMorph()
 const failed = ref(new Set<number>())
 const hasCover = (item: ColumnItem) => item.cover && !failed.value.has(item.id) && mediaMode(item.platform, 'image') === 'show'
 const days = computed(() => columnDays(props.items))
@@ -22,11 +23,11 @@ const days = computed(() => columnDays(props.items))
         </time>
       </h3>
       <ol class="min-w-0">
-        <li v-for="item in day.entries" :key="item.id" class="group relative flex items-start gap-3 py-3 sm:gap-5 sm:py-3.5">
+        <li v-for="item in day.entries" :key="item.id" class="sd-feed-row group relative flex items-start gap-3 py-3 sm:gap-5 sm:py-3.5">
           <span class="absolute top-6 -bottom-6 left-[3.5px] w-px bg-line group-last:hidden" aria-hidden="true" />
           <span class="relative mt-2 size-2 shrink-0 rounded-full ring-4 ring-card/65" :class="item.official || !version ? 'bg-accent' : 'border-2 border-muted bg-card'" aria-hidden="true" />
           <div class="min-w-0 flex-1">
-            <NuxtLink :to="'/contents/' + item.id" class="line-clamp-3 text-[15px] leading-6 font-semibold text-ink hover:text-brand-ink sm:text-base" :title="cleanPlatformTitle(item.title)">
+            <NuxtLink :to="'/contents/' + item.id" class="line-clamp-3 text-pretty text-[16px] leading-snug font-semibold text-ink transition-colors hover:text-brand-ink sm:text-[17px]" :class="hangClass(cleanPlatformTitle(item.title))" :title="cleanPlatformTitle(item.title)" @click.capture="hasCover(item) && openWithCover($event, String(item.id))">
               <span class="[overflow-wrap:anywhere]">{{ cleanPlatformTitle(item.title) }}</span>
             </NuxtLink>
             <p v-if="item.excerpt && !hasCover(item) && !isRedundantExcerpt(item.title, item.excerpt)"
@@ -52,8 +53,8 @@ const days = computed(() => columnDays(props.items))
               </a>
             </div>
           </div>
-          <NuxtLink v-if="hasCover(item)" :to="'/contents/' + item.id" :aria-label="cleanPlatformTitle(item.title)" class="mt-1 w-20 shrink-0 sm:w-32 xl:w-36">
-            <ColumnImage :src="item.cover" :platform="item.platform" class="w-full" @failed="failed.add(item.id)" />
+          <NuxtLink v-if="hasCover(item)" :to="'/contents/' + item.id" :aria-label="cleanPlatformTitle(item.title)" class="mt-1 w-20 shrink-0 overflow-hidden rounded-xl sm:w-32 xl:w-36" @click.capture="openWithCover($event, String(item.id))">
+            <ColumnImage :src="item.cover" :platform="item.platform" data-cover class="sd-tile-img w-full" @failed="failed.add(item.id)" />
           </NuxtLink>
         </li>
       </ol>

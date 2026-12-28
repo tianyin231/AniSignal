@@ -19,7 +19,7 @@ const about = [
 
 <template>
   <footer class="mt-8 border-t border-line bg-card/80">
-    <div class="mx-auto flex max-w-[1280px] flex-col gap-4 px-4 py-6 text-[13px] text-muted lg:flex-row lg:items-center lg:justify-between lg:px-8">
+    <div class="sd-shell flex flex-col gap-4 py-6 text-[13px] text-muted lg:flex-row lg:items-center lg:justify-between">
       <div class="flex flex-wrap items-center gap-3">
         <span class="num text-[15px] font-bold text-ink-2">AniSignal</span>
         <span class="text-faint">{{ t('footer_note') }}</span>

@@ -178,7 +178,7 @@ async function handleLogout() {
 <template>
   <header class="glass sticky top-0 z-40">
     <!-- 手机端收口为单行 56px（频道收进左侧分组抽屉，释放首屏空间）；md 起恢复完整桌面频道栏 -->
-    <div class="mx-auto flex h-14 max-w-[1280px] items-center gap-x-2 px-3 sm:px-4 md:h-16 md:gap-x-3 lg:gap-6 lg:px-8">
+    <div class="sd-shell flex h-14 items-center gap-x-2 md:h-16 md:gap-x-3 lg:gap-6">
       <!-- 手机端：左侧频道抽屉触发按钮 + 品牌图标 -->
       <div class="flex min-w-0 items-center gap-1.5 md:hidden">
         <NuxtLink to="/" class="grid size-9 shrink-0 place-items-center rounded-[10px]" aria-label="AniSignal 首页">

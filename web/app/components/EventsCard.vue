@@ -3,7 +3,7 @@ import type { ApiEventBrief } from '~/composables/usePublicApi'
 import { communityClasses, communityMeta } from '~/composables/useGameSection'
 import { platformMeta, type Platform } from '~/utils/data'
 import { fmtShort, toTimestamp } from '~/utils/schedule'
-import { decodeEntities } from '~/utils/text'
+import { decodeEntities, hangClass } from '~/utils/text'
 
 // 聚合事件速览：多来源归并后的结论，按最新证据时间排序；详情页可看证据链
 const props = defineProps<{ events: ApiEventBrief[], showCommunity?: boolean, moreTo: Record<string, unknown> }>()
@@ -27,16 +27,16 @@ const rows = computed(() =>
 </script>
 
 <template>
-  <section v-if="rows.length" class="panel px-3.5 pb-2 pt-3 md:px-5 md:pt-4" aria-labelledby="events-card-title">
+  <section v-if="rows.length" class="panel px-4 pb-2 pt-3 md:px-5 md:pt-4" aria-labelledby="events-card-title">
     <header class="flex items-center justify-between">
-      <h2 id="events-card-title" class="text-base font-bold text-ink">聚合事件</h2>
+      <h2 id="events-card-title" class="text-[17px] font-bold text-ink">聚合事件</h2>
       <NuxtLink :to="moreTo" class="link text-[13px]">全部事件</NuxtLink>
     </header>
     <ul class="mt-2">
       <li v-for="row in rows" :key="row.id" class="border-t border-line-soft">
         <NuxtLink :to="`/events/${row.id}`" class="group block py-2.5">
-          <span class="line-clamp-2 text-sm font-semibold leading-snug text-ink group-hover:text-brand-ink">{{ row.title }}</span>
-          <span class="mt-1 flex flex-wrap items-center gap-x-1.5 text-xs text-muted">
+          <span class="line-clamp-2 text-[15px] font-semibold leading-snug text-ink group-hover:text-brand-ink" :class="hangClass(row.title)">{{ row.title }}</span>
+          <span class="mt-1 flex flex-wrap items-center gap-x-1.5 text-[13px] text-muted">
             <span v-if="row.game" class="size-[7px] rounded-full" :class="row.dot" aria-hidden="true" />
             <span v-if="row.game">{{ row.game }} ·</span>
             <span><span class="num font-semibold text-ink-2">{{ row.sources }}</span> 个来源 · {{ row.platforms }}</span>

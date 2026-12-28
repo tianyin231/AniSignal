@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { communityMeta } from '~/composables/useGameSection'
 import type { ApiEventList } from '~/composables/usePublicApi'
 import { categoryMeta, toAppEvent } from '~/utils/public-utils'
 import type { AppEvent } from '~/utils/data'
@@ -15,9 +14,14 @@ const tabs = [
 ]
 const route = useRoute()
 const router = useRouter()
+const slideDir = ref(0)
 const tab = computed({
   get: () => String(route.query.tab || 'all'),
-  set: (v: string) => router.replace({ query: { ...route.query, tab: v, page: undefined } }),
+  set: (v: string) => {
+    const order = tabs.map(item => item.key)
+    slideDir.value = Math.sign(order.indexOf(v) - order.indexOf(tab.value))
+    router.replace({ query: { ...route.query, tab: v === 'all' ? undefined : v, page: undefined } })
+  },
 })
 const pageSize = 30
 // 后端公开列表的分页上界是 10000（MAX_PUBLIC_OFFSET），折算成页数后前后端一致；
@@ -53,7 +57,9 @@ const list = computed<AppEvent[]>(() => (data.value?.items ?? []).map(toAppEvent
 const totalPages = computed(() => Math.min(MAX_PAGE, Math.max(1, Math.ceil((data.value?.total ?? 0) / pageSize))))
 
 function goPage(p: number) {
+  slideDir.value = 0
   router.replace({ query: { ...route.query, page: p > 1 ? String(p) : undefined } })
+  window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
 useSeoMeta({ title: '事件库', description: '把同一件事的官方与社区动态合并成事件，保留来源、时间线与修订记录。' })
@@ -62,32 +68,25 @@ useSeoMeta({ title: '事件库', description: '把同一件事的官方与社区
 <template>
   <div>
     <SectionNav />
-    <h1 class="wall-surface mb-4 flex w-fit items-center gap-3 text-xl font-bold text-ink">
-      事件库<span class="text-sm font-medium text-muted">{{ isAll ? '全部游戏' : communityMeta(scope)?.label }}</span>
-    </h1>
-    <TabNav v-model="tab" :tabs="tabs" />
+    <PageHead title="事件库" :count="data?.total" />
 
     <UiSkeleton v-if="status === 'pending' && !data" variant="feed" :rows="8" label="正在加载事件…" />
     <section v-else-if="error && !data" role="alert" class="panel px-4 py-10 text-center text-sm text-hot">事件暂时加载失败。<button type="button" class="ml-1 underline" @click="refresh()">重新加载</button></section>
     <section
       v-else
-      class="panel overflow-hidden transition-opacity duration-200"
-      :class="{ 'sd-loading-strip opacity-65': status === 'pending' }"
+      class="panel"
+      :class="{ 'sd-loading-strip': status === 'pending' }"
     >
-      <div :key="revealKey" class="sd-reveal">
+      <header v-stuck class="sd-feed-head sticky top-14 z-20 flex items-center justify-between gap-3 rounded-t-[15px] border-b border-line px-4 py-2.5 sm:px-5 sm:py-3 md:top-16">
+        <SegTabs v-model="tab" :options="tabs" label="事件类型" class="min-w-0" />
+      </header>
+      <div :key="revealKey" class="sd-rows-2 sd-slide transition-opacity duration-200" :class="{ 'opacity-65': status === 'pending' }" :style="{ '--dir': slideDir }">
         <EventRow v-for="e in list" :key="e.id" :event="e" :show-community="isAll" />
       </div>
-      <p v-if="!list.length" class="px-4 py-10 text-center text-sm text-muted">
+      <p v-if="!list.length" class="px-4 py-16 text-center text-sm text-muted">
         在已接入来源中暂无此类事件。
       </p>
-      <div v-if="totalPages > 1" class="flex items-center justify-between border-t border-slate-200/80 px-4 py-2.5 text-xs text-muted dark:border-zinc-800 dark:text-zinc-500">
-        <span>共 {{ data?.total ?? 0 }} 条</span>
-        <div class="flex items-center gap-3">
-          <button :disabled="page <= 1" class="disabled:opacity-40 hover:text-slate-600 dark:hover:text-zinc-300" @click="goPage(page - 1)">« 上一页</button>
-          <span class="mono">{{ page }} / {{ totalPages }}</span>
-          <button :disabled="page >= totalPages" class="disabled:opacity-40 hover:text-slate-600 dark:hover:text-zinc-300" @click="goPage(page + 1)">下一页 »</button>
-        </div>
-      </div>
+      <PagerBar v-if="data?.total" :page="page" :pages="totalPages" :total="data.total" @go="goPage" />
     </section>
   </div>
 </template>

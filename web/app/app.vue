@@ -5,6 +5,21 @@ import { buildDynamicColorCss } from '~/utils/community-palette'
 
 // 全站只注册一次日历账号切换监听，退出时即使不在日历页也清空账号状态。
 useCalendarState(true)
+// 全站紧凑相对时间基准（RawFeedRow / EventRow 等共用）：页面可见或定时自动校准，防止跨天滞后。
+const feedNow = useState('feed-now', () => Date.now())
+let feedNowTimer: ReturnType<typeof setInterval> | undefined
+const syncFeedNow = () => {
+  if (document.visibilityState === 'visible') feedNow.value = Date.now()
+}
+onMounted(() => {
+  feedNow.value = Date.now()
+  feedNowTimer = setInterval(syncFeedNow, 60_000)
+  document.addEventListener('visibilitychange', syncFeedNow)
+})
+onBeforeUnmount(() => {
+  if (feedNowTimer) clearInterval(feedNowTimer)
+  document.removeEventListener('visibilitychange', syncFeedNow)
+})
 const { api } = usePublicApi()
 const { data: siteConfig } = await useAsyncData('site-config', (_app, { signal }) => api<PublicSiteConfig>('/api/site-config', { signal }))
 const dynamicPaletteCss = computed(() =>

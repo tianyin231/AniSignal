@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronLeft, ChevronRight, Pause, Play, Plus, Radar, RefreshCw } from 'lucide-vue-next'
+import { Pause, Play, Plus, Radar, RefreshCw } from 'lucide-vue-next'
 import type { CustomFeedRow, CustomQuota } from '~/composables/useAccountCenter'
 import { apiErrorDetail } from '~/utils/api-errors'
 import { customFeedBadge, customKindLabel } from '~/utils/custom-feeds'
@@ -54,7 +54,10 @@ const lastUpdate = computed(() => {
   const latest = Math.max(...(data.value?.items ?? []).map(feed => toTimestamp(feed.latest_at)).filter(Number.isFinite))
   return Number.isFinite(latest) ? relativeTime(latest, now.value) : '—'
 })
-const goPage = (p: number) => router.replace({ query: { ...route.query, page: p > 1 ? String(p) : undefined } })
+function goPage(p: number) {
+  router.replace({ query: { ...route.query, page: p > 1 ? String(p) : undefined } })
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
 
 // 侧栏"我的监控"：登录后读取自己的监控（含私有）
 const { user, loaded } = useAuth()
@@ -119,15 +122,15 @@ const pill = 'panel flex flex-col gap-0.5 rounded-xl px-3 py-2.5 sm:flex-row sm:
     <section class="mb-6 flex flex-wrap items-end justify-between gap-4">
       <div class="wall-heading">
         <p class="mono mb-1.5 text-xs tracking-wide text-muted">B 站 · RSS 订阅 · 网页监测 · GitHub · GitCode · YouTube · Steam · 小黑盒</p>
-        <h1 class="text-[28px] font-bold leading-tight text-ink sm:text-[32px]">定制监控</h1>
+        <h1 class="sd-page-title">定制监控</h1>
       </div>
       <div class="grid w-full grid-cols-3 gap-2 sm:flex sm:w-auto sm:gap-2.5">
         <div :class="pill">
-          <span class="num text-xl font-bold text-ink sm:text-[22px]">{{ data?.total ?? '—' }}</span>
+          <span class="num text-xl font-bold text-ink sm:text-[22px]"><NumFlow :value="data?.total ?? null" /></span>
           <span class="text-xs text-muted sm:text-[13px]">个公开监控</span>
         </div>
         <div :class="pill">
-          <span class="num text-xl font-bold text-ink sm:text-[22px]">{{ data ? itemTotal.toLocaleString('zh-CN') : '—' }}</span>
+          <span class="num text-xl font-bold text-ink sm:text-[22px]"><NumFlow :value="data ? itemTotal : null" /></span>
           <span class="text-xs text-muted sm:text-[13px]">条已收录</span>
         </div>
         <div :class="pill">
@@ -137,18 +140,18 @@ const pill = 'panel flex flex-col gap-0.5 rounded-xl px-3 py-2.5 sm:flex-row sm:
       </div>
     </section>
 
-    <div class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
+    <div class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_344px]">
       <div class="min-w-0">
         <UiSkeleton v-if="status === 'pending' && !data" variant="reports" :rows="4" label="正在加载定制监控…" />
         <UiNotice v-else-if="error" tone="warn">
           监控列表暂时加载失败。<button type="button" class="ml-1 font-semibold underline" @click="refresh()">重新加载</button>
         </UiNotice>
-        <div v-else-if="items.length" class="grid gap-4 sm:grid-cols-2">
-          <NuxtLink v-for="feed in items" :key="feed.id" :to="`/custom/${feed.id}`" class="panel group flex flex-col p-5 transition-colors hover:border-faint/60">
+        <div v-else-if="items.length" class="sd-stagger grid gap-4 sm:grid-cols-2 3xl:grid-cols-3">
+          <NuxtLink v-for="(feed, index) in items" :key="feed.id" :style="{ '--i': index }" :to="`/custom/${feed.id}`" class="panel sd-tile group flex flex-col p-5 hover:border-faint/60">
             <div class="flex items-center gap-3">
               <span class="grid size-10 shrink-0 place-items-center rounded-xl text-[13px] font-bold text-white" :class="feed.badge.badge" :title="feed.badge.label">{{ feed.badge.short }}</span>
               <div class="min-w-0 flex-1">
-                <h2 class="truncate text-base font-bold text-ink group-hover:text-brand-ink">{{ feed.name }}</h2>
+                <h2 class="truncate text-[17px] font-bold text-ink group-hover:text-brand-ink">{{ feed.name }}</h2>
                 <p class="truncate text-xs text-muted">{{ feed.kindLabel }} · {{ feed.target_label || feed.target_value }}</p>
               </div>
             </div>
@@ -167,10 +170,10 @@ const pill = 'panel flex flex-col gap-0.5 rounded-xl px-3 py-2.5 sm:flex-row sm:
           </NuxtLink>
         </div>
         <section v-else aria-labelledby="scenarios-title">
-          <h2 id="scenarios-title" class="wall-surface mb-3 w-fit text-lg font-bold text-ink">常见监控场景</h2>
+          <h2 id="scenarios-title" class="wall-surface mb-3 w-fit text-[17px] font-bold text-ink">常见监控场景</h2>
           <div class="grid gap-3 sm:grid-cols-2">
             <NuxtLink v-for="item in scenarios" :key="item.key" :to="user ? item.to : loginRoute(item.to)"
-              class="panel group flex flex-col items-start gap-2 p-5 hover:border-brand/50">
+              class="panel sd-tile group flex flex-col items-start gap-2 p-5 hover:border-brand/50">
               <span class="rounded-md bg-chip px-2 py-1 text-xs text-ink-2">{{ item.label }}</span>
               <strong class="text-base text-ink">{{ item.title }}</strong>
               <span class="mt-2 text-sm font-medium text-brand-ink group-hover:underline">以此模板新建 →</span>
@@ -178,14 +181,9 @@ const pill = 'panel flex flex-col gap-0.5 rounded-xl px-3 py-2.5 sm:flex-row sm:
           </div>
         </section>
 
-        <nav v-if="totalPages > 1" aria-label="分页" class="mt-5 flex items-center justify-between text-xs text-muted">
-          <span>共 {{ data?.total }} 个公开监控</span>
-          <div class="flex items-center gap-1">
-            <button type="button" class="grid size-8 place-items-center rounded-full hover:bg-chip" :disabled="page <= 1" aria-label="上一页" @click="goPage(page - 1)"><ChevronLeft :size="16" /></button>
-            <span class="mono min-w-14 text-center">{{ page }} / {{ totalPages }}</span>
-            <button type="button" class="grid size-8 place-items-center rounded-full hover:bg-chip" :disabled="page >= totalPages" aria-label="下一页" @click="goPage(page + 1)"><ChevronRight :size="16" /></button>
-          </div>
-        </nav>
+        <div v-if="totalPages > 1" class="panel mt-5 overflow-clip [&>footer]:border-t-0">
+          <PagerBar :page="page" :pages="totalPages" :total="data?.total ?? 0" label="公开监控共" @go="goPage" />
+        </div>
       </div>
 
       <aside class="space-y-4 lg:sticky lg:top-[88px]">
@@ -193,7 +191,7 @@ const pill = 'panel flex flex-col gap-0.5 rounded-xl px-3 py-2.5 sm:flex-row sm:
           <header class="flex items-center gap-3">
             <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-arknights-soft text-arknights-ink" aria-hidden="true"><Radar :size="19" /></span>
             <div class="min-w-0 flex-1">
-              <h2 id="mine-title" class="text-base font-bold text-ink">我的监控</h2>
+              <h2 id="mine-title" class="text-[17px] font-bold text-ink">我的监控</h2>
               <p v-if="quota" class="text-xs text-muted">{{ quota.admitted ? `已用 ${quota.used} / ${quota.max_feeds} 项` : '尚未开通使用权限' }}</p>
             </div>
           </header>

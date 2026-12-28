@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import { LayoutGroup, motion } from 'motion-v'
-import { Activity, ArrowUpRight, Plus, RefreshCw } from 'lucide-vue-next'
+import { ArrowUpRight, Plus, RefreshCw } from 'lucide-vue-next'
 import type { EChartsCoreOption } from 'echarts/core'
 import { communityClasses, communityMeta, useCommunityScope } from '~/composables/useGameSection'
 import type { PublicContentList, SteamPulseApp, SteamPulseResponse } from '~/composables/usePublicApi'
 import { fmtTime } from '~/utils/admin-types'
 import { toRawItem } from '~/utils/public-utils'
-import { SPRING_PILL } from '~/utils/motion'
 
 const RANGES = [
   { hours: 24, label: '24 小时' },
@@ -28,6 +26,8 @@ const hours = computed(() => {
 const pageSize = 20
 const MAX_PAGE = Math.floor(10_000 / pageSize) + 1
 const page = computed(() => Math.min(MAX_PAGE, Math.max(1, Number(route.query.page) || 1)))
+const rangeOptions = RANGES.map(r => ({ key: r.hours, label: r.label }))
+const hoursModel = computed({ get: () => hours.value, set: value => setHours(value) })
 const rangeLabel = computed(() => RANGES.find(r => r.hours === hours.value)?.label ?? '7 天')
 const currentMeta = computed(() => (isAll.value ? null : communityMeta(scope.value)))
 
@@ -78,6 +78,12 @@ watch(apps, (list) => {
 const activeApp = computed<SteamPulseApp | null>(
   () => apps.value.find(item => item.app_id === selectedAppId.value) ?? apps.value[0] ?? null,
 )
+const appOptions = computed(() => apps.value.map(app => ({ key: String(app.app_id), label: app.name })))
+const appModel = computed({
+  get: () => String(activeApp.value?.app_id ?? ''),
+  set: value => { selectedAppId.value = Number(value) || null },
+})
+const noticesSection = ref<HTMLElement | null>(null)
 
 const notices = computed(() => (noticesData.value?.items ?? []).map(toRawItem))
 const totalNotices = computed(() => noticesData.value?.total ?? 0)
@@ -98,8 +104,9 @@ async function refreshAll() {
 function setHours(next: number) {
   router.replace({ query: { ...route.query, hours: next === 168 ? undefined : String(next) } })
 }
-function goPage(next: number) {
-  router.replace({ query: { ...route.query, page: next > 1 ? String(next) : undefined } })
+async function goPage(next: number) {
+  await router.replace({ query: { ...route.query, page: next > 1 ? String(next) : undefined } })
+  noticesSection.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
 function fmtCount(value: number | null): string {
@@ -229,37 +236,9 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
         </button>
       </SectionNav>
 
-      <div class="mt-2 flex flex-wrap items-end justify-between gap-4">
-        <div class="wall-heading">
-          <h1 class="flex items-center gap-2 text-3xl font-bold tracking-tight text-ink">
-            <Activity :size="24" class="shrink-0 text-sky-600 dark:text-sky-400" aria-hidden="true" />
-            <span>{{ currentMeta ? `${currentMeta.label} · Steam` : 'Steam 追踪' }}</span>
-            <span v-if="isAll && apps.length" class="num text-lg font-medium text-muted">{{ apps.length }}</span>
-          </h1>
-        </div>
-        <LayoutGroup id="steam-range">
-          <div v-if="apps.length" class="flex gap-1 rounded-xl border border-line bg-card p-1" role="group" aria-label="统计时间范围">
-            <button
-              v-for="item in RANGES"
-              :key="item.hours"
-              type="button"
-              class="relative isolate min-h-10 cursor-pointer rounded-lg px-3 text-sm transition-colors"
-              :class="hours === item.hours ? 'font-semibold text-brand-ink' : 'text-muted hover:bg-chip hover:text-ink'"
-              :aria-pressed="hours === item.hours"
-              @click="setHours(item.hours)"
-            >
-              <motion.span
-                v-if="hours === item.hours"
-                layout-id="steam-range-pill"
-                :transition="SPRING_PILL"
-                class="pointer-events-none absolute inset-0 rounded-lg bg-brand-soft"
-                aria-hidden="true"
-              />
-              <span class="relative z-10">{{ item.label }}</span>
-            </button>
-          </div>
-        </LayoutGroup>
-      </div>
+      <PageHead :title="currentMeta ? `${currentMeta.label} · Steam` : 'Steam 追踪'" :count="isAll ? apps.length : null">
+        <SegTabs v-if="apps.length" v-model="hoursModel" :options="rangeOptions" label="统计时间范围" block />
+      </PageHead>
     </div>
 
     <UiSkeleton v-if="pulseStatus === 'pending' && !pulseData" variant="steam" label="正在加载 Steam 遥测…" />
@@ -272,7 +251,7 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
       <div
         v-if="apps.length"
         class="grid grid-cols-1 gap-5 transition-opacity duration-200"
-        :class="{ 'lg:grid-cols-2': apps.length > 1, 'opacity-75': pulseStatus === 'pending' }"
+        :class="{ 'lg:grid-cols-2': apps.length > 1, '3xl:grid-cols-3': apps.length > 2, 'opacity-75': pulseStatus === 'pending' }"
       >
         <article
           v-for="app in apps"
@@ -379,19 +358,7 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
 
     <!-- 单游戏分区模式 -->
     <template v-else-if="activeApp">
-      <div v-if="apps.length > 1" class="flex flex-wrap gap-2" role="group" aria-label="切换 Steam 应用">
-        <button
-          v-for="app in apps"
-          :key="app.app_id"
-          type="button"
-          class="rounded-full border px-3 py-1.5 text-sm transition-colors"
-          :class="app.app_id === activeApp.app_id ? 'border-ink/70 bg-chip font-semibold text-ink' : 'border-line text-muted hover:text-ink'"
-          :aria-pressed="app.app_id === activeApp.app_id"
-          @click="selectedAppId = app.app_id"
-        >
-          {{ app.name }}
-        </button>
-      </div>
+      <FilterChips v-if="apps.length > 1" v-model="appModel" :options="appOptions" label="切换 Steam 应用" />
 
       <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <section class="panel p-4">
@@ -488,9 +455,9 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
     </section>
 
     <!-- Steam 官方公告列表 -->
-    <section v-if="isAll || activeApp || notices.length" class="panel overflow-hidden" aria-labelledby="steam-notices-title">
+    <section v-if="isAll || activeApp || notices.length" ref="noticesSection" class="panel scroll-mt-20 overflow-clip" aria-labelledby="steam-notices-title">
       <header class="flex items-center justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-5">
-        <h2 id="steam-notices-title" class="text-base font-bold text-ink">
+        <h2 id="steam-notices-title" class="text-[17px] font-bold text-ink">
           Steam 官方公告
           <span v-if="totalNotices" class="num ml-1.5 text-sm font-medium text-muted">{{ totalNotices }}</span>
         </h2>
@@ -503,18 +470,11 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
       </header>
       <UiSkeleton v-if="noticesStatus === 'pending' && !notices.length" variant="feed" :rows="4" label="正在加载 Steam 官方公告…" />
       <p v-else-if="noticesError" role="alert" class="px-4 py-10 text-center text-sm text-amber-700 dark:text-amber-300">公告暂时加载失败。</p>
-      <div v-else>
+      <div v-else class="sd-rows-2">
         <RawFeedRow v-for="row in notices" :key="row.id" :item="row" :show-community="isAll" />
-        <p v-if="!notices.length" class="px-4 py-12 text-center text-sm text-muted">暂无 Steam 官方公告。</p>
       </div>
-      <footer v-if="totalPages > 1" class="flex items-center justify-between gap-2 border-t border-line px-4 py-2.5 text-xs text-muted sm:px-5">
-        <span>共 <span class="num font-semibold text-ink-2">{{ totalNotices }}</span> 条</span>
-        <div class="flex items-center gap-1">
-          <button type="button" :disabled="page <= 1" class="h-9 rounded-[10px] px-3 transition-colors hover:bg-chip hover:text-ink disabled:opacity-40" @click="goPage(page - 1)">上一页</button>
-          <span class="mono px-1.5">{{ page }} / {{ totalPages }}</span>
-          <button type="button" :disabled="page >= totalPages" class="h-9 rounded-[10px] px-3 transition-colors hover:bg-chip hover:text-ink disabled:opacity-40" @click="goPage(page + 1)">下一页</button>
-        </div>
-      </footer>
+      <p v-if="!noticesError && !(noticesStatus === 'pending' && !notices.length) && !notices.length" class="px-4 py-12 text-center text-sm text-muted">暂无 Steam 官方公告。</p>
+      <PagerBar v-if="totalNotices" :page="page" :pages="totalPages" :total="totalNotices" @go="goPage" />
     </section>
   </div>
 </template>
