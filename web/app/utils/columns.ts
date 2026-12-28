@@ -12,7 +12,8 @@ export interface ColumnEntry {
   status?: keyof typeof EDITION_STATUS
   sparse?: boolean
   launch_at?: string | null
-  end_at?: string
+  end_at?: string | null
+  end_estimated?: boolean
   covers?: { cover: string, platform: string }[]
   revision_count?: number
   activity_count?: number
@@ -144,7 +145,8 @@ export function columnPeriod(entry: ColumnEntry) {
   if (!entry.end_at) return date + ' 上线'
   const end = fmtTime(entry.end_at).slice(0, 10)
   const span = date.slice(0, 4) === end.slice(0, 4) ? end.slice(5) : end
-  return entry.status === 'archived' ? date + ' – ' + span : date.slice(5) + ' 上线 · 预计至 ' + span
+  if (entry.status === 'archived') return date + ' – ' + span
+  return date.slice(5) + ' 上线 · ' + (entry.end_estimated === false ? '至 ' : '预计至 ') + span
 }
 
 export function compactMetric(n: number) {

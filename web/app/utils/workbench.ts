@@ -7,11 +7,18 @@ export function validCode(code: RedeemCodeDto & { expired?: boolean }, now: numb
   return toTimestamp(code.published_at || code.created_at) + 14 * 86400000 > now
 }
 
-export function editionProgress(start: string | null | undefined, end: string | undefined, now: number) {
+export function editionProgress(start: string | null | undefined, end: string | null | undefined, now: number) {
   const from = toTimestamp(start)
   const to = toTimestamp(end)
   if (!from || !to || to <= from || now < from || now >= to) return null
   return { days: Math.ceil((to - now) / 86400000), percent: Math.round((now - from) * 100 / (to - from)) }
+}
+
+/** 版本延期超出预计结束日时回退显示已上线天数，避免卡在 0 天或负数。 */
+export function editionElapsedDays(start: string | null | undefined, now: number) {
+  const from = toTimestamp(start)
+  if (!from || now < from) return null
+  return Math.max(1, Math.floor((now - from) / 86400000) + 1)
 }
 
 export function commandMatches(query: string, text: string) {

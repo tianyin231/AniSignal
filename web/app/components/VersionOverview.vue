@@ -2,7 +2,7 @@
 import type { ColumnArchive, ColumnEntry } from '~/utils/columns'
 import { columnPeriod } from '~/utils/columns'
 import { EDITION_HIGHLIGHTS, EDITION_STATUS } from '~/utils/lexicon'
-import { editionProgress, validCode } from '~/utils/workbench'
+import { editionElapsedDays, editionProgress, validCode } from '~/utils/workbench'
 
 const props = defineProps<{ game: string, now: number }>()
 const { api } = usePublicApi()
@@ -11,6 +11,7 @@ const { data } = await useLazyAsyncData('overview-version-' + props.game,
 const current = computed(() => data.value?.columns.find(c => c.kind === 'version' && c.status === 'active' && c.key === data.value?.current))
 const next = computed(() => data.value?.columns.find(c => c.kind === 'version' && c.status === 'upcoming' && !c.sparse))
 const progress = computed(() => editionProgress(current.value?.launch_at, current.value?.end_at, props.now))
+const elapsedDays = computed(() => (progress.value ? null : editionElapsedDays(current.value?.launch_at, props.now)))
 const codes = computed(() => data.value?.codes.filter(c => validCode(c, props.now)).length)
 const to = (entry: ColumnEntry, tab?: string) => ({ path: '/columns', query: { community: props.game, column: entry.key, tab } })
 </script>
@@ -24,8 +25,9 @@ const to = (entry: ColumnEntry, tab?: string) => ({ path: '/columns', query: { c
       <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
         <template v-if="progress">
           <span class="h-1.5 w-20 overflow-hidden rounded-full bg-chip"><span class="block h-full bg-accent" :style="{ width: progress.percent + '%' }" /></span>
-          预计剩余 {{ progress.days }} 天
+          {{ current.end_estimated === false ? '剩余' : '预计剩余' }} {{ progress.days }} 天
         </template>
+        <span v-else-if="elapsedDays">已上线 {{ elapsedDays }} 天</span>
         <span v-else>{{ columnPeriod(current) }}</span>
         <NuxtLink v-if="next" :to="to(next)" class="text-brand-ink">{{ next.name }} {{ EDITION_STATUS.upcoming }}</NuxtLink>
       </div>

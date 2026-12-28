@@ -3,8 +3,9 @@
 import re
 from bisect import bisect_right
 from collections import defaultdict
-from datetime import timedelta
+from datetime import datetime, timedelta
 from itertools import batched
+from statistics import median
 
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,6 +43,11 @@ _GAME_SOURCE = and_(
 
 _GAME = and_(_GAME_SOURCE, ContentVersion.release_tag.is_not(None))
 _NOISE = re.compile(r"抽奖|中奖|获奖名单|开奖|giveaway|raffle|^\s*(?:\[[^\]]+\]\s*)+$|^[^\w]+$", re.I)
+_DEFAULT_EDITION_DAYS = 42
+_MIN_EDITION_DAYS = 21
+_MAX_EDITION_DAYS = 70
+_HTML_TAG = re.compile(r"<[^>]+>")
+_CN_LAUNCH_GUARD = re.compile(r"上线|开启|发布|前瞻|直播|预下载|预安装")
 _TOPICS = {
     "issue": r"修复|修正|已知问题|补偿|hotfix|known issues",
     "preview": r"前瞻|特别节目|直播|预告|(?:版本|》)\s*PV|special program|preview|livestream|trailer",
@@ -122,6 +128,80 @@ def _cluster_start(dates, days):
     return dates[max(range(len(dates)), key=lambda i: bisect_right(dates, dates[i] + span) - i)]
 
 
+def _parse_declared_utc(
+    year: str, month: str, day: str, hour: str | None, minute: str | None, tz_token: str | None,
+) -> datetime | None:
+    try:
+        dt = datetime(int(year), int(month), int(day), int(hour) if hour else 6, int(minute) if minute else 0)
+    except ValueError:
+        return None
+    offset = 8
+    if tz_token:
+        raw_offset = tz_token.upper().removeprefix("UTC")
+        offset = int(raw_offset) if raw_offset else 0
+    return dt - timedelta(hours=offset)
+
+
+def _extract_declared_end(text: str | None, tag: str, launch_at: datetime) -> datetime | None:
+    """从官方更新公告正文提取明文声明的版本结束时刻或持续天数，只接受合理区间内的结果。"""
+    if not text:
+        return None
+    plain = re.sub(r"\s+", " ", _HTML_TAG.sub(" ", text)).strip()
+    if not plain:
+        return None
+    escaped = re.escape(tag)
+    low = launch_at + timedelta(days=_MIN_EDITION_DAYS)
+    high = launch_at + timedelta(days=_MAX_EDITION_DAYS)
+
+    # 1) 英文官方公告明文结束日期（如 "Version 3.4 will run for 42 days, ending on 2027/01/13 06:00 (UTC+8)"）
+    en_date = re.search(
+        rf"version\s+{escaped}\b[^.\n]{{0,90}}?(?:ending\s+on|ends?\s+on|ends?\s+at)\s+"
+        r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:\s+(\d{1,2}):(\d{2}))?(?:\s*\((UTC(?:[+-]\d{1,2})?)\))?",
+        plain, re.I,
+    )
+    if en_date:
+        dt = _parse_declared_utc(*en_date.groups())
+        if dt and low <= dt <= high:
+            return dt
+
+    # 2) 中文官方公告明文结束日期（如 "3.4版本持续至2027/01/13 06:00" / "4.0版本将于2027年2月2日06:00结束"）
+    cn_before = re.search(
+        rf"(?:{escaped}\s*版本|本版本|当前版本)[^。\n]{{0,35}}?(?:持续至|结束时间[：:\s]*)\s*"
+        r"(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})日?(?:\s*(\d{1,2}):(\d{2}))?"
+        r"(?:\s*[（(](UTC(?:[+-]\d{1,2})?)[）)])?",
+        plain, re.I,
+    )
+    if cn_before:
+        dt = _parse_declared_utc(*cn_before.groups())
+        if dt and low <= dt <= high:
+            return dt
+
+    cn_after = re.search(
+        rf"(?:{escaped}\s*版本|本版本|当前版本)([^。\n]{{0,35}}?)(?:将于|至)\s*"
+        r"(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})日?(?:\s*(\d{1,2}):(\d{2}))?"
+        r"(?:\s*[（(](UTC(?:[+-]\d{1,2})?)[）)])?[^。\n]{0,12}?(?:结束|截止|为止|维护前)",
+        plain, re.I,
+    )
+    if cn_after and not _CN_LAUNCH_GUARD.search(cn_after.group(1)):
+        dt = _parse_declared_utc(*cn_after.groups()[1:])
+        if dt and low <= dt <= high:
+            return dt
+
+    # 3) 官方公告明文持续天数（如 "Version 3.4 will run for 42 days" / "4.0版本持续42天"）
+    days_match = re.search(
+        rf"version\s+{escaped}\b[^.\n]{{0,50}}?(?:will\s+run\s+for|runs?\s+for|lasts?\s+(?:for\s+)?|duration\s*(?:is|of)?\s*)(\d{{2}})\s*days?\b",
+        plain, re.I,
+    ) or re.search(
+        rf"(?:{escaped}\s*版本|本版本|当前版本)[^。\n]{{0,25}}?(?:持续(?:时间)?(?:共|为|约)?|共持续)\s*(\d{{2}})\s*天",
+        plain, re.I,
+    )
+    if days_match:
+        days = int(days_match.group(1))
+        if _MIN_EDITION_DAYS <= days <= _MAX_EDITION_DAYS:
+            return launch_at + timedelta(days=days)
+    return None
+
+
 def _edition(game, tag, official, now, launches):
     # 只用标题明确标注版号的发版信号定锚。缺失时回退到官方最密集的一周。
     signals = [(r.at, highlight_kind(r.title, release_name(r.title, tag))) for r in official
@@ -130,18 +210,20 @@ def _edition(game, tag, official, now, launches):
     updates = [at for at, kind in signals if kind == "update"]
     anchor = _cluster_start(core, 28) if core else _cluster_start([r.at for r in official], 7)
     start = anchor - timedelta(days=14 if core else 3)
-    end = anchor + timedelta(days=70 if core else 21)
-    launch = next((at for at in launches if start <= at < end), None)
+    # query_end 为后台归集帖子的宽松上界；面向访客的 end_at 在后续步骤按真实官宣或历史周期单独计算。
+    query_end = anchor + timedelta(days=70 if core else 21)
+    launch = next((at for at in launches if start <= at < query_end), None)
     if not launch:
-        launch = next((at for at in updates if start <= at < end), None)
-    if not core or now >= end:
+        launch = next((at for at in updates if start <= at < query_end), None)
+    if not core or now >= query_end:
         status = "archived"
     elif launch and launch <= now:
         status = "active"
     else:
         status = "upcoming"
     return dict(key=f"{game}:v{tag}", community=game, kind="version", name=tag,
-                status=status, sparse=not core, start_at=start, end_at=end,
+                status=status, sparse=not core, start_at=start, end_at=None,
+                end_estimated=False, query_end=query_end, end_confirmed_by_launch=False,
                 anchor=anchor, launch_at=launch, established=bool(core))
 
 
@@ -149,11 +231,20 @@ def _finalize(entry, rows, following):
     # 明确写明版号的预热允许与上版重叠。无版号福利与日程按相邻官方锚点互斥分配。
     if following:
         archived = following["status"] != "upcoming" or entry["status"] == "upcoming"
-        if following["launch_at"] or archived:
-            entry["end_at"] = min(entry["end_at"], following["launch_at"] or following["anchor"])
+        if following["launch_at"]:
+            cutoff = min(entry["query_end"], following["launch_at"])
+            entry["query_end"] = cutoff
+            entry["end_at"] = cutoff
+            entry["end_estimated"] = False
+            entry["end_confirmed_by_launch"] = True
+        elif archived:
+            cutoff = min(entry["query_end"], following["anchor"])
+            entry["query_end"] = cutoff
+            entry["end_at"] = cutoff
+            entry["end_estimated"] = False
         if archived:
             entry["status"] = "archived"
-    official = [r for r in rows if entry["start_at"] <= r.at < entry["end_at"]]
+    official = [r for r in rows if entry["start_at"] <= r.at < entry["query_end"]]
     if not official:
         return False
     entry.update(first_at=official[0].at, last_at=official[-1].at, official=len(official),
@@ -166,11 +257,69 @@ def _finalize(entry, rows, following):
     return True
 
 
+async def _resolve_open_ends(session: AsyncSession, catalog: list[dict], groups: dict) -> None:
+    """为下版尚未官宣的进行中/预热版本解析真实结束日，缺失时按同游戏历史中位数周期估算。"""
+    pending = [
+        e for e in catalog
+        if e["established"] and e["launch_at"] and e["end_at"] is None and e["status"] in ("active", "upcoming")
+    ]
+    if not pending:
+        return
+
+    update_ids_by_key: dict[str, list[int]] = {}
+    all_ids: list[int] = []
+    for entry in pending:
+        rows = groups[entry["community"], entry["name"]]
+        ids = [
+            r.id for r in rows
+            if entry["start_at"] <= r.at < entry["query_end"]
+            and release_tag(r.title) == entry["name"]
+            and not _NOISE.search(r.title)
+            and highlight_kind(r.title, release_name(r.title, entry["name"])) == "update"
+        ]
+        if ids:
+            update_ids_by_key[entry["key"]] = ids
+            all_ids.extend(ids)
+
+    texts: dict[int, str] = {}
+    if all_ids:
+        text_rows = await session.execute(
+            select(RawContent.id, ContentVersion.text)
+            .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
+            .where(RawContent.id.in_(all_ids))
+        )
+        texts = {rid: text for rid, text in text_rows if text}
+
+    # 仅使用“由下版真实上线时间封口”的历史主版本作为时长样本，避免前瞻日期把周期拉短。
+    spans_by_game: dict[str, list[float]] = defaultdict(list)
+    for entry in catalog:
+        if (entry["status"] == "archived" and entry["established"] and entry["end_confirmed_by_launch"]
+                and entry["launch_at"] and entry["end_at"]):
+            days = (entry["end_at"] - entry["launch_at"]).total_seconds() / 86400.0
+            if _MIN_EDITION_DAYS <= days <= _MAX_EDITION_DAYS:
+                spans_by_game[entry["community"]].append(days)
+
+    for entry in pending:
+        declared = None
+        for rid in update_ids_by_key.get(entry["key"], ()):
+            declared = _extract_declared_end(texts.get(rid), entry["name"], entry["launch_at"])
+            if declared is not None:
+                break
+        if declared is not None:
+            entry["end_at"] = declared
+            entry["end_estimated"] = False
+            continue
+        samples = spans_by_game.get(entry["community"])
+        est_days = round(median(samples)) if samples else _DEFAULT_EDITION_DAYS
+        entry["end_at"] = entry["launch_at"] + timedelta(days=est_days)
+        entry["end_estimated"] = True
+
+
 async def _editions(session, games, allowed):
     groups = defaultdict(list)
     # 目录只投影时间、归属和官方短标题，正文、媒体及指标留到选定版本。
     rows = await session.execute(
-        _visible(RawContent.community, ContentVersion.release_tag, _PUBLISHED.label("at"),
+        _visible(RawContent.id, RawContent.community, ContentVersion.release_tag, _PUBLISHED.label("at"),
                  func.substr(ContentVersion.title, 1, 512).label("title"))
         .where(RawContent.community.in_(games), _GAME, _OFFICIAL, *allowed).order_by(_PUBLISHED, RawContent.id)
     )
@@ -199,19 +348,20 @@ async def _editions(session, games, allowed):
         later = following.get(game)
         if not _finalize(entry, groups[game, entry["name"]], later):
             continue
-        if later and entry["established"] and entry["end_at"] < later["anchor"]:
-            later["window_start"] = max(later["start_at"], entry["end_at"])
+        if later and entry["established"] and entry["query_end"] < later["anchor"]:
+            later["window_start"] = max(later["start_at"], entry["query_end"])
         entry["window_start"] = entry["anchor"]
-        entry["window_end"] = min(later["anchor"], entry["end_at"]) if later else entry["end_at"]
+        entry["window_end"] = min(later["anchor"], entry["query_end"]) if later else entry["query_end"]
         if entry["established"]:
             following[game] = entry
         catalog.append(entry)
     for first in following.values():
         first["window_start"] = first["start_at"]
+    await _resolve_open_ends(session, catalog, groups)
     # 社区记录仅在已建立的版号与窗口内聚合计数，不将历年社区帖子载入内存。
     if catalog:
         windows = [and_(RawContent.community == e["community"], ContentVersion.release_tag == e["name"],
-                        _PUBLISHED >= e["start_at"], _PUBLISHED < e["end_at"]) for e in catalog]
+                        _PUBLISHED >= e["start_at"], _PUBLISHED < e["query_end"]) for e in catalog]
         indexed = {(e["community"], e["name"]): e for e in catalog}
         for batch in batched(windows, 150):
             counts = await session.execute(
@@ -460,7 +610,7 @@ async def _version_data(session, current, scope, result, channel, topic, quiet):
                  case((_OFFICIAL, ContentVersion.normalized_json["media"])).label("media"),
                  case((_OFFICIAL, func.substr(ContentVersion.text, 1, 500))).label("body"))
         .where(*scope, _GAME, ContentVersion.release_tag == current["name"],
-               _PUBLISHED >= current["start_at"], _PUBLISHED < current["end_at"])
+               _PUBLISHED >= current["start_at"], _PUBLISHED < current["query_end"])
         .order_by(_PUBLISHED.desc(), RawContent.id.desc())
     )).all()
     multiple = {r.id: r.platform for r in rows if r.version > 1}
@@ -541,6 +691,6 @@ async def column_archive(
         result["total"] = await session.scalar(_visible(func.count()).where(*conditions))
     result["items"] = await _timeline(session, conditions, order=order, offset=offset, limit=limit, revisions=revisions)
     for entry in catalog:
-        for internal in ("established", "anchor", "window_start", "window_end"):
+        for internal in ("established", "anchor", "window_start", "window_end", "query_end", "end_confirmed_by_launch"):
             entry.pop(internal, None)
     return result

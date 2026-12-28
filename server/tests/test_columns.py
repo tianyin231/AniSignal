@@ -11,6 +11,7 @@ from app.clock import utcnow
 from app.models import ContentSchedule, ContentVersion, Event, Evidence, MetricSnapshot, Product, RawContent, RedeemCode, Source
 from app.release_tags import backfill_release_tags, highlight_kind, release_name, release_tag
 from app.services.calendar import calendar_entries
+from app.services.columns import _extract_declared_end
 from app.services.content_preview import excerpt
 from app.services.product_matching import foreign_product
 from app.services.ingest import ingest_items
@@ -535,3 +536,78 @@ async def test_calendar_and_columns_normalize_same_day_activities(client, sessio
     expected = {"瑞幸咖啡 × 原神联动", "[呜呜企划・整备]限时委托活动", "另一个活动"}
     assert {e["title"] for e in await calendar_entries(session, "wuwa")} == expected
     assert {e["title"] for e in (await client.get("/api/columns?community=wuwa")).json()["schedules"]} == expected
+
+
+def test_extract_declared_edition_end_handles_en_cn_and_rejects_launch_dates():
+    launch = (utcnow() - timedelta(days=5)).replace(hour=22, minute=0, second=0, microsecond=0)
+    expected_end_bj = launch + timedelta(days=42, hours=8)
+    expected_utc = expected_end_bj - timedelta(hours=8)
+    en_text = (
+        f"Please note that Version 3.4 will run for 42 days, ending on "
+        f"{expected_end_bj:%Y/%m/%d %H:%M} (UTC+8)."
+    )
+    assert _extract_declared_end(en_text, "3.4", launch) == expected_utc
+
+    cn_text = f"<p>4.0版本将于{expected_end_bj:%Y年%m月%d日 %H:%M}（UTC+8）结束，请及时领取奖励。</p>"
+    assert _extract_declared_end(cn_text, "4.0", launch) == expected_utc
+
+    # 不能把“将于某日上线”误判为结束日期
+    launch_only = f"4.0版本将于{expected_end_bj:%Y年%m月%d日}正式上线，敬请期待。"
+    assert _extract_declared_end(launch_only, "4.0", launch) is None
+
+    # 仅声明持续天数时从上线时间起算，超出合理范围（如邮件30天外或365天）直接忽略
+    assert _extract_declared_end("4.0版本持续35天，活动丰富。", "4.0", launch) == launch + timedelta(days=35)
+    assert _extract_declared_end("4.0版本持续10天。", "4.0", launch) is None
+
+
+async def test_active_edition_uses_declared_end_or_historical_median(client, session):
+    now = utcnow().replace(microsecond=0)
+
+    # 1) 绝区零：官方更新公告明文写了结束日期 -> 直接采用真值且 end_estimated=False
+    zzz_launch = (now - timedelta(days=6)).replace(hour=22, minute=0, second=0)
+    zzz_end_bj = zzz_launch + timedelta(days=42, hours=8)
+    zzz_end_utc = zzz_end_bj - timedelta(hours=8)
+    await _item(session, 22, 'Version 3.4 "Finality" Special Program', community="zzz", platform="youtube")
+    zzz_upd = await _item(session, 6, 'Version 3.4 "Finality" Update Announcement', community="zzz", platform="youtube")
+    await _item(session, 5, "Version 3.4 Events", community="zzz", platform="youtube")
+    session.add(ContentVersion(
+        raw_content_id=zzz_upd.id, version=2, title='Version 3.4 "Finality" Update Announcement',
+        text=f"Version 3.4 will run for 42 days, ending on {zzz_end_bj:%Y/%m/%d %H:%M} (UTC+8).",
+    ))
+    session.add(ContentSchedule(community="zzz", raw_content_id=zzz_upd.id, kind="maintenance",
+                                title="Version 3.4 Update", start_at=zzz_launch))
+
+    # 2) 鸣潮：历史已归档主版本真实时长分别为 40 / 43 / 41 天 -> 当前版按中位数 41 天估算（而非前瞻+70天）
+    t40 = now - timedelta(days=5)
+    t38 = t40 - timedelta(days=40)
+    t37 = t38 - timedelta(days=43)
+    t36 = t37 - timedelta(days=41)
+    for tag, launch_at in [("3.6", t36), ("3.7", t37), ("3.8", t38), ("4.0", t40)]:
+        delta = int((now - launch_at).total_seconds() // 86400)
+        await _item(session, delta + 16, f"《鸣潮》{tag}版本前瞻", community="wuwa")
+        upd = await _item(session, delta, f"《鸣潮》{tag}版本更新公告", community="wuwa")
+        await _item(session, max(delta - 1, 0), f"{tag}版本活动一览", community="wuwa")
+        session.add(ContentSchedule(raw_content_id=upd.id, kind="maintenance", title=f"{tag}版本更新维护",
+                                    start_at=launch_at))
+
+    # 3) 崩铁：无历史归档版本 -> 默认按 42 天估算，且不泄露内部窗口字段
+    hsr_launch = now - timedelta(days=4)
+    await _item(session, 20, "4.8版本前瞻特别节目", community="hsr", platform="miyoushe")
+    hsr_upd = await _item(session, 4, "4.8版本更新说明", community="hsr", platform="miyoushe")
+    await _item(session, 3, "4.8版本活动一览", community="hsr", platform="miyoushe")
+    session.add(ContentSchedule(community="hsr", raw_content_id=hsr_upd.id, kind="maintenance",
+                                title="4.8版本更新维护", start_at=hsr_launch))
+    await session.commit()
+
+    zzz_cur = (await client.get("/api/columns?community=zzz")).json()["columns"][0]
+    assert zzz_cur["end_at"] == zzz_end_utc.isoformat()
+    assert zzz_cur["end_estimated"] is False
+
+    wuwa_cur = (await client.get("/api/columns?community=wuwa")).json()["columns"][0]
+    assert wuwa_cur["end_at"] == (t40 + timedelta(days=41)).isoformat()
+    assert wuwa_cur["end_estimated"] is True
+
+    hsr_cur = (await client.get("/api/columns?community=hsr")).json()["columns"][0]
+    assert hsr_cur["end_at"] == (hsr_launch + timedelta(days=42)).isoformat()
+    assert hsr_cur["end_estimated"] is True
+    assert "query_end" not in hsr_cur and "end_confirmed_by_launch" not in hsr_cur

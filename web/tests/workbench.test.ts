@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { commandIndex, commandMatches, editionProgress, validCode } from '../app/utils/workbench.ts'
+import { commandIndex, commandMatches, editionElapsedDays, editionProgress, validCode } from '../app/utils/workbench.ts'
 import { MONITOR_KINDS, MONITOR_SCENARIOS } from '../app/utils/lexicon.ts'
 
 test('仅显示有效兑换码，周期天数向上取整', () => {
@@ -13,6 +13,8 @@ test('仅显示有效兑换码，周期天数向上取整', () => {
   assert.equal(validCode({ ...code, published_at: iso(-1) }, now), true)
   assert.deepEqual(editionProgress(iso(-1000), iso(1000), now), { days: 1, percent: 50 })
   assert.equal(editionProgress(null, undefined, now), null)
+  assert.equal(editionElapsedDays(iso(-3 * 86400000 - 1000), now), 4)
+  assert.equal(editionElapsedDays(iso(1000), now), null)
 })
 
 test('快捷搜索兼容全角、多个关键词和键盘循环选择', () => {

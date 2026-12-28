@@ -78,6 +78,8 @@ test('预热版本按上线时间排在进行中版本之前', () => {
   assert.equal(defaultEdition(sorted).name, '3.8')
   assert.equal(defaultEdition(sorted.filter(c => c.status !== 'active')).name, '4.0')
   assert.equal(columnPeriod(entries[1]!), '预计 12/22 上线')
+  assert.equal(columnPeriod({ ...entries[0]!, end_at: '2027-01-06T16:00:00', end_estimated: false }), '11/26 上线 · 至 2027/01/07')
+  assert.equal(columnPeriod({ ...entries[0]!, end_at: '2027-01-06T16:00:00', end_estimated: true }), '11/26 上线 · 预计至 2027/01/07')
   assert.equal(compactMetric(284321), '28.4万')
   assert.equal(compactMetric(1108), '1,108')
 })
