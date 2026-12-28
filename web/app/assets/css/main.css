@@ -216,6 +216,95 @@
     border: 1px solid var(--sd-line);
     box-shadow: var(--sd-shadow);
   }
+  /* 统一频道头图基座：浅/深主题自适应；有封面时由封面模糊氛围层自动染色，无封面时回退轻量柔光 */
+  .sd-hero {
+    --sd-hero-tone: var(--sd-accent);
+    border-radius: 20px;
+    background: var(--sd-card);
+    border: 1px solid var(--sd-line);
+    color: var(--sd-ink);
+    box-shadow: var(--sd-shadow);
+  }
+  /* 封面驱动氛围层：直接复用小尺寸封面做大半径高斯模糊，零 CORS 限制且保留画面真实色彩过渡 */
+  .sd-hero-ambient-img {
+    transform: scale(1.28);
+    filter: blur(52px) saturate(1.55) brightness(1.08);
+    opacity: 0.34;
+  }
+  .dark .sd-hero-ambient-img {
+    filter: blur(56px) saturate(1.45) brightness(0.78);
+    opacity: 0.42;
+  }
+  /* 保护文字区对比度：即使遇到纯黑或纯白封面，浅/深模式下正文仍保持高可读性 */
+  .sd-hero-ambient-veil {
+    background: linear-gradient(
+      0deg,
+      color-mix(in srgb, var(--sd-card) 58%, transparent) 0%,
+      color-mix(in srgb, var(--sd-card) 32%, transparent) 48%,
+      transparent 85%
+    );
+  }
+  @media (min-width: 640px) {
+    .sd-hero-ambient-veil {
+      background: linear-gradient(
+        90deg,
+        color-mix(in srgb, var(--sd-card) 56%, transparent) 0%,
+        color-mix(in srgb, var(--sd-card) 34%, transparent) 46%,
+        transparent 82%
+      );
+    }
+    .dark .sd-hero-ambient-veil {
+      background: linear-gradient(
+        90deg,
+        color-mix(in srgb, var(--sd-card) 48%, transparent) 0%,
+        color-mix(in srgb, var(--sd-card) 26%, transparent) 48%,
+        transparent 82%
+      );
+    }
+  }
+  .sd-hero-glow {
+    background:
+      radial-gradient(62% 115% at 100% 0%, color-mix(in srgb, var(--sd-hero-tone) 15%, transparent), transparent 64%),
+      radial-gradient(46% 90% at 0% 100%, color-mix(in srgb, var(--sd-hero-tone) 7%, transparent), transparent 68%);
+  }
+  .dark .sd-hero-glow {
+    background:
+      radial-gradient(62% 115% at 100% 0%, color-mix(in srgb, var(--sd-hero-tone) 28%, transparent), transparent 64%),
+      radial-gradient(46% 90% at 0% 100%, color-mix(in srgb, var(--sd-hero-tone) 14%, transparent), transparent 68%);
+  }
+  /* 封面图经 mask-image 直接羽化融入封面氛围底板，浅色、深色与壁纸毛玻璃下均无硬边色块 */
+  .sd-hero-cover {
+    -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 42%, rgb(0 0 0 / 0.3) 70%, transparent 94%);
+    mask-image: linear-gradient(180deg, #000 0%, #000 42%, rgb(0 0 0 / 0.3) 70%, transparent 94%);
+  }
+  @media (min-width: 640px) {
+    .sd-hero-cover[data-width='wide'] {
+      -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgb(0 0 0 / 0.04) 14%, rgb(0 0 0 / 0.36) 34%, rgb(0 0 0 / 0.86) 58%, #000 84%);
+      mask-image: linear-gradient(90deg, transparent 0%, rgb(0 0 0 / 0.04) 14%, rgb(0 0 0 / 0.36) 34%, rgb(0 0 0 / 0.86) 58%, #000 84%);
+    }
+    .sd-hero-cover[data-width='half'] {
+      -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgb(0 0 0 / 0.1) 18%, rgb(0 0 0 / 0.68) 46%, #000 76%);
+      mask-image: linear-gradient(90deg, transparent 0%, rgb(0 0 0 / 0.1) 18%, rgb(0 0 0 / 0.68) 46%, #000 76%);
+    }
+  }
+  /* 头图上的悬浮快捷入口胶囊：毛玻璃底确保横跨封面羽化区时仍清晰可读 */
+  .sd-hero-pill {
+    background: color-mix(in srgb, var(--sd-card) 82%, transparent);
+    border: 1px solid color-mix(in srgb, var(--sd-line) 92%, transparent);
+    color: var(--sd-ink-2);
+    -webkit-backdrop-filter: blur(12px) saturate(1.2);
+    backdrop-filter: blur(12px) saturate(1.2);
+    box-shadow: 0 1px 2px rgb(13 27 42 / 0.05);
+  }
+  .sd-hero-pill:hover {
+    background: var(--sd-card);
+    border-color: color-mix(in srgb, var(--sd-ink) 24%, var(--sd-line));
+    color: var(--sd-ink);
+  }
+  .dark .sd-hero-pill {
+    background: color-mix(in srgb, var(--sd-card) 74%, transparent);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+  }
   /* 页面主体宽度随屏幕分三档放宽，顶栏、正文、页脚共用，左右边缘始终对齐 */
   .sd-shell {
     margin-inline: auto;
@@ -434,16 +523,25 @@ html.dark[data-wallpaper] {
 .wallpaper-veil {
   background: var(--sd-wall-veil);
 }
-html[data-wallpaper] :is(.panel, .glass, .wall-surface) {
+html[data-wallpaper] :is(.panel, .glass, .wall-surface, .sd-hero) {
   -webkit-backdrop-filter: blur(20px) saturate(1.1);
   backdrop-filter: blur(20px) saturate(1.1);
 }
-html[data-wallpaper] .panel {
+html[data-wallpaper] :is(.panel, .sd-hero) {
   background: var(--sd-wall-card);
   border-color: var(--sd-wall-border);
   box-shadow:
     inset 0 1px 0 var(--sd-wall-highlight),
     var(--sd-wall-shadow);
+}
+html[data-wallpaper] .sd-hero-ambient-img {
+  opacity: 0.22;
+}
+html.dark[data-wallpaper] .sd-hero-ambient-img {
+  opacity: 0.3;
+}
+html[data-wallpaper] .sd-hero-ambient-veil {
+  background: none;
 }
 html[data-wallpaper] .glass {
   background: var(--sd-wall-chrome);

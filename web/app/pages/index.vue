@@ -217,11 +217,18 @@ const ongoingCount = computed(() => ongoingActivities(calendarData.value?.ongoin
 const upcomingCount = computed(() => upNextItems(calendarData.value, codesData.value?.items, referenceTime.value, 99).length)
 const enabledSources = computed(() => (sourcesData.value?.items ?? []).filter(s => s.enabled))
 const sourcesOk = computed(() => enabledSources.value.filter(s => s.consecutive_failures === 0).length)
-// 频道头图用精选里的另一张图，避免与下方精选大图首帧重复
+// 频道头图优先取精选 4 卡之外的官方封面，避免与下方首排精选直接撞图
 const heroCover = computed(() => {
   const items = featuredHighlights.value
+  const beyondRow = items.slice(4)
   const rest = items.slice(1)
-  return (rest.find(i => i.identity === 'official' && i.cover) ?? rest.find(i => i.cover) ?? items.find(i => i.cover))?.cover
+  return (
+    beyondRow.find(i => i.identity === 'official' && i.cover)
+    ?? rest.find(i => i.identity === 'official' && i.cover)
+    ?? beyondRow.find(i => i.cover)
+    ?? rest.find(i => i.cover)
+    ?? items.find(i => i.cover)
+  )?.cover
 })
 const latestEvent = computed(() => {
   // 精选里已有的不在头图重复预告

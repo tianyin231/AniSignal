@@ -71,57 +71,57 @@ const hasTopAside = computed(() => Boolean(props.hasGitEditions && topTrending.v
     <div class="space-y-3" :class="{ 'lg:grid lg:grid-cols-2 lg:items-center lg:gap-x-8': separateLead }">
       <div class="flex flex-wrap items-center gap-2.5">
         <span class="size-2.5 shrink-0 rounded-full" :class="accent.dot" aria-hidden="true" />
-        <p class="num text-xs font-medium uppercase tracking-[0.26em]" :class="accent.text">
+        <p class="num text-xs font-semibold uppercase tracking-[0.26em]" :class="accent.text">
           {{ topic.en || topic.label }}
         </p>
         <span
           v-if="overview?.brief_count"
-          class="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-white/90"
+          class="inline-flex items-center gap-1 rounded-full border border-line bg-chip/80 px-2.5 py-0.5 text-[11px] font-medium text-ink-2"
         >
           <Sparkles :size="11" :class="accent.text" aria-hidden="true" />
           AI 中文解读 {{ overview.brief_count }} 项
         </span>
-        <span v-if="overview?.stale" class="rounded-full bg-amber-500/20 px-2 py-0.5 text-[11px] font-medium text-amber-300" role="status">
+        <span v-if="overview?.stale" class="rounded-full bg-warn/15 px-2 py-0.5 text-[11px] font-medium text-warn" role="status">
           更新暂缓
         </span>
       </div>
 
       <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-        <h1 class="text-[32px] font-extrabold leading-none tracking-tight text-white sm:text-[42px]">
+        <h1 class="text-[32px] font-extrabold leading-none tracking-tight text-ink sm:text-[42px]">
           {{ topic.label }}
         </h1>
-        <time v-if="updatedLabel" class="mono text-xs text-white/50">更新于 {{ updatedLabel }}</time>
+        <time v-if="updatedLabel" class="mono text-xs text-faint">更新于 {{ updatedLabel }}</time>
       </div>
 
-      <NuxtLink v-if="leadHeadline && leadLink" :to="leadLink" class="group block" :class="{ 'lg:hidden': hasTopAside, 'max-w-2xl': heroCover, 'lg:col-start-2 lg:row-start-1 lg:row-span-4 lg:rounded-2xl lg:bg-card/10 lg:p-5': separateLead }">
-        <p class="line-clamp-2 text-[15px] font-semibold leading-snug text-white/95 transition-colors group-hover:text-white">
-          <span class="mr-1.5 rounded bg-white/12 px-1.5 py-0.5 text-[11px] font-semibold" :class="accent.text">
+      <NuxtLink v-if="leadHeadline && leadLink" :to="leadLink" class="group block" :class="{ 'lg:hidden': hasTopAside, 'max-w-2xl': heroCover, 'lg:col-start-2 lg:row-start-1 lg:row-span-4 lg:rounded-2xl lg:border lg:border-line lg:bg-canvas/70 lg:p-5 lg:transition-colors lg:hover:border-accent/45 dark:lg:bg-white/[0.04]': separateLead }">
+        <p class="line-clamp-2 text-[15px] font-semibold leading-snug text-ink transition-colors group-hover:text-brand-ink">
+          <span class="mr-1.5 rounded bg-chip px-1.5 py-0.5 text-[11px] font-semibold" :class="accent.text">
             {{ hasGitEditions ? '本期榜首' : '焦点动态' }}
           </span>
           {{ leadHeadline }}
         </p>
-        <p v-if="leadSummary" class="mt-1 line-clamp-2 text-[13px] leading-relaxed text-white/65">
+        <p v-if="leadSummary" class="mt-1 line-clamp-2 text-[13px] leading-relaxed text-muted">
           {{ leadSummary }}
         </p>
       </NuxtLink>
 
       <div class="flex flex-wrap items-baseline gap-x-7 gap-y-2 pt-0.5">
         <template v-if="hasGitEditions && gitTrending?.current">
-          <p><span class="num text-2xl font-bold sm:text-[28px]" :class="accent.text">{{ gitTrending.current.stats.total }}</span><span class="ml-1.5 text-xs text-white/65">项 · 本期上榜</span></p>
-          <p><span class="num text-2xl font-bold text-emerald-400 sm:text-[28px]">{{ gitTrending.current.stats.new_count }}</span><span class="ml-1.5 text-xs text-white/65">项 · 首次上榜</span></p>
-          <p><span class="num text-2xl font-bold text-white sm:text-[28px]">{{ overview?.total_count ?? '—' }}</span><span class="ml-1.5 text-xs text-white/65">项 · 站内去重档案</span></p>
+          <p><span class="num text-2xl font-bold sm:text-[28px]" :class="accent.text">{{ gitTrending.current.stats.total }}</span><span class="ml-1.5 text-xs text-muted">项 · 本期上榜</span></p>
+          <p><span class="num text-2xl font-bold text-ok sm:text-[28px]">{{ gitTrending.current.stats.new_count }}</span><span class="ml-1.5 text-xs text-muted">项 · 首次上榜</span></p>
+          <p><span class="num text-2xl font-bold text-ink sm:text-[28px]">{{ overview?.total_count ?? '—' }}</span><span class="ml-1.5 text-xs text-muted">项 · 站内去重档案</span></p>
         </template>
         <template v-else>
-          <p><span class="num text-2xl font-bold sm:text-[28px]" :class="accent.text">{{ overview?.total_count ?? '—' }}</span><span class="ml-1.5 text-xs text-white/65">篇 · 已收录</span></p>
-          <p v-if="overview?.topics?.length"><span class="num text-2xl font-bold text-white sm:text-[28px]">{{ overview.topics.length }}</span><span class="ml-1.5 text-xs text-white/65">个 · 活跃话题</span></p>
-          <p v-if="sourcesTotal > 0"><span class="num text-2xl font-bold text-emerald-400 sm:text-[28px]">{{ sourcesOk }}<span class="text-white/40">/{{ sourcesTotal }}</span></span><span class="ml-1.5 text-xs text-white/65">来源正常</span></p>
+          <p><span class="num text-2xl font-bold sm:text-[28px]" :class="accent.text">{{ overview?.total_count ?? '—' }}</span><span class="ml-1.5 text-xs text-muted">篇 · 已收录</span></p>
+          <p v-if="overview?.topics?.length"><span class="num text-2xl font-bold text-ink sm:text-[28px]">{{ overview.topics.length }}</span><span class="ml-1.5 text-xs text-muted">个 · 活跃话题</span></p>
+          <p v-if="sourcesTotal > 0"><span class="num text-2xl font-bold text-ok sm:text-[28px]">{{ sourcesOk }}<span class="text-faint">/{{ sourcesTotal }}</span></span><span class="ml-1.5 text-xs text-muted">来源正常</span></p>
         </template>
       </div>
 
       <div class="flex flex-wrap items-center gap-2.5 pt-1">
         <div
           v-if="hasGitEditions"
-          class="inline-flex rounded-[10px] border border-white/15 bg-white/8 p-[3px]"
+          class="inline-flex rounded-[10px] border border-line bg-chip/80 p-[3px]"
           role="tablist"
           aria-label="视图模式"
         >
@@ -130,7 +130,7 @@ const hasTopAside = computed(() => Boolean(props.hasGitEditions && topTrending.v
             role="tab"
             :aria-selected="showGitDesk"
             class="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors"
-            :class="showGitDesk ? 'bg-white text-[#0c0d11] shadow-sm' : 'text-white/75 hover:text-white'"
+            :class="showGitDesk ? 'sd-seg-pill text-ink' : 'text-muted hover:text-ink'"
             @click="emit('switchView', 'editions')"
           >
             <BookOpen :size="13" aria-hidden="true" />趋势刊物
@@ -140,7 +140,7 @@ const hasTopAside = computed(() => Boolean(props.hasGitEditions && topTrending.v
             role="tab"
             :aria-selected="!showGitDesk"
             class="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors"
-            :class="!showGitDesk ? 'bg-white text-[#0c0d11] shadow-sm' : 'text-white/75 hover:text-white'"
+            :class="!showGitDesk ? 'sd-seg-pill text-ink' : 'text-muted hover:text-ink'"
             @click="emit('switchView', 'feed')"
           >
             <Layers :size="13" aria-hidden="true" />全部收录
@@ -150,13 +150,13 @@ const hasTopAside = computed(() => Boolean(props.hasGitEditions && topTrending.v
         <NuxtLink
           v-if="overview?.has_source_columns"
           :to="{ path: '/columns', query: { community: topic.key } }"
-          class="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-[10px] bg-card px-3.5 text-xs font-semibold text-ink hover:bg-chip"
+          class="sd-hero-pill sd-press inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-[10px] px-3.5 text-xs font-semibold transition-colors"
         >
           <BookOpen :size="14" aria-hidden="true" />来源专栏
         </NuxtLink>
         <NuxtLink
           :to="customCreateTo"
-          class="inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-brand px-3.5 text-xs font-semibold text-white transition-colors hover:bg-brand-ink"
+          class="btn-primary sd-press inline-flex h-9 items-center gap-1.5 px-3.5 text-xs"
         >
           <Plus :size="14" aria-hidden="true" />定制监控
         </NuxtLink>
@@ -166,9 +166,9 @@ const hasTopAside = computed(() => Boolean(props.hasGitEditions && topTrending.v
           :href="leadItem.url"
           target="_blank"
           rel="noopener noreferrer"
-          class="inline-flex h-9 items-center gap-1 rounded-[10px] border border-white/15 bg-white/5 px-3 text-xs text-white/85 transition-colors hover:bg-white/12 hover:text-white"
+          class="sd-hero-pill sd-press inline-flex h-9 items-center gap-1 rounded-[10px] px-3 text-xs font-medium transition-colors"
         >
-          原帖 <ArrowUpRight :size="13" aria-hidden="true" />
+          原帖 <ArrowUpRight :size="13" class="text-faint" aria-hidden="true" />
         </a>
       </div>
     </div>
@@ -176,27 +176,27 @@ const hasTopAside = computed(() => Boolean(props.hasGitEditions && topTrending.v
     <template v-if="hasTopAside && topTrending" #aside>
       <NuxtLink
         :to="`/contents/${topTrending.raw_content_id}`"
-        class="group hidden flex-col justify-between rounded-2xl border border-white/12 bg-white/[0.06] p-4 backdrop-blur-md transition-colors hover:border-white/25 hover:bg-white/[0.09] lg:flex"
+        class="group hidden flex-col justify-between rounded-2xl border border-line bg-canvas/70 p-4 backdrop-blur-md transition-colors hover:border-accent/45 hover:bg-card dark:bg-white/[0.04] dark:hover:bg-white/[0.07] lg:flex"
       >
         <div class="flex items-center justify-between gap-2">
-          <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-white/70">
+          <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-muted">
             <span class="num text-base font-bold" :class="accent.text">#01</span>
             {{ gitTrending?.current?.period_label }}榜首
           </span>
-          <span v-if="topTrending.period_stars > 0" class="num rounded-full bg-emerald-500/18 px-2 py-0.5 text-xs font-bold text-emerald-300">
+          <span v-if="topTrending.period_stars > 0" class="num rounded-full bg-ok/14 px-2 py-0.5 text-xs font-bold text-ok">
             +{{ topTrending.period_stars.toLocaleString('zh-CN') }} {{ gitTrending?.active_period ? periodGainLabel(gitTrending.active_period) : '' }}
           </span>
         </div>
-        <p class="mono mt-2.5 truncate text-xs text-white/60">{{ topTrending.repo }}</p>
-        <p class="mt-1 line-clamp-2 text-sm font-bold leading-snug text-white">
+        <p class="mono mt-2.5 truncate text-xs text-faint">{{ topTrending.repo }}</p>
+        <p class="mt-1 line-clamp-2 text-sm font-bold leading-snug text-ink transition-colors group-hover:text-brand-ink">
           {{ topTrending.brief?.headline || topTrending.repo }}
         </p>
-        <p v-if="topTrending.brief?.tagline || topTrending.description" class="mt-1.5 line-clamp-2 text-xs leading-relaxed text-white/70">
+        <p v-if="topTrending.brief?.tagline || topTrending.description" class="mt-1.5 line-clamp-2 text-xs leading-relaxed text-muted">
           {{ topTrending.brief?.tagline || topTrending.description }}
         </p>
-        <div class="mt-3 flex items-center justify-between border-t border-white/10 pt-2.5 text-[11px] text-white/55">
+        <div class="mt-3 flex items-center justify-between border-t border-line pt-2.5 text-[11px] text-faint">
           <span>{{ topTrending.language || '开源项目' }} · ★ {{ formatCompactStars(topTrending.stars) }}</span>
-          <span class="font-medium text-white/85 group-hover:underline">站内深度解读 →</span>
+          <span class="font-medium text-ink-2 group-hover:text-ink group-hover:underline">站内深度解读 →</span>
         </div>
       </NuxtLink>
     </template>

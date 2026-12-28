@@ -302,32 +302,32 @@ onBeforeUnmount(() => {
       :cover="leadCover"
       :aria-label="lead?.headline || copy.title"
     >
-      <div class="flex min-w-0 flex-col gap-2.5 sm:min-h-[260px] sm:justify-center sm:gap-3">
-        <p class="mono text-[11px] tracking-wide text-white/55 sm:text-xs">{{ dateLine }}</p>
-        <p class="num text-[11px] font-medium uppercase tracking-[0.28em] text-accent-ink sm:text-xs">{{ copy.en }}</p>
-        <h1 v-if="lead" class="min-w-0 max-w-full text-pretty text-[21px] font-extrabold leading-[1.22] text-white sm:text-[34px] sm:leading-[1.18]" :class="hangClass(lead.headline)">
-          <NuxtLink :to="newsLink(lead)" class="line-clamp-2 block max-w-full hover:text-white/85 sm:line-clamp-3">{{ lead.headline }}</NuxtLink>
+      <div class="flex min-w-0 flex-col gap-2.5 sm:min-h-[244px] sm:justify-center sm:gap-3">
+        <p class="mono text-[11px] tracking-wide text-faint sm:text-xs">{{ dateLine }}</p>
+        <p class="num text-[11px] font-semibold uppercase tracking-[0.28em] text-accent-ink sm:text-xs">{{ copy.en }}</p>
+        <h1 v-if="lead" class="min-w-0 max-w-full text-pretty text-[21px] font-extrabold leading-[1.22] text-ink sm:text-[34px] sm:leading-[1.18]" :class="hangClass(lead.headline)">
+          <NuxtLink :to="newsLink(lead)" class="line-clamp-2 block max-w-full transition-colors hover:text-accent-ink sm:line-clamp-3">{{ lead.headline }}</NuxtLink>
         </h1>
-        <h1 v-else-if="status !== 'pending'" class="text-[32px] font-extrabold leading-none tracking-wide text-white sm:text-[56px]">{{ copy.title }}</h1>
-        <p v-if="lead?.summary" class="line-clamp-2 min-w-0 max-w-full text-sm leading-relaxed text-white/75 sm:line-clamp-3 sm:text-[15px]">{{ lead.summary }}</p>
+        <h1 v-else-if="status !== 'pending'" class="text-[32px] font-extrabold leading-none tracking-wide text-ink sm:text-[52px]">{{ copy.title }}</h1>
+        <p v-if="lead?.summary" class="line-clamp-2 min-w-0 max-w-full text-sm leading-relaxed text-ink-2 sm:line-clamp-3 sm:text-[15px]">{{ lead.summary }}</p>
         <div class="mt-1 grid grid-cols-3 gap-3">
-          <p class="min-w-0"><span class="num block text-2xl font-bold text-accent-ink sm:text-3xl"><NumFlow :value="pulse?.day ?? null" /></span><span class="mt-0.5 block text-[11px] leading-tight text-white/70 sm:text-[13px]">条 · 24h</span></p>
-          <p class="min-w-0"><span class="num block text-2xl font-bold text-accent-ink sm:text-3xl"><NumFlow :value="pulse?.week ?? null" /></span><span class="mt-0.5 block text-[11px] leading-tight text-white/70 sm:text-[13px]">条 · 7 天</span></p>
-          <p v-if="sourceCells.length" class="min-w-0"><span class="num block text-2xl font-bold text-accent-ink sm:text-3xl"><NumFlow :value="sourcesOk" /><span class="font-medium text-white/40">/{{ sourceCells.length }}</span></span><span class="mt-0.5 block text-[11px] leading-tight text-white/70 sm:text-[13px]">来源正常</span></p>
+          <p class="min-w-0"><span class="num block text-2xl font-bold text-accent-ink sm:text-3xl"><NumFlow :value="pulse?.day ?? null" /></span><span class="mt-0.5 block text-[11px] leading-tight text-muted sm:text-[13px]">条 · 24h</span></p>
+          <p class="min-w-0"><span class="num block text-2xl font-bold text-accent-ink sm:text-3xl"><NumFlow :value="pulse?.week ?? null" /></span><span class="mt-0.5 block text-[11px] leading-tight text-muted sm:text-[13px]">条 · 7 天</span></p>
+          <p v-if="sourceCells.length" class="min-w-0"><span class="num block text-2xl font-bold text-accent-ink sm:text-3xl"><NumFlow :value="sourcesOk" /><span class="font-medium text-faint">/{{ sourceCells.length }}</span></span><span class="mt-0.5 block text-[11px] leading-tight text-muted sm:text-[13px]">来源正常</span></p>
         </div>
         <div v-if="lead" class="mt-1 flex w-full min-w-0 max-w-full flex-wrap items-center gap-2">
-          <span class="inline-flex h-7 items-center rounded-full px-2.5 text-xs font-semibold" :class="lead.verification === 'unreviewed' ? 'bg-white/15 text-white' : lead.kind === 'rumor' ? 'bg-warn/20 text-warn' : 'bg-white/10 text-white'">{{ lead.verification === 'unreviewed' ? '原文直出' : lead.kind === 'rumor' ? '传闻线索' : '报道' }}</span>
-          <span v-if="lead.participant_count >= 2" class="inline-flex h-7 items-center gap-1 rounded-full bg-white/10 px-2.5 text-xs text-white"><Flame :size="13" aria-hidden="true" />{{ lead.participant_count }} 个来源</span>
-          <span class="max-w-[14rem] truncate text-[13px] text-white/65">{{ sourceByline(lead.platform, lead.source_name) }}</span>
-          <time :datetime="lead.published_at || undefined" class="mono text-[13px] text-white/55">{{ lead.published_at ? fmtTime(lead.published_at) : '时间未知' }}</time>
+          <span class="inline-flex h-7 items-center rounded-full px-2.5 text-xs font-semibold" :class="lead.verification === 'unreviewed' ? 'bg-chip text-ink-2' : lead.kind === 'rumor' ? 'bg-warn/15 text-warn' : 'bg-accent-soft text-accent-ink'">{{ lead.verification === 'unreviewed' ? '原文直出' : lead.kind === 'rumor' ? '传闻线索' : '报道' }}</span>
+          <span v-if="lead.participant_count >= 2" class="inline-flex h-7 items-center gap-1 rounded-full bg-chip px-2.5 text-xs text-ink-2"><Flame :size="13" aria-hidden="true" />{{ lead.participant_count }} 个来源</span>
+          <span class="max-w-[14rem] truncate text-[13px] text-muted">{{ sourceByline(lead.platform, lead.source_name) }}</span>
+          <time :datetime="lead.published_at || undefined" class="mono text-[13px] text-faint">{{ lead.published_at ? fmtTime(lead.published_at) : '时间未知' }}</time>
           <a
             v-if="lead.url"
             :href="lead.url"
             target="_blank"
             rel="noopener noreferrer"
-            class="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/20 bg-white/5 px-3.5 text-[13px] text-white/90 transition-colors hover:border-accent hover:text-accent-ink"
+            class="sd-hero-pill sd-press inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors"
           >
-            原文 <ArrowUpRight :size="13" aria-hidden="true" />
+            原文 <ArrowUpRight :size="13" class="text-faint" aria-hidden="true" />
           </a>
         </div>
       </div>
