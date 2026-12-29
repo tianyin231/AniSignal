@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ArrowUpRight } from 'lucide-vue-next'
 import type { ApiProductSignal } from '~/composables/usePublicApi'
 import { fmtTime } from '~/utils/admin-types'
 import { decodeEntities } from '~/utils/text'
@@ -51,21 +52,23 @@ const groups = computed<SignalGroup[]>(() => {
 </script>
 
 <template>
-  <div v-if="items.length" class="divide-y divide-slate-900/5 dark:divide-white/10">
-    <article v-for="group in groups" :key="group.key" class="min-w-0 py-4 first:pt-0 last:pb-0 [overflow-wrap:anywhere]">
-      <div class="flex flex-wrap items-center gap-2">
-        <span v-for="label in group.labels" :key="label" class="chip bg-blue-500/10 text-blue-700 dark:text-blue-300">{{ label }}</span>
-        <span class="text-xs text-slate-600 dark:text-zinc-400">{{ group.meta }}</span>
+  <ol v-if="items.length" class="divide-y divide-line-soft">
+    <li v-for="group in groups" :key="group.key" class="group relative flex items-center gap-3 py-4 first:pt-0 last:pb-0">
+      <div class="min-w-0 flex-1 [overflow-wrap:anywhere]">
+      <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted">
+        <span v-for="label in group.labels" :key="label" class="chip font-semibold" :class="label === '质量反馈' ? 'bg-warn/10 text-warn' : 'bg-brand-soft text-brand-ink'">{{ label }}</span>
+        <span class="tabular-nums">{{ group.meta }}</span>
+      </p>
+      <p class="mt-1.5 text-[15px] font-semibold leading-relaxed text-ink">
+        <NuxtLink v-if="group.contentId" :to="{ path: `/contents/${group.contentId}`, query: { community: group.community || community } }" class="transition-colors after:absolute after:inset-0 hover:text-brand-ink">{{ group.summary || '查看站内原文' }}</NuxtLink>
+        <template v-else>{{ group.summary }}</template>
+      </p>
+      <blockquote v-if="group.quote" class="mt-2 border-l-2 border-line pl-3 text-[14px] leading-relaxed text-muted">{{ group.quote }}</blockquote>
       </div>
-      <p class="mt-2 text-sm font-medium text-slate-800 dark:text-zinc-200">{{ group.summary }}</p>
-      <blockquote v-if="group.quote" class="mt-2 border-l-2 border-slate-200 pl-3 text-xs leading-relaxed text-slate-500 dark:border-zinc-700 dark:text-zinc-400">
-        {{ group.quote }}
-      </blockquote>
-      <div class="mt-3 flex flex-wrap gap-3 text-xs">
-        <NuxtLink v-if="group.contentId" :to="{ path: `/contents/${group.contentId}`, query: { community: group.community || community } }" class="link min-h-11 inline-flex items-center">查看站内原文</NuxtLink>
-        <a v-if="group.url" :href="group.url" target="_blank" rel="noopener noreferrer" class="link min-h-11 inline-flex items-center">打开来源 ↗</a>
-      </div>
-    </article>
-  </div>
-  <p v-else class="py-8 text-center text-sm text-slate-400">暂无履约信号。</p>
+      <a v-if="group.url" :href="group.url" target="_blank" rel="noopener noreferrer" aria-label="打开来源" title="打开来源" class="sd-press relative z-10 -mr-3 grid size-11 shrink-0 place-items-center rounded-xl text-faint hover:bg-chip hover:text-brand-ink">
+        <ArrowUpRight :size="18" aria-hidden="true" />
+      </a>
+    </li>
+  </ol>
+  <p v-else class="py-8 text-center text-sm text-muted">暂无履约信号。</p>
 </template>

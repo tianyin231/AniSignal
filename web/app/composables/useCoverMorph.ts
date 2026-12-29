@@ -13,7 +13,7 @@ export function takeReadyContent(id: string) {
 }
 
 function warmHeroImage(content: ContentDetail): Promise<void> {
-  if (content.media.length !== 1 || !content.media[0]) return Promise.resolve()
+  if (!content.media[0]) return Promise.resolve()
   const src = imageUrl(content.media[0], 1280)
   if (!src) return Promise.resolve()
   return new Promise((resolve) => {
@@ -56,8 +56,10 @@ export function useCoverMorph() {
       ready.set(id, content)
       await warmHeroImage(content)
       image.style.viewTransitionName = 'sd-cover'
-      root.dataset.morph = ''
       const transition = document.startViewTransition(async () => {
+        // 旧画面已截取，此时再标记新页题图；从一篇点到另一篇时，两张图才不会重名
+        image.style.viewTransitionName = ''
+        root.dataset.morph = ''
         // 本次由画面过渡接管，跳过页面自带的淡入淡出，避免两套动画互相等待
         const skip = router.beforeResolve((next) => { next.meta.pageTransition = false })
         const swapped = new Promise<void>((resolve) => {
@@ -68,7 +70,6 @@ export function useCoverMorph() {
         await swapped
         await nextTick()
         skip()
-        image.style.viewTransitionName = ''
         window.scrollTo({ top: 0, behavior: 'instant' })
       })
       await transition.finished

@@ -10,7 +10,7 @@ import { SPRING_PILL } from '~/utils/motion'
  */
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{
-  options: { key: T, label: string, icon?: Component }[]
+  options: { key: T, label: string, icon?: Component, class?: string }[]
   label: string
   /** 手机端撑满整行，每项等宽 */
   block?: boolean
@@ -52,7 +52,7 @@ watch(value, () => reveal('smooth'), { flush: 'post' })
         :key="option.key"
         :value="String(option.key)"
         class="sd-press relative isolate inline-flex h-[38px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[9px] px-3.5 text-[13px] transition-colors md:h-8"
-        :class="[value === String(option.key) ? 'font-semibold text-ink' : 'text-muted hover:text-ink', { 'max-md:flex-1': block }]"
+        :class="[value === String(option.key) ? 'font-semibold text-ink' : 'text-muted hover:text-ink', { 'max-md:flex-1': block }, option.class]"
       >
         <motion.span
           v-if="value === String(option.key)"

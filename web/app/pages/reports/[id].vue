@@ -81,7 +81,8 @@ async function copyMarkdown() {
       <button type="button" class="ml-2 font-semibold text-brand-ink hover:underline" @click="refresh()">重试</button>
     </div>
 
-    <article v-else-if="report" class="panel px-5 py-6 sm:px-9 sm:py-8">
+    <article v-else-if="report" class="panel overflow-hidden">
+      <div class="sd-detail-body">
       <header class="flex flex-col items-start gap-3 sm:flex-row sm:justify-between sm:gap-4">
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-1.5 text-xs">
@@ -94,7 +95,7 @@ async function copyMarkdown() {
             </span>
             <span class="mono tabular-nums text-faint">{{ report.period_key }}</span>
           </div>
-          <h1 class="mt-3 text-pretty text-[26px] font-bold leading-[1.3] tracking-tight text-ink sm:text-[34px] sm:leading-[1.25]" :class="hangClass(report.title)">
+          <h1 class="sd-detail-title mt-3" :class="hangClass(report.title)">
             {{ report.title }}
           </h1>
           <p class="mt-2 text-[13px] tabular-nums text-muted">
@@ -125,7 +126,7 @@ async function copyMarkdown() {
         class="mt-7"
       >
         <div class="border-b border-line pb-2.5">
-          <h2 class="text-lg font-bold text-ink">{{ section.label }}</h2>
+          <h2 class="sd-detail-h2">{{ section.label }}</h2>
           <p v-if="section.summary" class="mt-1 text-xs leading-relaxed text-muted">{{ section.summary }}</p>
         </div>
 
@@ -186,6 +187,7 @@ async function copyMarkdown() {
         <span v-else />
         <NuxtLink v-if="report.next_id" :to="`/reports/${report.next_id}`" class="hover:underline">下一期 →</NuxtLink>
       </nav>
+      </div>
     </article>
   </div>
 </template>

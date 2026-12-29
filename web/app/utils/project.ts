@@ -1,3 +1,5 @@
+import { COMMIT_TYPE_LABELS } from './lexicon.ts'
+
 export const PROJECT_REPOSITORY = 'tianyin231/AniSignal'
 export const PROJECT_GITHUB_URL = `https://github.com/${PROJECT_REPOSITORY}`
 export const PLUGIN_REPOSITORY = 'tianyin231/AstrBot_Plugin_AniSignal'
@@ -47,4 +49,24 @@ export interface ProjectOverview {
   contributors_has_more: boolean
   fetched_at: string | null
   stale: boolean
+}
+
+/** 把「fix(web): 标题」拆成读者看得懂的类型与标题；不符合约定写法的原样返回。 */
+export function parseCommitTitle(title: string): { type: string, label: string, text: string } {
+  const match = title.match(/^([a-z]+)(?:\([^)]*\))?!?[:：]\s*(\S.*)$/)
+  if (!match) return { type: 'other', label: '更新', text: title }
+  return { type: match[1]!, label: COMMIT_TYPE_LABELS[match[1]!] ?? '维护', text: match[2]! }
+}
+
+/** 发布说明是 Markdown：去掉标记，按纯文本展示。 */
+export function plainNotes(markdown: string): string {
+  return markdown
+    .replace(/\r/g, '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\[([^\]\n]+)\]\([^)\s]+\)/g, '$1')
+    .replace(/^(\s*)[-*]\s+/gm, '$1· ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
 }

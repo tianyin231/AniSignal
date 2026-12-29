@@ -232,3 +232,10 @@ export function isRedundantExcerpt(title: string | undefined, excerpt: string | 
 export function hangClass(title?: string | null): string {
   return /^[《「『【〈（〔“]/.test(title?.trimStart() ?? '') ? 'sd-hang' : ''
 }
+
+/** 去掉书名号里的作品名与标点后比较，判断两句标题说的是不是同一件事。 */
+export function sameHeadline(a: string, b: string): boolean {
+  const core = (value: string) => decodeEntities(value).replace(/^[《【][^》】]*[》】]/, '').replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase()
+  const left = core(a)
+  return left.length > 0 && left === core(b)
+}

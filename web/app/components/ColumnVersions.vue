@@ -57,9 +57,9 @@ watch(() => props.current.key, revealCurrent, { flush: 'post' })
 
 <template>
   <div class="min-w-0 flex-1">
-    <nav v-if="scope === 'all' && editions.size > 1" aria-label="切换游戏" class="flex gap-1 overflow-x-auto border-b border-line-soft py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <nav v-if="scope === 'all' && editions.size > 1" aria-label="切换游戏" class="scroll-hint rail-scroll flex gap-1 overflow-x-auto border-b border-line-soft py-1.5">
       <NuxtLink v-for="[game, entries] in editions" :key="game" :to="to(defaultEdition(entries))"
-        class="shrink-0 whitespace-nowrap rounded-lg px-3 py-1.5 text-sm font-semibold"
+        class="sd-press inline-flex h-10 shrink-0 items-center whitespace-nowrap rounded-full px-3.5 text-[14px] font-semibold transition-colors md:h-8"
         :class="game === current.community ? 'bg-accent-soft text-accent-ink' : 'text-muted hover:bg-chip'">
         {{ labels.get(game) || game }}
       </NuxtLink>

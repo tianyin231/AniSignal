@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { Pause, Play, Plus, Radar, RefreshCw } from 'lucide-vue-next'
+import { Pause, Play, Plus, RefreshCw } from 'lucide-vue-next'
 import type { CustomFeedRow, CustomQuota } from '~/composables/useAccountCenter'
 import { apiErrorDetail } from '~/utils/api-errors'
 import { customFeedBadge, customKindLabel } from '~/utils/custom-feeds'
-import { MONITOR_KINDS, MONITOR_SCENARIOS } from '~/utils/lexicon'
 import { loginRoute } from '~/utils/safe-redirect'
 import { relativeTime, toTimestamp } from '~/utils/schedule'
 
@@ -52,12 +51,9 @@ const totalPages = computed(() => Math.min(MAX_PAGE, Math.max(1, Math.ceil((data
 const itemTotal = computed(() => (data.value?.items ?? []).reduce((sum, feed) => sum + feed.item_count, 0))
 const lastUpdate = computed(() => {
   const latest = Math.max(...(data.value?.items ?? []).map(feed => toTimestamp(feed.latest_at)).filter(Number.isFinite))
-  return Number.isFinite(latest) ? relativeTime(latest, now.value) : '—'
+  return Number.isFinite(latest) ? relativeTime(latest, now.value) : ''
 })
-function goPage(p: number) {
-  router.replace({ query: { ...route.query, page: p > 1 ? String(p) : undefined } })
-  window.scrollTo({ top: 0, behavior: 'smooth' })
-}
+const goPage = (p: number) => router.replace({ query: { ...route.query, page: p > 1 ? String(p) : undefined } })
 
 // 侧栏"我的监控"：登录后读取自己的监控（含私有）
 const { user, loaded } = useAuth()
@@ -79,9 +75,6 @@ watch(user, async (value) => {
 }, { immediate: import.meta.client })
 const manageTo = '/account?tab=custom'
 const createTo = '/account?tab=custom&create=1'
-const scenarios = MONITOR_SCENARIOS.map(s => ({
-  ...s, label: MONITOR_KINDS.find(k => k.key === s.key)!.label, to: createTo + '&template=' + s.key,
-}))
 const mineBusyId = ref<number | null>(null)
 const mineNotice = ref<{ tone: 'ok' | 'error'; text: string } | null>(null)
 
@@ -113,144 +106,102 @@ async function refreshMine(row: CustomFeedRow) {
     mineBusyId.value = null
   }
 }
-
-const pill = 'panel flex flex-col gap-0.5 rounded-xl px-3 py-2.5 sm:flex-row sm:items-baseline sm:gap-1.5 sm:px-4'
 </script>
 
 <template>
   <div>
-    <section class="mb-6 flex flex-wrap items-end justify-between gap-4">
-      <div class="wall-heading">
-        <p class="mono mb-1.5 text-xs tracking-wide text-muted">B 站 · RSS 订阅 · 网页监测 · GitHub · GitCode · YouTube · Steam · 小黑盒</p>
-        <h1 class="sd-page-title">定制监控</h1>
-      </div>
-      <div class="grid w-full grid-cols-3 gap-2 sm:flex sm:w-auto sm:gap-2.5">
-        <div :class="pill">
-          <span class="num text-xl font-bold text-ink sm:text-[22px]"><NumFlow :value="data?.total ?? null" /></span>
-          <span class="text-xs text-muted sm:text-[13px]">个公开监控</span>
-        </div>
-        <div :class="pill">
-          <span class="num text-xl font-bold text-ink sm:text-[22px]"><NumFlow :value="data ? itemTotal : null" /></span>
-          <span class="text-xs text-muted sm:text-[13px]">条已收录</span>
-        </div>
-        <div :class="pill">
-          <span class="text-base font-bold text-ink sm:text-[17px]">{{ data ? lastUpdate : '—' }}</span>
-          <span class="text-xs text-muted sm:text-[13px]">最近更新</span>
-        </div>
-      </div>
-    </section>
+    <PageHead title="定制监控" :count="data?.total" inline>
+      <p v-if="items.length" class="wall-surface mr-2 text-[13px] text-muted max-md:hidden">
+        已收录 <span class="num font-semibold text-ink-2">{{ itemTotal.toLocaleString('zh-CN') }}</span> 条<template v-if="lastUpdate"> · {{ lastUpdate }}更新</template>
+      </p>
+      <NuxtLink :to="user ? createTo : loginRoute(createTo)" class="btn-primary sd-press inline-flex h-10 items-center gap-1.5 !rounded-xl px-4">
+        <Plus :size="17" aria-hidden="true" />新建监控
+      </NuxtLink>
+    </PageHead>
 
-    <div class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_344px]">
-      <div class="min-w-0">
+    <div class="sd-detail">
+      <div>
         <UiSkeleton v-if="status === 'pending' && !data" variant="reports" :rows="4" label="正在加载定制监控…" />
         <UiNotice v-else-if="error" tone="warn">
           监控列表暂时加载失败。<button type="button" class="ml-1 font-semibold underline" @click="refresh()">重新加载</button>
         </UiNotice>
-        <div v-else-if="items.length" class="sd-stagger grid gap-4 sm:grid-cols-2 3xl:grid-cols-3">
-          <NuxtLink v-for="(feed, index) in items" :key="feed.id" :style="{ '--i': index }" :to="`/custom/${feed.id}`" class="panel sd-tile group flex flex-col p-5 hover:border-faint/60">
+        <div v-else-if="items.length" class="grid gap-3 sm:grid-cols-2 sm:gap-4 3xl:grid-cols-3">
+          <NuxtLink v-for="feed in items" :key="feed.id" v-rise :to="`/custom/${feed.id}`" class="panel sd-press group flex flex-col p-4 sm:p-5">
             <div class="flex items-center gap-3">
               <span class="grid size-10 shrink-0 place-items-center rounded-xl text-[13px] font-bold text-white" :class="feed.badge.badge" :title="feed.badge.label">{{ feed.badge.short }}</span>
               <div class="min-w-0 flex-1">
-                <h2 class="truncate text-[17px] font-bold text-ink group-hover:text-brand-ink">{{ feed.name }}</h2>
-                <p class="truncate text-xs text-muted">{{ feed.kindLabel }} · {{ feed.target_label || feed.target_value }}</p>
+                <h2 class="truncate text-[17px] font-bold text-ink transition-colors group-hover:text-brand-ink">{{ feed.name }}</h2>
+                <p class="truncate text-[13px] text-muted">{{ feed.kindLabel }} · {{ feed.target_label || feed.target_value }}</p>
               </div>
             </div>
-            <p v-if="feed.description" class="mt-3 line-clamp-2 text-[13px] leading-relaxed text-muted">{{ feed.description }}</p>
-            <ul v-if="feed.previews.length" class="mt-3 space-y-1.5 border-t border-line-soft pt-3" aria-label="最新内容">
-              <li v-for="(item, index) in feed.previews" :key="index" class="flex items-baseline gap-2 text-[13px]">
-                <span class="line-clamp-1 min-w-0 flex-1 text-ink-2">{{ item.title || '（无标题）' }}</span>
-                <span class="mono shrink-0 text-[11px] text-faint">{{ item.time }}</span>
+            <!-- 有最新内容时直接看内容；说明只在还没有内容时补位 -->
+            <ul v-if="feed.previews.length" class="mt-3 space-y-2 border-t border-line-soft pt-3" aria-label="最新内容">
+              <li v-for="(item, index) in feed.previews" :key="index" class="flex items-baseline gap-3 text-[14px]">
+                <span class="min-w-0 flex-1 truncate text-ink-2">{{ item.title || '（无标题）' }}</span>
+                <span class="shrink-0 text-[13px] tabular-nums text-muted">{{ item.time }}</span>
               </li>
             </ul>
-            <footer class="mt-auto flex items-center gap-1.5 pt-4 text-xs text-muted">
-              <span><span class="num text-sm font-bold text-ink">{{ feed.item_count }}</span> 条</span>
-              <span>· {{ feed.updated }}</span>
-              <span class="ml-auto truncate" :class="feed.site_managed ? 'font-medium text-brand-ink' : ''">{{ feed.site_managed ? '站点维护' : feed.owner_name || '匿名用户' }}</span>
+            <p v-else-if="feed.description" class="mt-3 line-clamp-2 text-[14px] leading-relaxed text-muted">{{ feed.description }}</p>
+            <footer class="mt-auto flex items-center gap-1.5 pt-3.5 text-[13px] text-muted">
+              <span class="shrink-0"><span class="num font-semibold text-ink-2">{{ feed.item_count }}</span> 条 · {{ feed.updated }}</span>
+              <span class="ml-auto truncate" :class="{ 'font-medium text-brand-ink': feed.site_managed }" :title="feed.site_managed ? '由 AniSignal 维护，保留原始发布时间与原文链接' : undefined">{{ feed.site_managed ? '站点维护' : feed.owner_name || '匿名用户' }}</span>
             </footer>
           </NuxtLink>
         </div>
-        <section v-else aria-labelledby="scenarios-title">
-          <h2 id="scenarios-title" class="wall-surface mb-3 w-fit text-[17px] font-bold text-ink">常见监控场景</h2>
-          <div class="grid gap-3 sm:grid-cols-2">
-            <NuxtLink v-for="item in scenarios" :key="item.key" :to="user ? item.to : loginRoute(item.to)"
-              class="panel sd-tile group flex flex-col items-start gap-2 p-5 hover:border-brand/50">
-              <span class="rounded-md bg-chip px-2 py-1 text-xs text-ink-2">{{ item.label }}</span>
-              <strong class="text-base text-ink">{{ item.title }}</strong>
-              <span class="mt-2 text-sm font-medium text-brand-ink group-hover:underline">以此模板新建 →</span>
-            </NuxtLink>
-          </div>
-        </section>
-
-        <div v-if="totalPages > 1" class="panel mt-5 overflow-clip [&>footer]:border-t-0">
-          <PagerBar :page="page" :pages="totalPages" :total="data?.total ?? 0" label="公开监控共" @go="goPage" />
-        </div>
+        <MonitorScenarios v-else wide />
+        <div v-if="totalPages > 1" class="panel mt-4 overflow-hidden"><PagerBar class="!border-t-0" :page="page" :pages="totalPages" :total="data?.total ?? 0" @go="goPage" /></div>
       </div>
 
-      <aside class="space-y-4 lg:sticky lg:top-[88px]">
-        <section class="panel p-5" aria-labelledby="mine-title">
-          <header class="flex items-center gap-3">
-            <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-arknights-soft text-arknights-ink" aria-hidden="true"><Radar :size="19" /></span>
-            <div class="min-w-0 flex-1">
-              <h2 id="mine-title" class="text-[17px] font-bold text-ink">我的监控</h2>
-              <p v-if="quota" class="text-xs text-muted">{{ quota.admitted ? `已用 ${quota.used} / ${quota.max_feeds} 项` : '尚未开通使用权限' }}</p>
-            </div>
+      <!-- 手机上，已有监控的人先看到自己的监控 -->
+      <aside class="space-y-4 lg:sticky lg:top-[88px]" :class="{ 'max-lg:order-first': mine?.length }">
+        <section class="panel px-4 pb-4 pt-4 md:px-5" aria-labelledby="mine-title">
+          <header class="flex items-center justify-between gap-3">
+            <h2 id="mine-title" class="text-[17px] font-bold text-ink">我的监控</h2>
+            <p v-if="quota && !quota.admitted" class="text-[13px] text-muted">尚未开通使用权限</p>
+            <NuxtLink v-else-if="mine?.length" :to="manageTo" class="link text-[13px]">{{ quota ? `管理 ${quota.used} / ${quota.max_feeds}` : '管理' }}</NuxtLink>
           </header>
 
           <template v-if="loaded && user">
-            <p v-if="mineNotice" class="mt-3 rounded-lg px-2.5 py-1.5 text-xs" :class="mineNotice.tone === 'ok' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : 'bg-red-500/10 text-red-600 dark:text-red-400'">
-              {{ mineNotice.text }}
-            </p>
-            <ul v-if="mine?.length" class="mt-4 divide-y divide-line-soft border-y border-line-soft">
-              <li v-for="row in mine.slice(0, 6)" :key="row.id" class="flex items-center gap-1.5 py-2 text-sm">
-                <NuxtLink :to="`/custom/${row.id}`" class="group flex min-w-0 flex-1 items-center gap-2">
-                  <span class="size-1.5 shrink-0 rounded-full" :class="row.status !== 'active' ? 'bg-hot' : row.enabled ? 'bg-ok' : 'bg-faint'" aria-hidden="true" />
-                  <span class="min-w-0 flex-1 truncate text-ink-2 group-hover:text-brand-ink">{{ row.name }}</span>
-                  <span v-if="!row.is_public" class="shrink-0 rounded bg-chip px-1.5 text-[11px] text-muted">私有</span>
-                  <span class="num shrink-0 text-xs text-faint">{{ row.item_count }}</span>
+            <UiNotice v-if="mineNotice" :tone="mineNotice.tone" class="mt-3">{{ mineNotice.text }}</UiNotice>
+            <ul v-if="mine?.length" class="-mb-2 mt-2">
+              <li v-for="row in mine.slice(0, 6)" :key="row.id" class="flex items-center border-t border-line-soft py-1">
+                <NuxtLink :to="`/custom/${row.id}`" class="group flex min-h-11 min-w-0 flex-1 items-center gap-2.5 text-[15px]">
+                  <span class="size-2 shrink-0 rounded-full" :class="row.status !== 'active' ? 'bg-hot' : row.enabled ? 'bg-ok' : 'bg-faint'" aria-hidden="true" />
+                  <span class="min-w-0 truncate font-medium text-ink transition-colors group-hover:text-brand-ink">{{ row.name }}</span>
+                  <span v-if="!row.is_public" class="chip shrink-0 bg-chip text-muted">私有</span>
+                  <span class="num ml-auto shrink-0 pr-1 text-[13px] text-muted">{{ row.item_count }}</span>
                 </NuxtLink>
                 <button
                   v-if="row.kind !== 'hot_posts'"
                   type="button"
-                  class="grid size-7 shrink-0 place-items-center rounded-md text-muted transition-colors hover:bg-chip hover:text-ink disabled:opacity-40"
+                  class="sd-press grid size-10 shrink-0 place-items-center rounded-xl text-muted transition-colors hover:bg-chip hover:text-ink disabled:opacity-40 md:size-9"
                   :disabled="mineBusyId === row.id || !row.enabled || row.status !== 'active'"
                   :title="`立即刷新：${row.name}`"
                   :aria-label="`立即刷新：${row.name}`"
                   @click="refreshMine(row)"
                 >
-                  <RefreshCw :size="13" />
+                  <RefreshCw :size="15" :class="{ 'animate-spin': mineBusyId === row.id }" aria-hidden="true" />
                 </button>
                 <button
                   type="button"
-                  class="grid size-7 shrink-0 place-items-center rounded-md text-muted transition-colors hover:bg-chip hover:text-ink disabled:opacity-40"
+                  class="sd-press -mr-2 grid size-10 shrink-0 place-items-center rounded-xl text-muted transition-colors hover:bg-chip hover:text-ink disabled:opacity-40 md:size-9"
                   :disabled="mineBusyId === row.id || row.status !== 'active'"
                   :title="`${row.enabled ? '暂停' : '恢复'}：${row.name}`"
                   :aria-label="`${row.enabled ? '暂停' : '恢复'}：${row.name}`"
                   @click="toggleMine(row)"
                 >
-                  <Pause v-if="row.enabled" :size="13" /><Play v-else :size="13" />
+                  <Pause v-if="row.enabled" :size="15" aria-hidden="true" /><Play v-else :size="15" aria-hidden="true" />
                 </button>
               </li>
             </ul>
-            <p v-else-if="mine" class="mt-4 text-sm text-muted">还没有创建监控源。</p>
-            <div class="mt-4 flex gap-2">
-              <NuxtLink :to="createTo" class="btn-primary inline-flex h-9 flex-1 items-center justify-center gap-1 text-sm">
-                <Plus :size="15" />新建监控
-              </NuxtLink>
-              <NuxtLink v-if="mine?.length" :to="manageTo" class="inline-flex h-9 items-center justify-center rounded-[10px] border border-line px-3 text-sm text-ink-2 transition-colors hover:bg-chip hover:text-ink">
-                管理全部
-              </NuxtLink>
-            </div>
+            <p v-else-if="mine" class="mt-2 text-[14px] text-muted">还没有创建监控。</p>
           </template>
           <template v-else>
-            <ul class="mt-4 space-y-2 text-[13px] text-ink-2">
-              <li>· 支持 RSS 订阅、单页变更、列表更新，以及 B 站、YouTube、Steam、小黑盒</li>
-              <li>· 支持立即采集、随时启停及标题包含词与排除词筛选</li>
-              <li>· 可设为私有独享，或公开至定制监控频道共享</li>
-            </ul>
-            <NuxtLink :to="loginRoute(createTo)" class="btn-primary mt-4 inline-flex h-9 w-full items-center justify-center">登录后创建监控</NuxtLink>
+            <p class="mt-2 text-[14px] leading-relaxed text-muted">登录后可新建监控，随时启停或立即刷新，并选择仅自己可见或公开共享。</p>
+            <NuxtLink :to="loginRoute('/custom')" class="sd-press mt-3 inline-flex h-10 items-center rounded-xl bg-brand-soft px-4 text-sm font-semibold text-brand-ink hover:bg-brand/20">登录 / 注册</NuxtLink>
           </template>
         </section>
-        <p class="px-1 text-xs leading-relaxed text-faint">标"站点维护"的监控由 AniSignal 维护，保留原始发布时间与原文链接。</p>
+        <MonitorScenarios v-if="items.length" :class="{ 'max-lg:hidden': mine?.length }" />
       </aside>
     </div>
   </div>

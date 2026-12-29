@@ -180,7 +180,7 @@ const emptyText = computed(() => {
       </section>
       <p v-if="triggerMsg" class="mb-4 rounded-xl bg-chip px-3.5 py-2 text-xs text-ink-2">{{ triggerMsg }}</p>
 
-      <div class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_344px]">
+      <div class="sd-detail">
         <section class="panel min-w-0 overflow-clip" aria-label="监控内容">
           <div class="sd-rows-2">
             <article v-for="item in rows" :key="item.id" class="sd-feed-row group flex gap-3.5 border-b border-line-soft px-4 py-4 transition-colors last:border-0 hover:bg-line-soft/70 sm:gap-6 sm:px-5 sm:py-[18px]">

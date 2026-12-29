@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import { CheckCircle2, ChevronDown, TriangleAlert } from 'lucide-vue-next'
 import { fmtTime } from '~/utils/admin-types'
-import { platformInfo, platformRegion, TARGET_TYPE_LABELS } from '~/utils/lexicon'
+import { platformInfo, TARGET_TYPE_LABELS } from '~/utils/lexicon'
+import { relativeTime, toTimestamp } from '~/utils/schedule'
+import { sourceHealth } from '~/utils/source-health'
 import { communityClasses, communityMeta } from '~/composables/useGameSection'
 import type { PublicSource } from '~/composables/usePublicApi'
 
@@ -12,117 +15,98 @@ const { data, status, error, refresh } = await useLazyAsyncData(
   'public-sources-all',
   (_app, { signal }) => api<{ items: PublicSource[] }>('/api/sources', { query: { community: 'all' }, signal }),
 )
+const now = useState('sources-reference-time', () => Date.now())
+const health = computed(() => sourceHealth(data.value?.items ?? []))
+const groups = computed(() => health.value.groups.map((group) => {
+  const meta = communityMeta(group.key)
+  return {
+    ...group,
+    label: meta?.label ?? '其他',
+    dot: meta ? communityClasses(meta.color).dot : 'bg-faint',
+    platforms: [...new Set(group.items.map(item => platformInfo(item.platform).label))].join(' / '),
+  }
+}))
+// 左右两列各自展开互不牵动；手机上首尾相接，顺序不变
+const columns = computed(() => {
+  const half = Math.ceil(groups.value.length / 2)
+  return [groups.value.slice(0, half), groups.value.slice(half)].filter(column => column.length)
+})
+const ago = (value: string | null) => (value ? relativeTime(toTimestamp(value), now.value) : '尚未成功')
+const typeLabel = (item: PublicSource) => TARGET_TYPE_LABELS[item.target_type] ?? item.target_type
 
-function communityBadge(community?: string) {
-  const meta = communityMeta(community)
-  return meta ? { label: meta.label, chip: communityClasses(meta.color).chip } : null
-}
+// 正常的来源默认收起，只看分区小结；点开再看每一条
+const opened = ref<string[]>([])
+const toggle = (key: string) => { opened.value = opened.value.includes(key) ? opened.value.filter(item => item !== key) : [...opened.value, key] }
 </script>
 
 <template>
-  <div class="space-y-4">
-    <PageHead title="来源健康" :count="data?.items?.length" />
+  <div>
+    <PageHead title="来源健康" />
 
-    <UiSkeleton v-if="status === 'pending'" variant="table" :rows="10" label="正在加载来源健康…" />
+    <UiSkeleton v-if="status === 'pending' && !data" variant="table" :rows="8" label="正在加载来源健康…" />
     <section v-else-if="error" role="alert" class="panel px-4 py-10 text-center text-sm text-warn">来源暂时加载失败。<button type="button" class="ml-1 underline" @click="refresh()">重新加载</button></section>
-    <template v-else>
-      <!-- 手机端紧凑卡片清单（告别 720px 宽表格左右横滑找状态） -->
-      <section class="panel divide-y divide-line-soft overflow-hidden md:hidden" aria-label="来源健康清单">
-        <article
-          v-for="s in data?.items ?? []"
-          :key="`m-${s.platform}-${s.name}`"
-          class="space-y-1.5 px-3.5 py-3"
-          :class="s.consecutive_failures > 0 ? 'bg-amber-500/5' : ''"
-        >
-          <div class="flex items-start justify-between gap-2">
-            <div class="min-w-0">
-              <p class="truncate text-sm font-semibold text-ink">{{ s.name }}</p>
-              <p class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted">
-                <span
-                  v-if="communityBadge(s.community)"
-                  class="chip px-1.5 py-0 text-[10px]"
-                  :class="communityBadge(s.community)!.chip"
-                >{{ communityBadge(s.community)!.label }}</span>
-                <span class="inline-flex items-center gap-1 text-ink-2">
-                  <span
-                    class="grid size-3.5 shrink-0 place-items-center rounded-full text-[7px] font-bold text-white"
-                    :class="platformInfo(s.platform).badge"
-                  >{{ platformInfo(s.platform).short }}</span>
-                  {{ platformInfo(s.platform).label }}
-                </span>
-                <span class="text-faint">{{ TARGET_TYPE_LABELS[s.target_type] ?? s.target_type }}</span>
-              </p>
-            </div>
-            <span v-if="!s.enabled" class="chip shrink-0 bg-zinc-500/10 font-medium text-zinc-500 dark:text-zinc-400">已停用</span>
-            <span v-else-if="s.consecutive_failures > 0" class="chip shrink-0 bg-amber-500/15 font-medium text-amber-700 dark:text-amber-300">异常</span>
-            <span v-else class="chip shrink-0 bg-emerald-500/10 font-medium text-emerald-700 dark:text-emerald-300">正常</span>
-          </div>
-          <div class="flex items-center justify-between gap-2 text-[11px] text-faint">
-            <span class="mono tabular-nums">最近成功：{{ s.last_success_at ? fmtTime(s.last_success_at) : '尚未成功' }}</span>
-            <span v-if="s.consecutive_failures > 0" class="text-warn">连续失败 {{ s.consecutive_failures }} 次</span>
-          </div>
-        </article>
-        <p v-if="!(data?.items ?? []).length" class="px-4 py-10 text-center text-sm text-faint">暂无已接入来源</p>
+    <p v-else-if="!health.total" class="panel px-4 py-12 text-center text-sm text-muted">暂无已接入来源</p>
+    <div v-else class="space-y-4 md:space-y-6">
+      <!-- 先给结论：现在有没有问题 -->
+      <section class="panel flex items-center gap-4 p-4 sm:p-6" role="status">
+        <span class="grid size-12 shrink-0 place-items-center rounded-full sm:size-14" :class="health.failing.length ? 'bg-warn/12 text-warn' : 'bg-ok/12 text-ok'" aria-hidden="true">
+          <TriangleAlert v-if="health.failing.length" :size="26" /><CheckCircle2 v-else :size="28" />
+        </span>
+        <div class="min-w-0">
+          <h2 class="text-[19px] font-bold leading-snug text-ink sm:text-[22px]">{{ health.failing.length ? `${health.failing.length} 个来源采集异常` : '全部来源运行正常' }}</h2>
+          <p class="mt-0.5 text-[14px] text-muted">
+            <span v-if="health.failing.length">其余 <span class="num font-semibold text-ink-2">{{ health.healthy }}</span> 个正常</span>
+            <span v-else>共 <span class="num font-semibold text-ink-2">{{ health.healthy }}</span> 个</span>
+            <span v-if="health.latest"> · 最近采集于 {{ ago(health.latest) }}</span>
+          </p>
+        </div>
       </section>
 
-      <!-- 桌面端（md+）保持原有完整表格不变 -->
-      <section class="panel hidden overflow-x-auto md:block">
-      <table class="w-full min-w-[720px] text-left text-[13px]">
-        <thead>
-          <tr class="border-b border-line text-xs text-muted">
-            <th class="whitespace-nowrap px-4 py-2.5 font-medium">来源</th>
-            <th class="whitespace-nowrap px-3 py-2.5 font-medium">分区</th>
-            <th class="whitespace-nowrap px-3 py-2.5 font-medium">平台</th>
-            <th class="whitespace-nowrap px-3 py-2.5 font-medium">最近成功采集</th>
-            <th class="whitespace-nowrap px-3 py-2.5 font-medium">状态</th>
-            <th class="whitespace-nowrap px-4 py-2.5 font-medium">说明</th>
-          </tr>
-        </thead>
-        <tbody class="divide-y divide-line-soft">
-          <tr
-            v-for="s in data?.items ?? []"
-            :key="`${s.platform}-${s.name}`"
-            :class="s.consecutive_failures > 0 ? 'bg-amber-500/5' : ''"
-          >
-            <td class="px-4 py-2.5 text-ink">
-              <span class="font-medium">{{ s.name }}</span>
-              <span class="ml-1.5 whitespace-nowrap text-xs text-faint">{{ TARGET_TYPE_LABELS[s.target_type] ?? s.target_type }}</span>
-            </td>
-            <td class="whitespace-nowrap px-3 py-2.5">
-              <span
-                v-if="communityBadge(s.community)"
-                class="chip whitespace-nowrap"
-                :class="communityBadge(s.community)!.chip"
-              >{{ communityBadge(s.community)!.label }}</span>
-            </td>
-            <td class="whitespace-nowrap px-3 py-2.5">
-              <span class="inline-flex items-center gap-1.5 text-ink-2">
-                <span
-                  class="grid size-4 shrink-0 place-items-center rounded-full text-[8px] font-bold text-white"
-                  :class="platformInfo(s.platform).badge"
-                >{{ platformInfo(s.platform).short }}</span>
-                <span>{{ platformInfo(s.platform).label }}</span>
-                <span class="text-xs text-faint">· {{ platformRegion(s.platform) }}</span>
-              </span>
-            </td>
-            <td class="mono whitespace-nowrap tabular-nums px-3 py-2.5 text-muted">
-              {{ s.last_success_at ? fmtTime(s.last_success_at) : '尚未成功' }}
-            </td>
-            <td class="whitespace-nowrap px-3 py-2.5">
-              <span v-if="!s.enabled" class="chip bg-zinc-500/10 font-medium text-zinc-500 dark:text-zinc-400">已停用</span>
-              <span v-else-if="s.consecutive_failures > 0" class="chip bg-amber-500/15 font-medium text-amber-700 dark:text-amber-300">异常</span>
-              <span v-else class="chip bg-emerald-500/10 font-medium text-emerald-700 dark:text-emerald-300">正常</span>
-            </td>
-            <td class="px-4 py-2.5 text-xs text-muted">
-              {{ s.consecutive_failures > 0 ? `连续失败 ${s.consecutive_failures} 次；期间「未发现」不代表无新消息` : '—' }}
-            </td>
-          </tr>
-          <tr v-if="!(data?.items ?? []).length">
-            <td colspan="6" class="px-4 py-10 text-center text-sm text-faint">暂无已接入来源</td>
-          </tr>
-        </tbody>
-      </table>
+      <section v-if="health.failing.length" class="panel overflow-hidden" aria-labelledby="failing-title">
+        <header class="px-4 pb-2 pt-4 sm:px-6">
+          <h2 id="failing-title" class="text-[17px] font-bold text-warn">采集异常</h2>
+          <p class="mt-0.5 text-[13px] text-muted">异常期间，这些来源可能有未收录的新消息。</p>
+        </header>
+        <ul class="divide-y divide-line-soft px-4 sm:px-6 lg:grid lg:grid-cols-2 lg:gap-x-10 lg:divide-y-0">
+          <li v-for="item in health.failing" :key="`${item.platform}-${item.target_type}-${item.name}`" class="flex items-center gap-3 py-3 lg:border-t lg:border-line-soft">
+            <span class="grid size-9 shrink-0 place-items-center rounded-xl text-xs font-bold text-white" :class="platformInfo(item.platform).badge" aria-hidden="true">{{ platformInfo(item.platform).short }}</span>
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-[15px] font-semibold text-ink">{{ item.name }}</span>
+              <span class="block truncate text-[13px] text-muted">{{ [communityMeta(item.community)?.label, platformInfo(item.platform).label, typeLabel(item)].filter(Boolean).join(' · ') }}</span>
+            </span>
+            <span class="shrink-0 text-right text-[13px]">
+              <span class="block font-semibold text-warn">连续失败 {{ item.consecutive_failures }} 次</span>
+              <span class="block tabular-nums text-muted" :title="item.last_success_at ? fmtTime(item.last_success_at) : undefined">{{ item.last_success_at ? `上次成功 ${ago(item.last_success_at)}` : '尚未成功' }}</span>
+            </span>
+          </li>
+        </ul>
       </section>
-    </template>
+
+      <section aria-label="各分区来源" class="grid items-start gap-3 md:grid-cols-2 md:gap-4">
+        <div v-for="(column, index) in columns" :key="index" class="min-w-0 space-y-3 md:space-y-4">
+        <article v-for="group in column" :key="group.key" class="panel overflow-hidden">
+          <button type="button" class="group flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors hover:bg-chip/50 sm:px-5" :aria-expanded="opened.includes(group.key)" @click="toggle(group.key)">
+            <span class="size-2.5 shrink-0 rounded-full" :class="group.dot" aria-hidden="true" />
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-[16px] font-semibold text-ink">{{ group.label }}</span>
+              <span class="block truncate text-[13px] text-muted"><span class="num">{{ group.items.length }}</span> 个来源 · {{ group.platforms }}</span>
+            </span>
+            <span class="shrink-0 text-[13px] tabular-nums text-muted">{{ ago(group.latest) }}</span>
+            <ChevronDown :size="18" class="shrink-0 text-faint transition-transform duration-300" :class="{ 'rotate-180': opened.includes(group.key) }" aria-hidden="true" />
+          </button>
+          <SmoothCollapse :open="opened.includes(group.key)">
+            <ul class="mx-4 divide-y divide-line-soft border-t border-line-soft pb-1.5 sm:mx-5">
+              <li v-for="item in group.items" :key="`${item.platform}-${item.target_type}-${item.name}`" class="flex items-center gap-3 py-2.5">
+                <span class="grid size-6 shrink-0 place-items-center rounded-lg text-[10px] font-bold text-white" :class="platformInfo(item.platform).badge" :title="platformInfo(item.platform).label" aria-hidden="true">{{ platformInfo(item.platform).short }}</span>
+                <span class="min-w-0 flex-1 truncate text-[14px] text-ink-2"><span class="font-semibold text-ink">{{ item.name }}</span><span class="ml-2 text-[13px] text-muted">{{ typeLabel(item) }}</span></span>
+                <span v-if="!item.enabled" class="chip shrink-0 bg-chip text-muted">已停用</span>
+                <span v-else class="shrink-0 text-[13px] tabular-nums text-muted" :title="item.last_success_at ? fmtTime(item.last_success_at) : undefined">{{ item.last_success_at ? fmtTime(item.last_success_at).slice(5) : '尚未成功' }}</span>
+              </li>
+            </ul>
+          </SmoothCollapse>
+        </article>
+        </div>
+      </section>
+    </div>
   </div>
 </template>

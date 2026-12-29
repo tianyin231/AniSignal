@@ -93,12 +93,12 @@ onBeforeUnmount(() => clearTimeout(timer))
 </script>
 
 <template>
-  <section id="mcp-access" class="panel scroll-mt-24 p-5" aria-labelledby="mcp-title">
+  <section id="mcp-access" class="panel scroll-mt-24 p-4 sm:p-5" aria-labelledby="mcp-title">
     <header class="flex items-start gap-3">
       <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-brand-soft text-brand-ink" aria-hidden="true"><Cpu :size="19" /></span>
       <div class="min-w-0 flex-1">
         <h2 id="mcp-title" class="text-base font-bold text-ink">AI 助手接入（MCP）</h2>
-        <p class="mt-0.5 text-xs leading-relaxed text-muted">
+        <p class="mt-0.5 text-[13px] leading-relaxed text-muted">
           {{ isPersonal ? '按你的分区偏好与屏蔽词过滤，并解锁个人关注流与定制监控（与个人 RSS 共用令牌）。' : '免登录直连 Claude / Cursor / Antigravity / Cherry Studio 等支持 Streamable HTTP 的 AI 客户端。' }}
         </p>
       </div>
@@ -144,11 +144,11 @@ onBeforeUnmount(() => clearTimeout(timer))
       </button>
     </div>
 
-    <div class="mt-3 flex flex-wrap gap-1.5">
+    <div class="mt-3 flex flex-wrap gap-1.5 max-sm:hidden">
       <span
         v-for="item in capabilities"
         :key="item"
-        class="rounded-md bg-chip px-2 py-0.5 text-[11px] text-ink-2"
+        class="rounded-md bg-chip px-2 py-0.5 text-xs text-ink-2"
       >
         {{ item }}
       </span>
@@ -187,9 +187,9 @@ onBeforeUnmount(() => clearTimeout(timer))
       <pre class="mono mt-2 overflow-x-auto rounded-lg bg-canvas/80 p-2.5 text-[11px] leading-relaxed text-ink-2">{{ snippet }}</pre>
     </details>
 
-    <div class="mt-2 flex flex-wrap items-center gap-4 text-[12px] text-muted">
+    <div class="mt-2 flex flex-wrap items-center gap-4 text-[13px] text-muted">
       <span>Streamable HTTP · 严格只读</span>
-      <a href="/mcp" target="_blank" rel="noopener" class="hover:text-ink">查看接口描述</a>
+      <a href="/mcp" target="_blank" rel="noopener" class="inline-flex min-h-9 items-center hover:text-ink">查看接口描述</a>
       <button
         v-if="isPersonal && tokenData"
         type="button"

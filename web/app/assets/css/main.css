@@ -332,6 +332,48 @@
       max-width: 2120px;
     }
   }
+  /* 详情页：左侧一条线读下来，右侧是读完之后的去处；窄屏自然排到正文后面 */
+  .sd-detail {
+    display: grid;
+    align-items: start;
+    gap: 16px;
+  }
+  .sd-detail > * {
+    min-width: 0;
+  }
+  @media (min-width: 64rem) {
+    .sd-detail {
+      grid-template-columns: minmax(0, 1fr) 300px;
+      gap: 24px;
+    }
+  }
+  @media (min-width: 96rem) {
+    .sd-detail {
+      grid-template-columns: minmax(0, 1fr) 340px;
+    }
+  }
+  @media (min-width: 112rem) {
+    .sd-detail {
+      grid-template-columns: minmax(0, 1fr) 400px;
+      gap: 28px;
+    }
+  }
+  @media (min-width: 144rem) {
+    .sd-detail {
+      grid-template-columns: minmax(0, 1fr) 460px;
+      gap: 32px;
+    }
+  }
+  .sd-detail-title {
+    @apply text-pretty text-[26px] font-bold leading-[1.3] text-ink sm:text-[34px] sm:leading-[1.25];
+    letter-spacing: -0.02em;
+  }
+  .sd-detail-body {
+    @apply mx-auto max-w-[61rem] px-4 py-5 sm:px-9 sm:py-8 3xl:max-w-[68rem] 3xl:py-12 4xl:max-w-[80rem];
+  }
+  .sd-detail-h2 {
+    @apply text-[17px] font-bold text-ink sm:text-[19px];
+  }
   /* 栏目页大标题 */
   .sd-page-title {
     @apply text-[28px] font-bold leading-tight text-ink md:text-[34px];
@@ -542,6 +584,10 @@ html.dark[data-wallpaper] .sd-hero-ambient-img {
 }
 html[data-wallpaper] .sd-hero-ambient-veil {
   background: none;
+}
+/* 中性标签跟着玻璃走：浅色壁纸下不再是一块块纯白 */
+html[data-wallpaper]:not(.dark) .panel .chip.bg-chip {
+  background: rgb(13 27 42 / 0.07);
 }
 html[data-wallpaper] .glass {
   background: var(--sd-wall-chrome);
@@ -884,6 +930,98 @@ html[data-morph]::view-transition-new(sd-cover) {
   width: 100%;
   object-fit: cover;
   animation-duration: 0.3s;
+}
+
+/* 商品进度：手机竖排、平板以上横排；两端都已到来的一段连线着色，当前节点轻轻呼吸 */
+.sd-steps {
+  display: grid;
+}
+.sd-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 14px;
+  padding-bottom: 20px;
+}
+.sd-step:last-child {
+  padding-bottom: 0;
+}
+.sd-step::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 12px;
+  bottom: -5px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--sd-line);
+}
+.sd-step:last-child::before {
+  display: none;
+}
+.sd-step[data-linked]::before {
+  background: var(--sd-brand);
+}
+.sd-step-dot {
+  position: relative;
+  z-index: 1;
+  margin-top: 5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid var(--sd-faint);
+  background: var(--sd-card);
+}
+.sd-step[data-state="past"] .sd-step-dot,
+.sd-step[data-state="now"] .sd-step-dot {
+  border-color: var(--sd-brand);
+  background: var(--sd-brand);
+}
+.sd-step[data-state="now"] .sd-step-dot::after {
+  content: "";
+  position: absolute;
+  inset: -7px;
+  border-radius: 999px;
+  border: 2px solid var(--sd-brand);
+  opacity: 0;
+  animation: sd-step-pulse 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+@keyframes sd-step-pulse {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.55);
+  }
+  70%,
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+@media (min-width: 48rem) {
+  .sd-steps:not([data-vertical]) {
+    grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+  }
+  .sd-steps:not([data-vertical]) .sd-step {
+    display: block;
+    padding: 0 16px 0 0;
+  }
+  .sd-steps:not([data-vertical]) .sd-step::before {
+    left: 14px;
+    right: 0;
+    top: 6px;
+    bottom: auto;
+    width: auto;
+    height: 2px;
+  }
+  .sd-steps:not([data-vertical]) .sd-step-dot {
+    display: block;
+    margin: 0 0 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sd-step[data-state="now"] .sd-step-dot::after {
+    animation: none;
+  }
 }
 
 /* 平滑高度展开/收起容器（SmoothCollapse） */

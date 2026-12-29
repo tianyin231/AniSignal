@@ -70,6 +70,15 @@ const tabs = computed(() => {
 })
 const tab = computed(() => tabs.value.find(t => t.key === route.query.tab)?.key ?? 'all')
 const timeline = computed(() => !['schedule', 'codes'].includes(tab.value))
+// 大屏已把日程与兑换码放在右栏，分段里就不再重复
+const sideTabs = ['schedule', 'codes']
+const tabOptions = computed(() => tabs.value.map(t => ({ key: t.key, label: t.label, class: timeline.value && sideTabs.includes(t.key) ? 'lg:hidden' : undefined })))
+const tabsSideOnly = computed(() => timeline.value && tabs.value.filter(t => !sideTabs.includes(t.key)).length < 2)
+const topicOptions = Object.entries(COLUMN_TOPICS).map(([key, label]) => ({ key, label }))
+const activeTab = computed({ get: () => tab.value, set: key => router.push(location(key)) })
+const activeTopic = computed({ get: () => topic.value, set: key => router.push(location(tab.value, order.value, 1, keyword.value, key)) })
+/** 当前分段里被收起的抽奖等动态条数；选了具体类型后无法区分，不显示 */
+const quietHidden = computed(() => (quiet.value && topic.value === 'all' ? Math.max(0, (tabs.value.find(t => t.key === tab.value)?.count ?? 0) - (data.value?.total ?? 0)) : 0))
 const sideVisible = computed(() => version.value && timeline.value && (data.value?.schedules.length || data.value?.codes.length))
 const title = computed(() => {
   const column = current.value
@@ -96,7 +105,7 @@ function findTitles(term: string) {
 const archive = ref<HTMLElement | null>(null)
 async function goPage(number: number) {
   await router.push(location(tab.value, order.value, number))
-  archive.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  archive.value?.scrollIntoView({ block: 'start' })
 }
 const shareLabel = ref('复制链接')
 let shareTimer: ReturnType<typeof setTimeout> | undefined
@@ -138,7 +147,7 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
                 <span v-else-if="singlePage">{{ TARGET_TYPE_LABELS.page_watch }}</span>
                 <span v-else-if="current.platform === 'web_page'">{{ TARGET_TYPE_LABELS.list_watch }}</span>
               </p>
-              <h1 id="column-title" class="sd-page-title text-balance [overflow-wrap:anywhere]" :class="hangClass(current.name)">{{ current.name }}</h1>
+              <h1 id="column-title" class="text-xl leading-snug font-bold text-balance text-ink [overflow-wrap:anywhere] sm:text-[26px]" :class="hangClass(current.name)">{{ current.name }}</h1>
               <p v-if="!singlePage" class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[13px] tabular-nums text-muted">
                 <span>收录 {{ current.count }} 条</span>
                 <span>
@@ -150,7 +159,7 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
               </p>
             </header>
             <button
-              type="button" class="sd-press ml-auto flex h-9 shrink-0 bg-chip text-ink-2 hover:text-brand-ink items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium transition-colors"
+              type="button" class="sd-press ml-auto flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] bg-chip px-2.5 text-xs font-medium text-ink-2 transition-colors hover:text-brand-ink"
               :aria-label="shareLabel" :title="shareLabel" @click="share"
             >
               <Transition name="sd-pop" mode="out-in">
@@ -172,7 +181,7 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
           :revision-count="singlePage.revisions" :has-source-revision="singlePage.has_source_revision"
           :image-mode="mediaMode(singlePage.platform, 'image') === 'hide' ? 'hide' : 'link'"
         />
-        <div v-if="!singlePage" ref="archive" class="grid grid-cols-1 items-start gap-5 scroll-mt-20" :class="{ 'lg:grid-cols-[minmax(0,1fr)_320px] xl:grid-cols-[minmax(0,1fr)_344px] 2xl:grid-cols-[minmax(0,1fr)_368px]': sideVisible }">
+        <div v-if="!singlePage" ref="archive" class="grid grid-cols-1 items-start gap-5 scroll-mt-28" :class="{ 'lg:grid-cols-[minmax(0,1fr)_320px] xl:grid-cols-[minmax(0,1fr)_344px]': sideVisible }">
           <div class="min-w-0 space-y-4">
             <section v-if="timeline && data.events.length" class="panel divide-y divide-line-soft px-5">
               <h2 class="py-3 text-[17px] font-bold text-ink">本版要点</h2>
@@ -190,33 +199,23 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
                 </dl>
               </NuxtLink>
             </section>
-            <section class="panel" aria-labelledby="archive-title">
-              <div v-stuck class="sd-feed-head sticky top-14 z-20 flex min-h-14 items-center justify-between gap-1 rounded-t-[15px] px-2 py-2 sm:gap-3 sm:px-5 md:top-16" :class="{ 'border-b border-line-soft': timeline }">
+            <section class="panel overflow-hidden" aria-labelledby="archive-title">
+              <div class="flex min-h-14 items-center justify-between gap-1 px-2 py-2 sm:gap-3 sm:px-5" :class="{ 'border-b border-line-soft': timeline }">
                 <h2 id="archive-title" class="shrink-0 pl-1 text-[17px] font-bold text-ink" :class="{ 'max-sm:sr-only': tabs.length > 1 }">
                   {{ version ? '版本动态' : '收录记录' }}
                   <span v-if="tabs.length === 1" class="num ml-1.5 text-sm font-medium text-muted">{{ current.count }}</span>
                 </h2>
-                <nav v-if="tabs.length > 1" class="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] sm:gap-1" aria-label="专栏内容">
-                  <NuxtLink
-                    v-for="t in tabs" :key="t.key" :to="location(t.key)"
-                    class="flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] px-1.5 text-[13px] min-[375px]:px-2 sm:px-3 sm:text-sm"
-                    :class="[tab === t.key ? 'bg-accent-soft font-semibold text-accent-ink' : 'text-muted hover:bg-chip hover:text-ink',
-                             { 'lg:hidden': timeline && ['schedule', 'codes'].includes(t.key) }]"
-                    :aria-current="tab === t.key ? 'page' : undefined"
-                  >
-                    {{ t.label }}<span class="num hidden text-xs sm:inline">{{ t.count }}</span>
-                  </NuxtLink>
-                </nav>
+                <SegTabs v-if="tabs.length > 1" v-model="activeTab" :options="tabOptions" label="专栏内容" class="mr-auto min-w-0" :class="{ 'lg:hidden': tabsSideOnly }" />
                 <div v-if="timeline && (current.count > 1 || keyword)" class="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-2">
                   <button
-                    type="button" class="grid size-8 place-items-center rounded-lg text-muted hover:bg-chip hover:text-ink max-[360px]:w-6 sm:size-9"
+                    type="button" class="sd-press grid size-10 place-items-center rounded-xl text-muted hover:bg-chip hover:text-ink sm:size-9"
                     :class="{ 'bg-chip text-brand-ink': searchOpen }" :aria-expanded="searchOpen" :aria-label="searchOpen ? '关闭搜索' : '搜索本栏标题'" @click="toggleSearch"
                   >
                     <Search :size="16" aria-hidden="true" />
                   </button>
                   <NuxtLink
                     v-if="data.total > 1" :to="location(tab, order === 'asc' ? 'desc' : 'asc')"
-                    class="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-1.5 text-xs text-muted hover:bg-chip hover:text-ink max-[360px]:px-1 sm:px-2"
+                    class="sd-press inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl text-[13px] text-muted hover:bg-chip hover:text-ink max-sm:w-10 sm:h-9 sm:px-2.5"
                     :aria-label="order === 'asc' ? '切换为最新在前' : '切换为最早在前'"
                   >
                     <component :is="order === 'asc' ? ArrowUpWideNarrow : ArrowDownWideNarrow" :size="16" aria-hidden="true" />
@@ -225,16 +224,7 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
                 </div>
               </div>
               <template v-if="timeline">
-                <nav v-if="version" aria-label="内容类型" class="flex flex-wrap items-center gap-1 border-b border-line-soft px-3 py-2 text-[13px] sm:px-5">
-                  <NuxtLink v-for="(label, key) in COLUMN_TOPICS" :key="key" :to="location(tab, order, 1, keyword, key)"
-                    class="whitespace-nowrap rounded-lg px-2 py-1.5" :aria-current="topic === key ? 'page' : undefined"
-                    :class="topic === key ? 'bg-chip font-semibold text-ink' : 'text-muted hover:text-brand-ink'">{{ label }}</NuxtLink>
-                  <span v-if="!keyword && data.total < (tabs.find(t => t.key === tab)?.count ?? 0)"
-                    class="ml-auto whitespace-nowrap px-2 text-xs tabular-nums text-muted" role="status">匹配 {{ data.total }} 条</span>
-                  <NuxtLink v-if="!keyword" class="ml-auto whitespace-nowrap px-2 py-1.5 text-muted hover:text-ink" :to="location(tab, order, 1, keyword, topic, quiet)">
-                    {{ quiet ? '显示抽奖等动态' : '隐藏抽奖等动态' }}
-                  </NuxtLink>
-                </nav>
+                <FilterChips v-if="version" v-model="activeTopic" :options="topicOptions" label="内容类型" class="border-b border-line-soft px-2.5 py-1.5 sm:px-4" />
                 <form v-if="searchOpen" role="search" class="flex items-center gap-2 border-b border-line-soft px-4 py-3 sm:px-6" @submit.prevent="findTitles(search)" @keydown.esc="toggleSearch">
                   <div class="relative min-w-0 flex-1">
                     <input ref="searchInput" v-model="search" type="text" maxlength="100" placeholder="搜索本栏标题" aria-label="搜索本栏标题" class="input h-9 w-full pr-9 text-[13px]">
@@ -250,6 +240,10 @@ onBeforeUnmount(() => clearTimeout(shareTimer))
                 <p v-else-if="!data.total" class="p-8 text-center text-sm text-muted">暂无符合条件的动态</p>
                 <p v-else class="p-8 text-center text-sm text-muted">
                   此页暂无记录<NuxtLink class="link ml-2" :to="location('all')">返回第一页</NuxtLink>
+                </p>
+                <p v-if="quietHidden || (version && !quiet && !keyword)" class="flex flex-wrap items-center gap-x-2 border-t border-line-soft px-4 text-[13px] text-muted sm:px-6">
+                  <span v-if="quietHidden">已收起 <span class="num">{{ quietHidden }}</span> 条抽奖等动态</span>
+                  <NuxtLink class="link inline-flex min-h-11 items-center" :to="location(tab, order, 1, keyword, topic, quiet)">{{ quiet ? '显示' : '收起抽奖等动态' }}</NuxtLink>
                 </p>
                 <PagerBar v-if="data.total" :page="page" :pages="pages" :total="data.total" @go="goPage" />
               </template>

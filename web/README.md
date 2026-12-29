@@ -44,7 +44,8 @@ npm run build
 - 站点文案由 `useSiteConfig()` 读取。当前采集主题不等于固定产品范围；新增分区要核对注册、导航、过滤条件与查询缓存，不能只替换标签。
 - 认证页与账号中心使用独立布局。管理端异步操作应提供忙碌状态与 toast，不使用 `alert()`。
 - 视觉走「信号台」设计令牌：颜色只用 `main.css` 的 `--sd-*` 变量对应的 Tailwind 色名（`bg-card`、`text-ink`、`text-muted`、`bg-brand`、`bg-wuwa-soft` 等），深色模式只改变量；内容卡片用 `.panel`，直接压在背景上的标题/栏目条加 `.wall-surface`。
-- 页面骨架统一复用：宽度用 `.sd-shell`（随屏宽分四档放宽），栏目标题用 `PageHead`，2~6 个互斥选项用 `SegTabs`，更多选项用 `FilterChips`，翻页用 `PagerBar`；不要在页面里另写一套。大屏双列列表加 `.sd-rows-2`。
+- 页面骨架统一复用：宽度用 `.sd-shell`（随屏宽分四档放宽），栏目标题用 `PageHead`（只带一个小按钮时加 `inline`，手机上与标题同排），2~6 个互斥选项用 `SegTabs`，更多选项用 `FilterChips`，翻页用 `PagerBar`；不要在页面里另写一套。大屏双列列表加 `.sd-rows-2`。
+- 详情页统一用 `.sd-detail`（正文 + 右栏）与 `.sd-detail-body` / `.sd-detail-title` / `.sd-detail-h2`：正文是一整张连续的面板，右栏放读完之后的去处（`ReadNext`、相关事件或商品），题图用 `DetailHero`。
 - 动效以「点到为止」为准：首屏以下卡片用 `v-rise` 浮入，列表进详情用 `useCoverMorph()` 展开封面，系统开启「减弱动态效果」时须自动关闭。
 - 吸顶筛选条用 `.sd-feed-head` 配合 `v-stuck`：静止时与所在卡片共用一层玻璃，贴住顶栏后才补底色，避免壁纸模式下叠成发白或发黑的色带。
 - 界面文案与术语遵循[文字规范与前端减负指南](../docs/ui-copy-guidelines.md)，平台、监控类型、目标类型与状态文案统一由 `app/utils/lexicon.ts` 导出，禁止在页面内各自维护重复字典。

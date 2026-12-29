@@ -32,7 +32,7 @@ const days = computed(() => columnDays(props.items))
             </NuxtLink>
             <p v-if="item.excerpt && !hasCover(item) && !isRedundantExcerpt(item.title, item.excerpt)"
               class="mt-1 line-clamp-2 text-[13px] leading-relaxed text-ink-2 [overflow-wrap:anywhere]">{{ item.excerpt }}</p>
-            <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-5 text-muted">
+            <div class="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] leading-5 text-muted sm:gap-x-3">
               <span
                 v-if="version || item.tag_name" class="max-w-full truncate rounded px-1.5 text-xs leading-5 font-medium"
                 :class="item.official || item.tag_name ? 'bg-accent-soft text-accent-ink' : 'bg-chip text-muted'"
@@ -41,14 +41,14 @@ const days = computed(() => columnDays(props.items))
               <span v-if="version" class="max-w-full truncate">
                 {{ platformLabel(item.platform) }}<span v-if="item.source && item.source !== platformLabel(item.platform)" :class="{ 'hidden sm:inline': item.official }"> · {{ item.source }}</span>
               </span>
-              <span v-if="item.metrics?.view" class="whitespace-nowrap">{{ compactMetric(item.metrics.view) }} {{ item.content_type === 'video' ? '播放' : '浏览' }}</span>
-              <span v-if="item.metrics?.like" class="whitespace-nowrap">{{ compactMetric(item.metrics.like) }} 赞</span>
-              <span v-if="item.metrics?.reply" class="whitespace-nowrap">{{ compactMetric(item.metrics.reply) }} 评论</span>
+              <span v-if="item.metrics?.view" class="whitespace-nowrap max-sm:hidden">{{ compactMetric(item.metrics.view) }} {{ item.content_type === 'video' ? '播放' : '浏览' }}</span>
+              <span v-if="item.metrics?.like" class="whitespace-nowrap max-sm:hidden">{{ compactMetric(item.metrics.like) }} 赞</span>
+              <span v-if="item.metrics?.reply" class="whitespace-nowrap max-sm:hidden">{{ compactMetric(item.metrics.reply) }} 评论</span>
               <NuxtLink v-if="item.revisions" :class="{ 'rounded bg-brand-soft px-1.5 font-semibold text-brand-ink': item.has_source_revision }" :to="'/contents/' + item.id + '#revisions'" class="link inline-flex items-center gap-1 whitespace-nowrap">
                 <GitCompareArrows :size="13" aria-hidden="true" />{{ item.has_source_revision && item.official ? '官方原文修订' : revisionBadgeLabel(item.revisions, item.has_source_revision) }}
               </NuxtLink>
               <NuxtLink v-if="item.event_id" :title="item.event_summary || undefined" :to="'/events/' + item.event_id" class="link whitespace-nowrap">相关事件</NuxtLink>
-              <a v-if="item.url" :href="item.url" target="_blank" rel="noopener noreferrer" class="ml-auto inline-flex items-center gap-0.5 whitespace-nowrap hover:text-brand-ink">
+              <a v-if="item.url" :href="item.url" target="_blank" rel="noopener noreferrer" class="ml-auto inline-flex items-center gap-0.5 whitespace-nowrap hover:text-brand-ink max-sm:hidden">
                 原文<ArrowUpRight :size="13" aria-hidden="true" />
               </a>
             </div>

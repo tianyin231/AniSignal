@@ -90,23 +90,25 @@ onBeforeUnmount(() => {
       :aria-label="`放大${name}商品图`"
       @click="openLightbox"
     >
-      <ProductArtwork :src="current" :name="name" :kind="kind" priority class="aspect-[4/5] rounded-xl" />
+      <ProductArtwork :src="current" :name="name" :kind="kind" priority backdrop class="aspect-[5/4] rounded-xl md:aspect-square" />
     </button>
-    <ProductArtwork v-else :name="name" :kind="kind" class="aspect-[4/5] rounded-xl" />
-    <div v-if="images.length > 1" class="flex gap-2 overflow-x-auto pb-1" aria-label="商品图片">
-      <button
-        v-for="(src, index) in images"
-        :key="src"
-        type="button"
-        class="size-14 shrink-0 cursor-pointer rounded-lg border-2 p-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-brand"
-        :class="selected === index ? 'border-accent' : 'border-transparent hover:border-line'"
-        :aria-label="`查看第 ${index + 1} 张商品图`"
-        :aria-pressed="selected === index"
-        @click="selected = index"
-      >
-        <ProductArtwork :src="src" :name="name" thumbnail class="size-full rounded" />
-      </button>
+    <ProductArtwork v-else :name="name" :kind="kind" class="aspect-[5/4] rounded-xl md:aspect-square" />
+    <div v-if="current && (images.length > 1 || sourceUrl)" class="flex items-center gap-3">
+      <div v-if="images.length > 1" class="flex min-w-0 gap-2 overflow-x-auto pb-1" aria-label="商品图片">
+        <button
+          v-for="(src, index) in images"
+          :key="src"
+          type="button"
+          class="size-14 shrink-0 cursor-pointer rounded-lg border-2 p-0.5 transition-colors focus-visible:outline-2 focus-visible:outline-brand"
+          :class="selected === index ? 'border-accent' : 'border-transparent hover:border-line'"
+          :aria-label="`查看第 ${index + 1} 张商品图`"
+          :aria-pressed="selected === index"
+          @click="selected = index"
+        >
+          <ProductArtwork :src="src" :name="name" thumbnail cover class="size-full rounded" />
+        </button>
+      </div>
+      <a v-if="sourceUrl && current" :href="sourceUrl" target="_blank" rel="noopener noreferrer" class="link ml-auto inline-flex min-h-9 shrink-0 items-center text-[13px]">图片出处 ↗</a>
     </div>
-    <a v-if="sourceUrl && current" :href="sourceUrl" target="_blank" rel="noopener noreferrer" class="link inline-flex min-h-11 items-center text-xs">官方图片出处 ↗</a>
   </div>
 </template>

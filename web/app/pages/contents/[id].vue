@@ -18,6 +18,7 @@ import { communityMeta } from '~/composables/useGameSection'
 import { contentTypeLabels, fmtTime } from '~/utils/admin-types'
 import { revisionBadgeLabel } from '~/utils/content-diff'
 import { categoryMeta, CONFIDENCE_LABEL } from '~/utils/public-utils'
+import { galleryCells } from '~/utils/gallery'
 import { imageSrcset, imageUrl } from '~/utils/image'
 import { identityMeta, platformMeta, type Identity, type Platform } from '~/utils/data'
 import { cleanPlatformText, cleanPlatformTitle, hangClass } from '~/utils/text'
@@ -111,8 +112,14 @@ const player = computed(() => {
   return null
 })
 
-// 只有一张图时作为题图放在标题与正文之间；多图仍在正文后成组展示
-const heroImage = computed(() => (!player.value && imageMode.value === 'show' && d.value.media.length === 1 ? d.value.media[0]! : null))
+// 首图作题图放在标题与正文之间，其余图片在正文后铺满成组；有播放器时画面位已被占用，图片全部放在正文后
+const heroImage = computed(() => (!player.value && imageMode.value === 'show' ? d.value.media[0] ?? null : null))
+const galleryOffset = computed(() => (heroImage.value ? 1 : 0))
+const gallery = computed(() => {
+  const images = d.value.media.slice(galleryOffset.value)
+  const cells = galleryCells(images.length)
+  return images.map((src, index) => ({ src, cell: cells[index]!, index: index + galleryOffset.value }))
+})
 
 const previewLabel = computed(() => ({ full: '正文可预览', partial: '图片可预览', external_only: '仅平台原文可读' })[d.value.preview_mode])
 const metricLabelMap = computed<Record<string, string>>(() => {
@@ -150,11 +157,11 @@ useSeoMeta({
 </script>
 
 <template>
-  <div class="space-y-4">
+  <div class="space-y-3 md:space-y-4">
     <BackButton :fallback="backFallback" :label="backLabel" />
 
-    <div class="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_300px] lg:gap-6 2xl:grid-cols-[minmax(0,1fr)_340px]">
-      <div class="min-w-0 space-y-4 lg:space-y-6">
+    <div class="sd-detail">
+      <div class="space-y-4 lg:space-y-6">
         <!-- 一篇内容一张纸：播放器、标题、导读、正文、图片与指标自上而下连续阅读 -->
         <article class="panel overflow-hidden">
       <section v-if="player" >
@@ -172,7 +179,7 @@ useSeoMeta({
         </div>
         <p class="px-4 py-2.5 text-xs text-faint">{{ player.note }}</p>
       </section>
-          <div class="mx-auto max-w-[61rem] px-4 py-5 sm:px-9 sm:py-8 3xl:py-12">
+          <div class="sd-detail-body">
             <header>
       <div class="flex flex-wrap items-center gap-2 text-xs">
         <span class="inline-flex items-center gap-1.5">
@@ -216,9 +223,8 @@ useSeoMeta({
         <span v-else-if="d.version && d.version > 1" class="mono ml-auto text-faint">v{{ d.version }}</span>
       </div>
 
-      <div class="mt-3 flex flex-col items-start gap-3 sm:flex-row sm:justify-between sm:gap-4">
-        <div class="min-w-0 flex-1">
-          <h1 class="text-pretty text-[26px] font-bold leading-[1.3] tracking-tight text-ink sm:text-[34px] sm:leading-[1.25]" :class="hangClass(primaryTitle)">{{ primaryTitle }}</h1>
+      <div class="mt-3">
+          <h1 class="sd-detail-title" :class="hangClass(primaryTitle)">{{ primaryTitle }}</h1>
           <p v-if="repoParts" class="mono mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
             <span><span class="text-faint">{{ repoParts.owner }} / </span><strong class="font-semibold text-ink-2">{{ repoParts.name }}</strong></span>
             <span v-if="d.metrics?.like" class="num inline-flex items-center gap-1 text-xs text-ink-2">
@@ -230,24 +236,25 @@ useSeoMeta({
             <span v-if="d.metrics?.view" class="num text-xs font-semibold text-ok">+{{ Number(d.metrics.view).toLocaleString('zh-CN') }} 新增星标</span>
           </p>
           <p v-else-if="d.title && primaryTitle !== cleanTitle" class="mt-1.5 text-xs text-muted">原标题 {{ d.title }}</p>
-          <p class="mt-3 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-muted">
+        <div class="mt-3 flex items-center justify-between gap-3">
+          <p class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px] text-muted">
             <span class="font-medium text-ink-2">{{ d.source_name ?? '—' }}</span>
             <BadgeCheck v-if="!isGitRepo && d.identity === 'official'" :size="15" class="text-brand" aria-label="官方" role="img" />
             <span v-else-if="!isGitRepo && d.identity !== 'unknown'" :class="identityMeta[d.identity as Identity]?.text">{{ identityMeta[d.identity as Identity]?.label ?? d.identity }}</span>
-            <span class="tabular-nums before:mr-1.5 before:content-['·']">{{ d.published_at ? fmtTime(d.published_at) : '时间未知' }}</span>
+            <span class="whitespace-nowrap tabular-nums sm:before:mr-1.5 sm:before:content-['·']">{{ d.published_at ? fmtTime(d.published_at) : '时间未知' }}</span>
           </p>
-        </div>
 
         <a
           v-if="d.url"
           :href="d.url"
           target="_blank"
           rel="noopener noreferrer"
-          class="btn-primary sd-press inline-flex h-11 shrink-0 items-center gap-1.5 !rounded-xl px-5 text-sm"
+          class="btn-primary sd-press inline-flex h-10 shrink-0 items-center gap-1 !rounded-xl px-3.5 text-[13px] sm:h-11 sm:gap-1.5 sm:px-5 sm:text-sm"
         >
           <span>前往 {{ platformMeta[d.platform as Platform]?.label ?? '原文' }}</span>
           <ArrowUpRight :size="14" aria-hidden="true" />
         </a>
+        </div>
       </div>
 
       <div v-if="d.topics?.length || d.matched_keywords?.length" class="mt-3 flex flex-wrap items-center gap-1.5 text-xs">
@@ -263,8 +270,8 @@ useSeoMeta({
       </div>
 
             </header>
-          <button v-if="heroImage" type="button" aria-label="查看大图" class="sd-cover-target group mt-6 block w-full overflow-hidden rounded-xl bg-chip" @click="lightboxIndex = 0">
-            <img :src="imageUrl(heroImage, 1280)" :srcset="imageSrcset(heroImage, [640, 1280])" sizes="(min-width: 1024px) 900px, 100vw" alt="" referrerpolicy="no-referrer" decoding="async" fetchpriority="high" class="sd-tile-img aspect-video w-full object-cover">
+          <button v-if="heroImage" type="button" aria-label="查看大图" class="sd-cover-target group mt-5 block w-full overflow-hidden rounded-xl empty:hidden sm:mt-6" @click="lightboxIndex = 0">
+            <DetailHero :src="heroImage" />
           </button>
     <section v-if="aiInsight" class="mt-6 rounded-2xl bg-brand-soft/55 p-4 sm:p-5">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -332,20 +339,28 @@ useSeoMeta({
               <a :href="d.url" target="_blank" rel="noopener noreferrer" class="btn-primary mt-3 inline-flex h-9 items-center gap-1 px-4 text-xs">查看原文 ↗</a>
             </div>
             <p v-else-if="d.platform === 'bilibili' && d.content_type === 'dynamic' && d.media.length" class="mt-3 text-sm leading-relaxed text-muted">
-              该动态暂只取得图片，匿名公开详情未返回可解析配文。图片可在站内放大查看，也可通过右侧原文核对。
+              该动态暂只取得图片，匿名公开详情未返回可解析配文。图片可在站内放大查看，也可前往原文核对。
             </p>
             <p v-else class="mt-3 text-sm text-faint">暂无可解析的正文。</p>
           </template>
             </div>
-        <section v-if="d.media.length && !heroImage && imageMode !== 'hide'" class="mt-7">
+        <section v-if="gallery.length && imageMode !== 'hide'" class="mt-7">
           <h2 class="sr-only">图片</h2>
-          <div class="grid gap-2.5" :class="d.media.length === 1 ? 'grid-cols-1' : d.media.length === 2 ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3'">
-            <template v-for="(m, idx) in d.media" :key="m">
-              <button v-if="imageMode === 'show'" type="button" :aria-label="`查看第 ${idx + 1} 张大图`" class="group relative overflow-hidden rounded-xl border border-line bg-chip" @click="lightboxIndex = idx">
-                <img :src="imageUrl(m, d.media.length === 1 ? 1280 : 640)" :srcset="imageSrcset(m, d.media.length === 1 ? [640, 1280] : [320, 640])" :sizes="d.media.length === 1 ? '(min-width: 1024px) 820px, 100vw' : '(min-width: 640px) 33vw, 50vw'" alt="" referrerpolicy="no-referrer" loading="lazy" decoding="async" class="w-full transition-transform duration-300" :class="d.media.length === 1 ? 'max-h-[560px] object-contain' : 'aspect-[16/10] object-cover'">
-              </button>
-              <a v-else :href="m" target="_blank" rel="noopener noreferrer" class="block truncate rounded-lg border border-line px-3 py-2 text-xs text-muted hover:text-brand-ink">图片链接：{{ m }}</a>
-            </template>
+          <div v-if="imageMode === 'show'" class="grid grid-cols-6 gap-2 sm:gap-2.5">
+            <button
+              v-for="item in gallery"
+              :key="item.src"
+              type="button"
+              :aria-label="`查看第 ${item.index + 1} 张大图`"
+              class="group overflow-hidden rounded-xl bg-chip"
+              :class="item.cell"
+              @click="lightboxIndex = item.index"
+            >
+              <img :src="imageUrl(item.src, 640)" :srcset="imageSrcset(item.src, [320, 640, 1280])" sizes="(min-width: 1024px) 450px, (min-width: 640px) 50vw, 100vw" alt="" referrerpolicy="no-referrer" loading="lazy" decoding="async" class="sd-tile-img size-full object-cover">
+            </button>
+          </div>
+          <div v-else class="space-y-2">
+            <a v-for="item in gallery" :key="item.src" :href="item.src" target="_blank" rel="noopener noreferrer" class="block truncate rounded-lg border border-line px-3 py-2 text-xs text-muted hover:text-brand-ink">图片链接：{{ item.src }}</a>
           </div>
         </section>
         <section v-if="metricRows.length" class="mt-7 border-t border-line-soft pt-5">
@@ -356,16 +371,22 @@ useSeoMeta({
               <p class="mt-0.5 text-xs text-muted">{{ m.label }}</p>
             </div>
           </div>
-          <details v-if="d.metrics_history.length > 1" class="mt-3">
-            <summary class="cursor-pointer text-xs text-muted hover:text-ink">采集快照历史（{{ d.metrics_history.length }} 次）</summary>
-            <div class="mono mt-2 space-y-1 text-xs text-faint">
-              <p v-for="h in [...d.metrics_history].reverse()" :key="h.captured_at">
-                {{ fmtTime(h.captured_at) }} ·
-                <span v-for="(v, k) in h.metrics" :key="k" class="mr-2">{{ metricLabelMap[k] ?? k }} {{ Number(v).toLocaleString('zh-CN') }}</span>
-              </p>
-            </div>
-          </details>
         </section>
+            <footer class="mt-6 text-[13px] leading-relaxed text-muted">
+              <p class="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span class="tabular-nums">{{ isGitRepo ? '收录于' : '采集于' }} {{ fmtTime(isGitRepo && d.published_at ? d.published_at : d.collected_at) }}</span>
+                <span class="break-all">编号 {{ d.external_id }}</span>
+              </p>
+              <details v-if="d.metrics_history.length > 1" class="group/hist mt-1">
+                <summary class="inline-flex min-h-9 cursor-pointer items-center transition-colors hover:text-ink">互动数据变化（{{ d.metrics_history.length }} 次采集）<ChevronRight :size="15" class="transition-transform group-open/hist:rotate-90" aria-hidden="true" /></summary>
+                <div class="mt-1 space-y-1 tabular-nums">
+                  <p v-for="h in [...d.metrics_history].reverse()" :key="h.captured_at">
+                    {{ fmtTime(h.captured_at) }} ·
+                    <span v-for="(v, k) in h.metrics" :key="k" class="mr-2">{{ metricLabelMap[k] ?? k }} {{ Number(v).toLocaleString('zh-CN') }}</span>
+                  </p>
+                </div>
+              </details>
+            </footer>
           </div>
         </article>
 
@@ -411,33 +432,22 @@ useSeoMeta({
           </ul>
         </section>
 
-        <section v-if="d.event" class="panel p-4 lg:p-5">
-          <h2 class="text-[17px] font-bold text-ink">关联事件</h2>
-          <NuxtLink :to="`/events/${d.event.id}`" class="group mt-2.5 block rounded-xl border border-line p-3 transition-colors hover:bg-chip/50">
-            <p class="text-sm font-medium text-ink transition-colors group-hover:text-brand-ink">{{ d.event.title }}</p>
-            <p class="mt-1.5 flex items-center gap-2 text-xs text-muted">
-              <span class="chip bg-brand-soft text-brand-ink">{{ categoryMeta[d.event.category]?.label ?? d.event.category }}</span>
-              可信度{{ CONFIDENCE_LABEL[d.event.confidence] ?? '中' }}
-            </p>
-          </NuxtLink>
-        </section>
-
-        <section class="panel p-4 lg:p-5">
-          <h2 class="text-[17px] font-bold text-ink">原始出处</h2>
-          <dl class="mt-2.5 divide-y divide-line-soft text-[13px] [&>div]:flex [&>div]:justify-between [&>div]:gap-4 [&>div]:py-2 [&_dd]:min-w-0 [&_dd]:break-all [&_dd]:text-right [&_dd]:text-ink-2 [&_dt]:shrink-0 [&_dt]:text-muted">
-            <div><dt>平台</dt><dd>{{ platformMeta[d.platform as Platform]?.label ?? d.platform }}</dd></div>
-            <div><dt>{{ isGitRepo ? '收录' : '发布' }}</dt><dd class="tabular-nums">{{ d.published_at ? fmtTime(d.published_at) : '时间未知' }}</dd></div>
-            <div v-if="!isGitRepo"><dt>采集</dt><dd class="tabular-nums">{{ fmtTime(d.collected_at) }}</dd></div>
-            <div><dt>编号</dt><dd class="mono text-xs">{{ d.external_id }}</dd></div>
-          </dl>
-        </section>
+        <NuxtLink v-if="d.event" :to="`/events/${d.event.id}`" class="panel sd-press group block px-4 py-3.5 md:p-5">
+          <span class="flex items-center justify-between gap-3 text-[13px] text-muted">
+            <span>所属事件 · {{ categoryMeta[d.event.category]?.label ?? d.event.category }}</span>
+            <ChevronRight :size="16" class="shrink-0 text-faint transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+          </span>
+          <span class="mt-1 block text-[15px] font-semibold leading-snug text-ink transition-colors group-hover:text-brand-ink" :class="hangClass(d.event.title)">{{ d.event.title }}</span>
+          <span class="mt-1 block text-[13px] text-muted">可信度{{ CONFIDENCE_LABEL[d.event.confidence] ?? '中' }} · 查看证据链</span>
+        </NuxtLink>
+        <ReadNext v-if="d.community" :community="d.community" :exclude="[d.id]" :limit="6" />
       </aside>
     </div>
 
     <!-- 图片灯箱（Teleport 至 body 保持页面单根节点并避开局部层叠上下文） -->
     <Teleport to="body">
       <Transition name="sd-lightbox">
-      <div v-if="lightboxUrl" class="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm sm:p-6" @click.self="lightboxIndex = null">
+      <div v-if="lightboxUrl" role="dialog" aria-modal="true" aria-label="图片预览" class="fixed inset-0 z-[70] flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm sm:p-6" @click.self="lightboxIndex = null">
         <button v-if="d.media.length > 1" type="button" aria-label="上一张" class="absolute left-3 top-1/2 grid size-10 -translate-y-1/2 place-items-center rounded-full bg-white/15 text-white backdrop-blur transition-colors hover:bg-white/30 sm:left-6" @click.stop="stepLightbox(-1)">
           <ChevronLeft :size="20" />
         </button>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Bot, Check, Mail, Radar, ScanSearch } from 'lucide-vue-next'
+import { Bot, Check, ChevronRight, GitCompareArrows, Mail, Radar, ScanSearch } from 'lucide-vue-next'
 import type { AccountOverview, CustomQuota, NotificationStatus } from '~/composables/useAccountCenter'
 import { MAX_KEYWORDS } from '~/composables/useAccountCenter'
 import { loginRoute } from '~/utils/safe-redirect'
@@ -33,7 +33,6 @@ interface Channel {
   icon: typeof Mail
   tile: string
   title: string
-  tag?: string
   text: string
   points: string[]
   to: string
@@ -120,62 +119,65 @@ const signedIn = computed(() => loaded.value && !!user.value)
 
 <template>
   <div>
-    <section class="mb-6 flex flex-wrap items-end justify-between gap-4">
-      <div class="wall-heading">
-        <p class="mono mb-1.5 text-xs tracking-wide text-muted">选择接收信号的方式</p>
-        <h1 class="sd-page-title">订阅与通知</h1>
-        <p class="mt-2 max-w-xl text-sm leading-relaxed text-muted">全站内容不登录也能看。想让新动态主动找到你，可以挑一种或几种方式组合使用。</p>
+    <PageHead title="订阅与通知" inline>
+      <NuxtLink v-if="!signedIn" :to="loginRoute('/watch')" class="btn-primary sd-press inline-flex h-10 items-center !rounded-xl px-5">登录 / 注册</NuxtLink>
+      <NuxtLink v-else to="/account" class="panel sd-press inline-flex h-10 items-center gap-1 !rounded-xl px-4 text-sm font-semibold text-ink-2 hover:text-ink">账号中心<ChevronRight :size="16" aria-hidden="true" /></NuxtLink>
+    </PageHead>
+
+    <section aria-labelledby="account-channels">
+      <h2 id="account-channels" class="wall-surface mb-3 w-fit text-[17px] font-bold text-ink">{{ signedIn ? '我的接收方式' : '登录后开启' }}</h2>
+      <div class="grid gap-3 md:grid-cols-2 md:gap-4 3xl:grid-cols-4">
+        <!-- 整张卡片都可点，页面里只留登录一个主按钮 -->
+        <article v-for="channel in channels" :key="channel.key" class="panel sd-press group relative flex flex-col p-4 sm:p-5">
+          <header class="flex items-center gap-3">
+            <span class="grid size-10 shrink-0 place-items-center rounded-xl sm:size-11" :class="channel.tile" aria-hidden="true">
+              <component :is="channel.icon" :size="20" />
+            </span>
+            <h3 class="min-w-0 flex-1 text-[17px] font-bold text-ink">
+              <NuxtLink :to="signedIn ? channel.to : loginRoute(channel.to)" class="transition-colors after:absolute after:inset-0 after:rounded-[inherit] group-hover:text-brand-ink">{{ channel.title }}</NuxtLink>
+            </h3>
+            <ChevronRight :size="18" class="shrink-0 text-faint transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+          </header>
+          <p class="mt-2.5 text-[14px] leading-relaxed text-muted">{{ channel.text }}</p>
+          <ul class="mt-3 space-y-1.5 max-md:hidden">
+            <li v-for="point in channel.points" :key="point" class="flex items-start gap-2 text-[13px] text-ink-2">
+              <Check :size="15" class="mt-0.5 shrink-0 text-ok" aria-hidden="true" />{{ point }}
+            </li>
+          </ul>
+          <footer v-if="signedIn || channel.extra" class="mt-auto flex min-h-9 flex-wrap items-center gap-x-4 gap-y-1 pt-3 text-[13px]">
+            <span v-if="signedIn" class="flex min-w-0 items-center gap-2 text-ink-2">
+              <template v-if="channel.state()">
+                <span class="size-2 shrink-0 rounded-full" :class="DOT[channel.state()!.tone]" aria-hidden="true" />
+                {{ channel.state()!.text }}
+              </template>
+              <template v-else>
+                <span class="size-2 shrink-0 rounded-full bg-line" aria-hidden="true" />
+                <span class="sd-skeleton h-3.5 w-36 rounded" aria-hidden="true" />
+                <span class="sr-only">正在读取当前状态…</span>
+              </template>
+            </span>
+            <NuxtLink v-if="channel.extra" :to="channel.extra.to" class="link relative z-10 inline-flex min-h-9 items-center" :class="{ 'ml-auto': signedIn }">{{ channel.extra.label }}</NuxtLink>
+          </footer>
+        </article>
       </div>
-      <NuxtLink v-if="!signedIn" :to="loginRoute('/watch')" class="btn-primary inline-flex h-10 items-center px-5">登录 / 注册</NuxtLink>
-      <NuxtLink v-else to="/account" class="inline-flex h-10 items-center rounded-full px-4 text-sm text-ink-2 transition-colors hover:bg-chip hover:text-ink">账号中心 →</NuxtLink>
     </section>
 
-    <section class="panel mb-5 flex flex-wrap items-center gap-3 px-5 py-4" aria-label="官方原文修订">
-      <h2 class="mr-auto font-bold text-ink">官方原文修订</h2>
-      <NuxtLink to="/official?community=all&revised=1" class="link text-sm">查看改动对比</NuxtLink>
-      <a href="/rss.xml?community=all&amp;revised_only=true" class="btn-primary px-3 py-2 text-sm">订阅修订 RSS</a>
-    </section>
-    <div class="grid gap-5 md:grid-cols-2">
-      <article v-for="channel in channels" :key="channel.key" class="panel flex flex-col p-5 sm:p-6">
-        <header class="flex items-center gap-3">
-          <span class="grid size-11 shrink-0 place-items-center rounded-xl" :class="channel.tile" aria-hidden="true">
-            <component :is="channel.icon" :size="21" />
-          </span>
-          <h2 class="text-lg font-bold text-ink">{{ channel.title }}</h2>
-          <span v-if="channel.tag" class="rounded bg-chip px-1.5 py-0.5 text-[11px] font-semibold text-muted">{{ channel.tag }}</span>
-        </header>
-        <p class="mt-3 text-sm leading-relaxed text-muted">{{ channel.text }}</p>
-        <ul class="mt-3 space-y-1.5">
-          <li v-for="point in channel.points" :key="point" class="flex items-start gap-2 text-[13px] text-ink-2">
-            <Check :size="15" class="mt-0.5 shrink-0 text-ok" aria-hidden="true" />{{ point }}
-          </li>
-        </ul>
-
-        <div class="mt-auto pt-5">
-          <p v-if="signedIn" class="flex items-center gap-2 rounded-[10px] bg-chip px-3 py-2.5 text-[13px] text-ink-2">
-            <template v-if="channel.state()">
-              <span class="size-2 shrink-0 rounded-full" :class="DOT[channel.state()!.tone]" aria-hidden="true" />
-              {{ channel.state()!.text }}
-            </template>
-            <template v-else>
-              <span class="size-2 shrink-0 rounded-full bg-line" aria-hidden="true" />
-              <span class="sd-skeleton h-3.5 w-36 rounded" aria-hidden="true" />
-              <span class="sr-only">正在读取当前状态…</span>
-            </template>
-          </p>
-          <div class="mt-3 flex items-center gap-4">
-            <NuxtLink :to="signedIn ? channel.to : loginRoute(channel.to)" class="btn-primary inline-flex h-9 items-center px-4">
-              {{ signedIn ? channel.action : '登录后设置' }}
-            </NuxtLink>
-            <NuxtLink v-if="channel.extra" :to="channel.extra.to" class="link text-[13px]">{{ channel.extra.label }}</NuxtLink>
-          </div>
+    <section class="mt-7 md:mt-9" aria-labelledby="open-channels">
+      <h2 id="open-channels" class="wall-surface mb-3 w-fit text-[17px] font-bold text-ink">免登录直接用</h2>
+      <div class="grid items-start gap-3 md:grid-cols-2 md:gap-4">
+        <div class="space-y-3 md:space-y-4">
+          <RssSubscribe />
+          <article class="panel sd-press group relative flex items-center gap-3 p-4 sm:p-5">
+            <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-brand-soft text-brand-ink" aria-hidden="true"><GitCompareArrows :size="19" /></span>
+            <h3 class="min-w-0 flex-1 text-[16px] font-bold text-ink">
+              <NuxtLink to="/official?community=all&revised=1" class="transition-colors after:absolute after:inset-0 after:rounded-[inherit] group-hover:text-brand-ink">官方原文修订对比</NuxtLink>
+            </h3>
+            <a href="/rss.xml?community=all&amp;revised_only=true" class="link relative z-10 inline-flex min-h-10 items-center text-[13px]">RSS</a>
+            <ChevronRight :size="18" class="shrink-0 text-faint transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+          </article>
         </div>
-      </article>
-    </div>
-
-    <div class="mt-5 grid gap-5 md:grid-cols-2">
-      <RssSubscribe />
-      <McpConnect />
-    </div>
+        <McpConnect />
+      </div>
+    </section>
   </div>
 </template>

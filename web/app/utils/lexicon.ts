@@ -407,6 +407,11 @@ export const INTENT_PRESETS: readonly IntentPreset[] = [
 
 export const EDITION_STATUS = { active: '进行中', upcoming: '前瞻预热', archived: '已归档' }
 export const EDITION_HIGHLIGHTS = { update: '更新公告', preview: '版本前瞻', trailer: '版本 PV', events: '活动一览' }
+/** 「开源与更新」里提交类型的读者用语 */
+export const COMMIT_TYPE_LABELS: Record<string, string> = {
+  feat: '新增', fix: '修复', perf: '优化', refactor: '重构', docs: '文档', style: '样式', test: '测试', release: '发布',
+}
+
 export const COLUMN_TOPICS = {
   all: '全部类型', update: '更新维护', preview: '前瞻预告', pool: '卡池', activity: '活动', issue: '问题处理', revision: '原文修订',
 }
