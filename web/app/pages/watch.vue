@@ -81,7 +81,7 @@ const channels: Channel[] = [
     icon: Bot,
     tile: 'bg-ai-soft text-ai-ink',
     title: 'QQ 机器人',
-    text: '给自己的 AstrBot 装上 AniSignal 插件，在群里查活动、兑换码和商品，并按会话推送。',
+    text: '支持 AstrBot、MaiBot 与 DSH 三款插件，在群里查活动、兑换码和商品，并按会话推送。',
     points: ['用账号中心签发的专用 Token 接入', '按会话选择推送的游戏与内容', '群聊、私聊都可用'],
     to: '/account?tab=notify#bot-access',
     action: '管理接入',

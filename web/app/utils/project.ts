@@ -1,15 +1,29 @@
 import { COMMIT_TYPE_LABELS } from './lexicon.ts'
+import { toTimestamp } from './schedule.ts'
 
 export const PROJECT_REPOSITORY = 'tianyin231/AniSignal'
 export const PROJECT_GITHUB_URL = `https://github.com/${PROJECT_REPOSITORY}`
 export const PLUGIN_REPOSITORY = 'tianyin231/AstrBot_Plugin_AniSignal'
+export const MAIBOT_PLUGIN_REPOSITORY = 'tianyin231/MaiBot_Plugin_AniSignal'
+export const DSH_PLUGIN_REPOSITORY = 'tianyin231/DSH_Plugin_AniSignal'
 
-export type ProjectRepositoryKey = 'anisignal' | 'plugin'
+export type ProjectRepositoryKey = 'anisignal' | 'plugin' | 'maibot' | 'dsh'
 
-/** GitHub 暂时读不到时，页面仍按这份清单展示两个仓库的入口。 */
-export const PROJECT_REPOSITORIES: Array<{ key: ProjectRepositoryKey; full_name: string; role: string; short: string; summary: string }> = [
-  { key: 'anisignal', full_name: PROJECT_REPOSITORY, role: '主站与服务端', short: '主站', summary: '网站、采集与推送服务，以及插件源码。' },
-  { key: 'plugin', full_name: PLUGIN_REPOSITORY, role: 'AstrBot 插件', short: '插件', summary: '在 QQ 群聊和私聊接收早报、动态与提醒，从这里安装和更新。' },
+export interface ProjectRepositoryMeta {
+  key: ProjectRepositoryKey
+  full_name: string
+  role: string
+  short: string
+  primary: boolean
+  summary: string
+}
+
+/** GitHub 暂时读不到时，页面仍按这份清单展示主仓库与三款配套插件入口。 */
+export const PROJECT_REPOSITORIES: ProjectRepositoryMeta[] = [
+  { key: 'anisignal', full_name: PROJECT_REPOSITORY, role: '主站与服务端', short: '主站', primary: true, summary: '网站、采集引擎、事件追溯、活动日历与多通道推送服务，以及全部插件源码。' },
+  { key: 'plugin', full_name: PLUGIN_REPOSITORY, role: 'AstrBot 插件', short: 'AstrBot', primary: false, summary: '面向 AstrBot 的 QQ 机器人插件，支持早报卡片与按会话订阅。' },
+  { key: 'maibot', full_name: MAIBOT_PLUGIN_REPOSITORY, role: 'MaiBot 插件', short: 'MaiBot', primary: false, summary: '面向 MaiBot 的 QQ 机器人插件，内置 WebUI 配置与图文情报推送。' },
+  { key: 'dsh', full_name: DSH_PLUGIN_REPOSITORY, role: 'DSH 插件', short: 'DSH', primary: false, summary: '面向 DeepSeek Harness 的插件，支持群聊与私聊查询和定时提醒。' },
 ]
 
 export interface ProjectAuthor {
@@ -37,7 +51,7 @@ export interface ProjectRepository {
   default_branch: string | null
   stars: number | null
   forks: number | null
-  /** 插件仓库读自 metadata.yaml；主仓库为 null，版本看 release。 */
+  /** 插件仓库读自清单文件（metadata.yaml / _manifest.json / package.json）；主仓库为 null，版本看 release。 */
   version: string | null
   release: { name: string; tag: string; url: string; published_at: string; body: string | null } | null
   commits: ProjectCommit[]
@@ -49,6 +63,27 @@ export interface ProjectOverview {
   contributors_has_more: boolean
   fetched_at: string | null
   stale: boolean
+}
+
+/**
+ * 汇总更新流：查看全部时以主仓库为主体、每个插件最多混排最新 2 条（防三款插件同步发版刷屏）；
+ * 切换到单个仓库时完整展示该仓库的最近提交。
+ */
+export function selectProjectCommits<R extends { key: ProjectRepositoryKey; primary?: boolean; commits: ProjectCommit[] }>(
+  repositories: R[],
+  filter: 'all' | ProjectRepositoryKey,
+  limit = 15,
+  maxPerPluginInAll = 2,
+): Array<ProjectCommit & { repo: R }> {
+  const target = filter === 'all' ? repositories : repositories.filter(repo => repo.key === filter)
+  return target
+    .flatMap((repo) => {
+      const sorted = [...repo.commits].sort((a, b) => toTimestamp(b.committed_at) - toTimestamp(a.committed_at))
+      const capped = filter === 'all' && !repo.primary && repo.key !== 'anisignal' ? sorted.slice(0, maxPerPluginInAll) : sorted
+      return capped.map(commit => ({ ...commit, repo }))
+    })
+    .sort((a, b) => toTimestamp(b.committed_at) - toTimestamp(a.committed_at))
+    .slice(0, limit)
 }
 
 /** 把「fix(web): 标题」拆成读者看得懂的类型与标题；不符合约定写法的原样返回。 */

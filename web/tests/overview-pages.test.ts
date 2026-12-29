@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseCommitTitle, plainNotes } from '../app/utils/project.ts'
+import { parseCommitTitle, plainNotes, selectProjectCommits, type ProjectCommit } from '../app/utils/project.ts'
 import { sourceHealth } from '../app/utils/source-health.ts'
 import type { PublicSource } from '../app/composables/usePublicApi'
 
@@ -20,6 +20,23 @@ test('提交标题拆成类型与正文，不合约定的原样保留', () => {
 test('发布说明去掉 Markdown 标记，保留文字与换行', () => {
   assert.equal(plainNotes('## 主要更新\r\n\r\n\r\n- **网页监测**：新增 `page_watch`，见 [说明](https://example.com/a)'), '主要更新\n\n· 网页监测：新增 page_watch，见 说明')
   assert.equal(plainNotes('2 * 3 * 4 与 a_b_c 不受影响'), '2 * 3 * 4 与 a_b_c 不受影响')
+})
+
+test('开源更新流在全部视图限制单个插件条数防刷屏，切到单仓后展示完整记录', () => {
+  const mk = (sha: string, day: number): ProjectCommit => ({
+    sha, url: `https://github.com/x/y/commit/${sha}`, title: `fix: ${sha}`, body: null,
+    committed_at: `2026-12-${String(day).padStart(2, '0')}T10:00:00Z`,
+    author: { name: 'dev', url: null, avatar_url: null },
+  })
+  const repos = [
+    { key: 'anisignal' as const, primary: true, commits: [mk('m1', 10), mk('m2', 9), mk('m3', 8)] },
+    { key: 'plugin' as const, primary: false, commits: [mk('p1', 20), mk('p2', 19), mk('p3', 18), mk('p4', 17)] },
+    { key: 'maibot' as const, primary: false, commits: [mk('b1', 16), mk('b2', 15), mk('b3', 14)] },
+  ]
+  const all = selectProjectCommits(repos, 'all', 15, 2)
+  assert.deepEqual(all.map(c => c.sha), ['p1', 'p2', 'b1', 'b2', 'm1', 'm2', 'm3'])
+  const onlyPlugin = selectProjectCommits(repos, 'plugin', 15, 2)
+  assert.deepEqual(onlyPlugin.map(c => c.sha), ['p1', 'p2', 'p3', 'p4'])
 })
 
 test('来源健康：异常按失败次数排前，停用的不算异常也不计入正常', () => {

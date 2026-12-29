@@ -1,10 +1,11 @@
 """项目公开资料：匿名读取 GitHub，短期缓存，页面访问不涉及更新部署。
 
-项目由两个公开仓库组成：主仓库（主站与服务端）和单独发布的 AstrBot 插件仓库。
-贡献者与正式发布只读主仓库；插件仓库由主仓库同步发版，读取其提交和 metadata.yaml 中的版本号。
+项目由一个主仓库（主站与服务端）和三个配套机器人插件仓库（AstrBot / MaiBot / DSH）组成。
+贡献者与正式发布只读主仓库；插件仓库读取其提交和清单文件（metadata.yaml / _manifest.json / package.json）中的版本号。
 """
 
 import asyncio
+import json
 import re
 import time
 from datetime import timezone
@@ -15,16 +16,21 @@ from app.clock import utcnow
 
 REPOSITORIES = (
     {"key": "anisignal", "full_name": "tianyin231/AniSignal", "role": "主站与服务端",
-     "contributors": True, "releases": True, "version_file": None},
+     "contributors": True, "releases": True, "version_file": None, "commits_limit": 12},
     {"key": "plugin", "full_name": "tianyin231/AstrBot_Plugin_AniSignal", "role": "AstrBot 插件",
-     "contributors": False, "releases": False, "version_file": "metadata.yaml"},
+     "contributors": False, "releases": False, "version_file": "metadata.yaml", "commits_limit": 8},
+    {"key": "maibot", "full_name": "tianyin231/MaiBot_Plugin_AniSignal", "role": "MaiBot 插件",
+     "contributors": False, "releases": False, "version_file": "_manifest.json", "commits_limit": 8},
+    {"key": "dsh", "full_name": "tianyin231/DSH_Plugin_AniSignal", "role": "DSH 插件",
+     "contributors": False, "releases": False, "version_file": "package.json", "commits_limit": 8},
 )
 API_ROOT = "https://api.github.com/repos/"
 RAW_ROOT = "https://raw.githubusercontent.com/"
 COMMITS_PER_REPOSITORY = 12
 CACHE_SECONDS = 15 * 60
 RETRY_SECONDS = 5 * 60
-_VERSION = re.compile(r"^version:\s*[\"']?v?(\d+(?:\.\d+)*)", re.MULTILINE)
+_VERSION_YAML = re.compile(r"^version:\s*[\"']?v?(\d+(?:\.\d+)*)", re.MULTILINE)
+_VERSION_VALUE = re.compile(r"^v?(\d+(?:\.\d+)*)$")
 _cache: dict | None = None
 _expires_at = 0.0
 _lock = asyncio.Lock()
@@ -57,10 +63,20 @@ async def _get_text(client, url):
     return response.text, False
 
 
+def _parse_version(text: str, filename: str) -> str | None:
+    if filename.endswith(".json"):
+        parsed = json.loads(text)
+        raw = str(parsed.get("version") or "").strip() if isinstance(parsed, dict) else ""
+        match = _VERSION_VALUE.fullmatch(raw)
+        return f"v{match[1]}" if match else None
+    match = _VERSION_YAML.search(text)
+    return f"v{match[1]}" if match else None
+
+
 def _requests(client, repo):
     api = API_ROOT + repo["full_name"]
     yield "repository", _get(client, api)
-    yield "commits", _get(client, api + "/commits", {"per_page": COMMITS_PER_REPOSITORY})
+    yield "commits", _get(client, api + "/commits", {"per_page": repo.get("commits_limit", COMMITS_PER_REPOSITORY)})
     if repo["contributors"]:
         yield "contributors", _get(client, api + "/contributors", {"per_page": 100})
     if repo["releases"]:
@@ -96,10 +112,10 @@ def _apply(data: dict, target: dict, repo: dict, section: str, value, has_more: 
             "url": release["html_url"], "published_at": release["published_at"],
             "body": release.get("body") or None} if release else None)
     else:
-        match = _VERSION.search(value)
-        if not match:
+        version = _parse_version(value, repo["version_file"])
+        if not version:
             raise ValueError(f"{repo['full_name']} 的 {repo['version_file']} 没有版本号")
-        target["version"] = "v" + match[1]
+        target["version"] = version
 
 
 async def project_overview() -> dict:

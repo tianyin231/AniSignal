@@ -2,9 +2,19 @@
 import { ArrowUpRight, Bot, ChevronDown, GitBranch, GitFork, MessageSquare, Star } from 'lucide-vue-next'
 import { fmtTime } from '~/utils/admin-types'
 import { relativeTime, toTimestamp } from '~/utils/schedule'
-import { parseCommitTitle, plainNotes, PROJECT_GITHUB_URL, PROJECT_REPOSITORIES, type ProjectOverview, type ProjectRepository, type ProjectRepositoryKey } from '~/utils/project'
+import {
+  parseCommitTitle,
+  plainNotes,
+  PROJECT_GITHUB_URL,
+  PROJECT_REPOSITORIES,
+  selectProjectCommits,
+  type ProjectOverview,
+  type ProjectRepository,
+  type ProjectRepositoryKey,
+  type ProjectRepositoryMeta,
+} from '~/utils/project'
 
-useSeoMeta({ title: '开源与更新 · AniSignal', description: '查看 AniSignal 主仓库与 AstrBot 插件仓库的最近更新和贡献者。' })
+useSeoMeta({ title: '开源与更新 · AniSignal', description: '查看 AniSignal 主仓库及 AstrBot / MaiBot / DSH 插件仓库的最近更新和贡献者。' })
 
 const { api } = usePublicApi()
 const { data, status, error } = await useLazyAsyncData('project-github',
@@ -12,30 +22,31 @@ const { data, status, error } = await useLazyAsyncData('project-github',
 )
 const now = useState('project-reference-time', () => Date.now())
 
-// 主仓库沿用品牌蓝，插件仓库用 AI 青，时间线里一眼分清来自哪个仓库。
+// 主仓库沿用品牌蓝，三款机器人插件各自独立语义色，时间线里一眼分清归属。
 const TONES: Record<ProjectRepositoryKey, { dot: string; soft: string }> = {
   anisignal: { dot: 'bg-brand', soft: 'bg-brand-soft text-brand-ink' },
   plugin: { dot: 'bg-ai', soft: 'bg-ai-soft text-ai-ink' },
+  maibot: { dot: 'bg-hsr', soft: 'bg-hsr-soft text-hsr-ink' },
+  dsh: { dot: 'bg-arknights', soft: 'bg-arknights-soft text-arknights-ink' },
 }
 const typeTone = (type: string) => (type === 'feat' ? 'bg-brand-soft text-brand-ink' : type === 'release' ? 'bg-ok/10 text-ok' : 'bg-chip text-ink-2')
 
-type RepositoryView = ProjectRepository & { short: string; summary: string }
+type RepositoryView = ProjectRepository & ProjectRepositoryMeta
 const repositories = computed<RepositoryView[]>(() => PROJECT_REPOSITORIES.map(base => ({
   name: base.full_name.split('/')[1] ?? base.full_name, url: `https://github.com/${base.full_name}`, description: null,
   default_branch: null, stars: null, forks: null, version: null, release: null, commits: [],
   ...base, ...data.value?.repositories?.find(repo => repo.key === base.key),
 })))
 const mainRepository = computed(() => repositories.value[0]!)
+const pluginRepositories = computed(() => repositories.value.filter(repo => !repo.primary))
 const contributors = computed(() => data.value?.contributors ?? [])
 
 const filter = ref<'all' | ProjectRepositoryKey>('all')
 const filters = computed(() => [{ key: 'all' as const, label: '全部' },
   ...repositories.value.map(repo => ({ key: repo.key, label: repo.short }))])
-const shownRepositories = computed(() => repositories.value.filter(repo => filter.value === 'all' || repo.key === filter.value))
-const timeline = computed(() => shownRepositories.value
-  .flatMap(repo => repo.commits.map(commit => ({ ...commit, ...parseCommitTitle(commit.title), repo, at: fmtTime(commit.committed_at) })))
-  .sort((a, b) => toTimestamp(b.committed_at) - toTimestamp(a.committed_at))
-  .slice(0, 15))
+const activeRepository = computed(() => repositories.value.find(repo => repo.key === filter.value) ?? null)
+const timeline = computed(() => selectProjectCommits(repositories.value, filter.value, 15, 2)
+  .map(commit => ({ ...commit, ...parseCommitTitle(commit.title), at: fmtTime(commit.committed_at) })))
 // 同一天的更新归到一起，日期只写一次
 const days = computed(() => {
   const groups = new Map<string, typeof timeline.value>()
@@ -61,34 +72,66 @@ const avatarFailed = (url: string) => { if (!failedAvatars.value.includes(url)) 
   <div>
     <PageHead title="开源与更新" />
 
-    <!-- 两个仓库：整块可点，直达 GitHub -->
-    <section class="panel grid divide-line-soft overflow-hidden max-md:divide-y md:grid-cols-2 md:divide-x" aria-label="开源仓库">
+    <!-- 一主三从：主仓库通栏置顶，三款配套机器人插件在下方生态带三列铺开 -->
+    <section class="panel overflow-hidden" aria-label="开源仓库">
       <a
-        v-for="repo in repositories"
-        :key="repo.key"
-        :href="repo.url"
+        :href="mainRepository.url"
         target="_blank"
         rel="noopener noreferrer"
-        class="group flex min-w-0 items-start gap-3.5 p-4 transition-colors hover:bg-chip/50 sm:p-5"
+        class="group flex min-w-0 items-start gap-4 p-5 transition-colors hover:bg-chip/45 sm:items-center sm:p-6"
       >
-        <span class="grid size-11 shrink-0 place-items-center rounded-xl" :class="TONES[repo.key].soft" aria-hidden="true">
-          <GitHubMark v-if="repo.key === 'anisignal'" :size="21" />
-          <Bot v-else :size="21" />
+        <span class="grid size-12 shrink-0 place-items-center rounded-2xl sm:size-14" :class="TONES.anisignal.soft" aria-hidden="true">
+          <GitHubMark :size="26" />
         </span>
         <span class="min-w-0 flex-1">
-          <span class="flex items-center gap-2">
-            <strong class="truncate text-[17px] font-bold text-ink transition-colors group-hover:text-brand-ink">{{ repo.role }}</strong>
-            <span v-if="versionOf(repo)" class="chip num shrink-0 bg-chip text-ink-2">{{ versionOf(repo) }}</span>
+          <span class="flex flex-wrap items-center gap-2">
+            <strong class="text-[19px] font-bold leading-snug text-ink transition-colors group-hover:text-brand-ink sm:text-[21px]">{{ mainRepository.role }}</strong>
+            <span class="chip shrink-0 bg-brand-soft font-semibold text-brand-ink">主仓库</span>
+            <span v-if="versionOf(mainRepository)" class="chip num shrink-0 bg-chip text-ink-2">{{ versionOf(mainRepository) }}</span>
           </span>
-          <span class="mt-1 line-clamp-2 text-[13px] leading-relaxed text-muted">{{ repo.description || repo.summary }}</span>
-          <span class="mt-2 flex items-center gap-4 text-[13px] text-muted">
-            <span class="inline-flex items-center gap-1"><Star :size="14" aria-hidden="true" /><span class="sr-only">Star </span><span class="num">{{ count(repo.stars) }}</span></span>
-            <span class="inline-flex items-center gap-1"><GitFork :size="14" aria-hidden="true" /><span class="sr-only">Fork </span><span class="num">{{ count(repo.forks) }}</span></span>
-            <time v-if="repo.commits[0]" :datetime="repo.commits[0].committed_at">{{ ago(repo.commits[0].committed_at) }}更新</time>
+          <span class="mt-1.5 block max-w-3xl text-[14px] leading-relaxed text-muted">{{ mainRepository.description || mainRepository.summary }}</span>
+          <span class="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-1 text-[13px] text-muted">
+            <span class="mono text-faint">{{ mainRepository.full_name }}</span>
+            <span class="inline-flex items-center gap-1"><Star :size="14" aria-hidden="true" /><span class="sr-only">Star </span><span class="num font-semibold text-ink-2">{{ count(mainRepository.stars) }}</span></span>
+            <span class="inline-flex items-center gap-1"><GitFork :size="14" aria-hidden="true" /><span class="sr-only">Fork </span><span class="num font-semibold text-ink-2">{{ count(mainRepository.forks) }}</span></span>
+            <time v-if="mainRepository.commits[0]" :datetime="mainRepository.commits[0].committed_at">{{ ago(mainRepository.commits[0].committed_at) }}更新</time>
           </span>
         </span>
-        <ArrowUpRight :size="17" class="mt-1 shrink-0 text-faint transition-colors group-hover:text-brand-ink" aria-hidden="true" />
+        <span class="hidden shrink-0 items-center gap-1 rounded-xl border border-line bg-card px-3.5 py-2 text-[13px] font-semibold text-ink-2 transition-colors group-hover:border-brand/40 group-hover:text-brand-ink sm:inline-flex">
+          访问仓库<ArrowUpRight :size="15" aria-hidden="true" />
+        </span>
+        <ArrowUpRight :size="18" class="mt-1 shrink-0 text-faint sm:hidden" aria-hidden="true" />
       </a>
+
+      <div class="border-t border-line-soft bg-canvas/35 dark:bg-white/[0.02]">
+        <p class="px-5 pt-3 text-xs font-semibold text-muted sm:px-6">配套机器人插件</p>
+        <div class="grid divide-line-soft max-md:divide-y md:grid-cols-3 md:divide-x">
+          <a
+            v-for="repo in pluginRepositories"
+            :key="repo.key"
+            :href="repo.url"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="group flex min-w-0 items-start gap-3 px-5 py-3.5 transition-colors hover:bg-chip/50 sm:px-6"
+          >
+            <span class="mt-0.5 grid size-8 shrink-0 place-items-center rounded-xl" :class="TONES[repo.key].soft" aria-hidden="true">
+              <Bot :size="16" />
+            </span>
+            <span class="min-w-0 flex-1">
+              <span class="flex items-center gap-1.5">
+                <strong class="truncate text-[15px] font-semibold text-ink transition-colors group-hover:text-brand-ink">{{ repo.role }}</strong>
+                <span v-if="versionOf(repo)" class="chip num shrink-0 bg-chip text-ink-2">{{ versionOf(repo) }}</span>
+              </span>
+              <span class="mt-1 line-clamp-2 text-[12.5px] leading-relaxed text-muted">{{ repo.summary }}</span>
+              <span class="mt-2 flex items-center gap-3 text-[12px] text-faint">
+                <span class="inline-flex items-center gap-1"><Star :size="12" aria-hidden="true" /><span class="sr-only">Star </span><span class="num">{{ count(repo.stars) }}</span></span>
+                <time v-if="repo.commits[0]" :datetime="repo.commits[0].committed_at">{{ ago(repo.commits[0].committed_at) }}更新</time>
+              </span>
+            </span>
+            <ArrowUpRight :size="15" class="mt-1 shrink-0 text-faint transition-colors group-hover:text-brand-ink" aria-hidden="true" />
+          </a>
+        </div>
+      </div>
     </section>
 
     <p v-if="error || data?.stale" role="status" class="panel mt-4 border-warn/35 bg-warn/10 px-4 py-3 text-sm text-ink-2">
@@ -97,7 +140,7 @@ const avatarFailed = (url: string) => { if (!failedAvatars.value.includes(url)) 
 
     <div class="sd-detail mt-4 md:mt-6">
       <section class="panel overflow-hidden" aria-labelledby="updates-title" :aria-busy="status === 'pending'">
-        <header class="flex items-center justify-between gap-3 border-b border-line px-4 py-2.5 sm:px-6 sm:py-3.5">
+        <header class="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-2.5 sm:px-6 sm:py-3.5">
           <h2 id="updates-title" class="text-[17px] font-bold text-ink">最近更新</h2>
           <SegTabs v-model="filter" :options="filters" label="按仓库筛选" />
         </header>
@@ -113,13 +156,13 @@ const avatarFailed = (url: string) => { if (!failedAvatars.value.includes(url)) 
               <span class="text-muted">{{ ago(group.commits[0]!.committed_at) }}</span>
             </h3>
             <ol>
-              <li v-for="commit in group.commits" :key="commit.sha">
+              <li v-for="commit in group.commits" :key="`${commit.repo.key}-${commit.sha}`">
                 <component
                   :is="commit.body ? 'button' : 'a'"
-                  v-bind="commit.body ? { type: 'button', 'aria-expanded': opened.includes(commit.sha) } : { href: commit.url, target: '_blank', rel: 'noopener noreferrer' }"
+                  v-bind="commit.body ? { type: 'button', 'aria-expanded': opened.includes(`${commit.repo.key}-${commit.sha}`) } : { href: commit.url, target: '_blank', rel: 'noopener noreferrer' }"
                   class="group flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-chip/50 sm:px-6 sm:py-3"
                   :title="commit.title"
-                  @click="commit.body && toggle(commit.sha)"
+                  @click="commit.body && toggle(`${commit.repo.key}-${commit.sha}`)"
                 >
                   <!-- 手机两行：标题在上，类型与来源在下；平板以上并成一行 -->
                   <span class="min-w-0 flex-1 sm:flex sm:items-center sm:gap-3">
@@ -130,10 +173,10 @@ const avatarFailed = (url: string) => { if (!failedAvatars.value.includes(url)) 
                       <time class="num shrink-0 tabular-nums sm:order-4" :datetime="commit.committed_at">{{ commit.at.slice(11) }}</time>
                     </span>
                   </span>
-                  <ChevronDown v-if="commit.body" :size="17" class="shrink-0 text-faint transition-transform duration-300" :class="{ 'rotate-180': opened.includes(commit.sha) }" aria-hidden="true" />
+                  <ChevronDown v-if="commit.body" :size="17" class="shrink-0 text-faint transition-transform duration-300" :class="{ 'rotate-180': opened.includes(`${commit.repo.key}-${commit.sha}`) }" aria-hidden="true" />
                   <ArrowUpRight v-else :size="17" class="shrink-0 text-faint" aria-hidden="true" />
                 </component>
-                <SmoothCollapse v-if="commit.body" :open="opened.includes(commit.sha)">
+                <SmoothCollapse v-if="commit.body" :open="opened.includes(`${commit.repo.key}-${commit.sha}`)">
                   <div class="px-4 pb-4 pt-1 sm:px-6">
                     <pre class="whitespace-pre-wrap rounded-xl bg-chip/60 p-4 font-sans text-[14px] leading-relaxed text-ink-2 [overflow-wrap:anywhere]">{{ commit.body }}</pre>
                     <p class="mt-2 flex flex-wrap items-center gap-x-4 text-[13px] text-muted">
@@ -150,10 +193,33 @@ const avatarFailed = (url: string) => { if (!failedAvatars.value.includes(url)) 
           </section>
         </div>
         <p v-else class="px-5 py-12 text-center text-sm text-muted">暂时没有可展示的提交记录。</p>
-        <footer class="flex border-t border-line divide-x divide-line-soft">
-          <a v-for="repo in shownRepositories" :key="repo.key" :href="commitsUrl(repo)" target="_blank" rel="noopener noreferrer" class="flex min-h-12 flex-1 items-center justify-center gap-1.5 px-3 text-[13px] text-muted transition-colors hover:bg-chip/50 hover:text-ink">
-            {{ repo.short }}全部记录<ArrowUpRight :size="14" class="shrink-0" aria-hidden="true" />
+        <footer class="border-t border-line">
+          <a
+            v-if="activeRepository"
+            :href="commitsUrl(activeRepository)"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="flex min-h-12 items-center justify-center gap-1.5 px-4 text-[13px] font-medium text-ink-2 transition-colors hover:bg-chip/50 hover:text-brand-ink"
+          >
+            查看 {{ activeRepository.role }} 全部记录<ArrowUpRight :size="14" class="shrink-0" aria-hidden="true" />
           </a>
+          <div v-else class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 text-[13px] sm:px-6">
+            <a :href="commitsUrl(mainRepository)" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-9 items-center gap-1.5 font-semibold text-ink-2 transition-colors hover:text-brand-ink">
+              主仓库全部提交<ArrowUpRight :size="14" class="shrink-0" aria-hidden="true" />
+            </a>
+            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted">
+              <a
+                v-for="repo in pluginRepositories"
+                :key="repo.key"
+                :href="commitsUrl(repo)"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex min-h-9 items-center gap-1 transition-colors hover:text-ink"
+              >
+                <span class="size-1.5 rounded-full" :class="TONES[repo.key].dot" aria-hidden="true" />{{ repo.short }}<ArrowUpRight :size="12" class="shrink-0 text-faint" aria-hidden="true" />
+              </a>
+            </div>
+          </div>
         </footer>
       </section>
 
