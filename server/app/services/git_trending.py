@@ -368,6 +368,24 @@ async def get_trending_editions_view(
         for raw, ver in release_rows
     ]
 
+    # 过滤已下架或仅原文可见的仓库条目，避免与详情页 404 及 AI 解读产生可见性泄漏。
+    if current is not None and current.get("entries"):
+        entry_ids = [int(entry["raw_content_id"]) for entry in current["entries"] if entry.get("raw_content_id")]
+        visible_ids = (
+            set(
+                await session.scalars(
+                    select(RawContent.id).where(RawContent.id.in_(entry_ids), RawContent.visible)
+                )
+            )
+            if entry_ids
+            else set()
+        )
+        current["entries"] = [
+            entry
+            for entry in current["entries"]
+            if not entry.get("raw_content_id") or int(entry["raw_content_id"]) in visible_ids
+        ]
+
     # 批量附加 AI 中文解读（ContentBrief），一次主键查询完成
     from app.services.content_brief import load_briefs_map
 

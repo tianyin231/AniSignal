@@ -576,8 +576,10 @@ async def _distribute(
         feed.page_cursor = incoming[-1][0].external_id
     for _n, ext_id, values in pending_new:
         session.add(CustomFeedItem(feed_id=feed.id, external_id=ext_id, **values))
-    feed.last_collected_at = utcnow()
-    feed.next_run_at = feed.last_collected_at + timedelta(minutes=feed.interval_minutes)
+    now = utcnow()
+    if feed.kind != PAGE_WATCH_KIND or incoming or feed.page_cursor is not None:
+        feed.last_collected_at = now
+    feed.next_run_at = now + timedelta(minutes=feed.interval_minutes)
     await session.commit()
     return len(pending_new), sum(values.get("notify_eligible", True) for _, _, values in pending_new)
 

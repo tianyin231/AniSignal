@@ -2,7 +2,7 @@
 
 from itertools import batched
 
-from sqlalchemy import bindparam, select
+from sqlalchemy import bindparam, inspect, select
 from sqlalchemy.orm.attributes import set_committed_value
 
 from app.models import ContentVersion, RawContent
@@ -33,9 +33,24 @@ def rebuild_revision_index(connection, content_ids):
 
 
 def sync_revision_index(session, _flush_context):
-    # 单版本内容占绝大多数，沿用零值，避免为每条新增内容再做查询。
-    ids = {v.raw_content_id for v in session.new if isinstance(v, ContentVersion) and v.version > 1}
-    ids.update(v.raw_content_id for v in session.deleted if isinstance(v, ContentVersion))
+    # 单版本内容占绝大多数，新增首版沿用零值；删除、孤儿移除与版本变更均同步重算。
+    ids: set[int] = set()
+    for v in session.new:
+        if isinstance(v, ContentVersion) and v.version > 1 and v.raw_content_id is not None:
+            ids.add(v.raw_content_id)
+    for group in (session.deleted, session.dirty):
+        for v in group:
+            if not isinstance(v, ContentVersion):
+                continue
+            if v.raw_content_id is not None:
+                ids.add(v.raw_content_id)
+            else:
+                for prev in inspect(v).attrs.raw_content_id.history.deleted:
+                    if prev is not None:
+                        ids.add(prev)
+    ids.difference_update(
+        item.id for item in session.deleted if isinstance(item, RawContent) and item.id is not None
+    )
     refresh_revision_index(session, ids)
 
 

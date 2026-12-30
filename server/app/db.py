@@ -22,10 +22,17 @@ def _sync_versions(session, context):
     track_visibility_changes(session)
     track_topic_changes(session)
     # 只读入口和迁移无需加载正文、媒体和解析服务。
-    if session.new or session.deleted:
-        from app.services.revision_index import sync_revision_index
+    if session.new or session.deleted or session.dirty:
+        from app.models.content import ContentVersion
 
-        sync_revision_index(session, context)
+        if any(
+            isinstance(item, ContentVersion)
+            for group in (session.new, session.deleted, session.dirty)
+            for item in group
+        ):
+            from app.services.revision_index import sync_revision_index
+
+            sync_revision_index(session, context)
 
 
 @event.listens_for(Session, "after_flush_postexec")

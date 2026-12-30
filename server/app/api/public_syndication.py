@@ -211,7 +211,7 @@ async def personal_rss_feed(
     from app.services import settings as settings_service
     from app.services.classify import HIDDEN_CATEGORIES
     from app.services.feed_preferences import preference_conditions
-    from app.services.hidden_communities import account_blocks
+    from app.services.hidden_communities import BLOCKABLE_PLATFORMS, account_blocks
 
     cleaned_token = token.strip()
     if not cleaned_token or len(cleaned_token) > 64:
@@ -281,9 +281,8 @@ async def personal_rss_feed(
         ]
 
         def allowed(ev):
-            meta = COMMUNITIES.get(ev["community"])
-            domain = meta.domain if meta else "game"
-            return ev["platform"] not in hidden_platforms and f"{domain}:{ev['platform']}" not in blocks.platforms
+            scope = ev["community"] if ev["community"] in BLOCKABLE_PLATFORMS else "game"
+            return ev["platform"] not in hidden_platforms and ev["platform"] not in blocks.raw_platforms(scope)
 
         rev_events, _ = await load_official_revision_events(
             session, communities=allowed_comms, exclude_keywords=prefs.get("exclude_keywords") or None,

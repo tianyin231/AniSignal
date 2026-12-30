@@ -20,12 +20,13 @@ async def candidates(session, target, keywords, start_at, end_at, *, collected_a
         feeds = public_feed_query().where(CustomFeed.platform == preset["platform"],
             CustomFeed.kind == preset["kind"], CustomFeed.target_value == preset["target_value"])
         for feed in await session.scalars(feeds):
-            selected.append((feed, {"preset": key, "feed_id": feed.id}, preset["name"], "official"))
+            selected.append((feed, {"preset": key, "feed_id": feed.id}, preset["name"], "official", False))
     if ids := target.config.get("custom_feed_ids", []):
         user = await client_user(session, target.client_id)
         for feed in await session.scalars(accessible_feeds(user.id if user else None).where(CustomFeed.id.in_(ids))):
-            selected.append((feed, {"feed_id": feed.id}, feed.name, "community"))
-    for feed, info, name, identity in selected:
+            is_other_user = user is not None and feed.user_id is not None and feed.user_id != user.id
+            selected.append((feed, {"feed_id": feed.id}, feed.name, "community", is_other_user))
+    for feed, info, name, identity, is_other_user in selected:
         published = func.coalesce(CustomFeedItem.published_at, CustomFeedItem.collected_at) if all_matches else CustomFeedItem.published_at
         query = select(CustomFeedItem, CustomSourceItem.normalized).outerjoin(CustomSourceItem, and_(
             CustomSourceItem.source_id == feed.source_id,
@@ -33,7 +34,11 @@ async def candidates(session, target, keywords, start_at, end_at, *, collected_a
             CustomFeedItem.feed_id == feed.id, published >= start_at,
             published < end_at if all_matches else published <= end_at)
         if alerts_only:
-            query = query.where(CustomFeedItem.notify_eligible.is_(True))
+            if feed.kind == "page_watch" and is_other_user:
+                # 不向其他登录用户暴露创建者的私有关键词提醒规则，仅跳过初始基线快照。
+                query = query.where(~CustomFeedItem.external_id.like("pw:%:init:%"))
+            else:
+                query = query.where(CustomFeedItem.notify_eligible.is_(True))
         if collected_after:
             query = query.where(CustomFeedItem.collected_at > collected_after)
         query = query.order_by(published.desc(), CustomFeedItem.id.desc())

@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from itertools import batched
+from types import SimpleNamespace
 
 from sqlalchemy import select, tuple_
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -679,9 +680,10 @@ def _add_version(
     community: str | None = None,
     *,
     source_json: dict | None = None,
+    reset_news_visibility: bool = True,
 ) -> None:
     scope = community or content.community
-    if get_community(scope).domain == "news":
+    if reset_news_visibility and get_community(scope).domain == "news":
         from app.services.news_profiles import get_news_profile
 
         # 只允许结构化来源以原文模式展示待审内容。改稿不能让先前撤下的内容自动再公开。
@@ -806,12 +808,21 @@ async def reparse_contents(
         query = query.where(RawContent.content_type == content_type)
     if content_ids is not None:
         query = query.where(RawContent.id.in_(content_ids))
-    rules = await load_rules(session)
+    rules = [
+        SimpleNamespace(
+            platform=rule.platform,
+            community=rule.community,
+            pattern=rule.pattern,
+            category=rule.category,
+        )
+        for rule in await load_rules(session)
+    ]
     checked = updated = failed = cursor = 0
     while True:
         rows = (await session.execute(query.where(RawContent.id > cursor).limit(128))).all()
         if not rows:
             break
+        batch_updated = False
         for content, latest in rows:
             try:
                 replay = _replay_input(content, latest)
@@ -829,13 +840,18 @@ async def reparse_contents(
             fingerprint = content_fingerprint(normalized) if payload is not None else content.content_hash
             if latest and fingerprint == content.content_hash and latest.category == category:
                 continue
-            _add_version(session, content, (latest.version if latest else 0) + 1, normalized, parser_version, rules,
-                         source_json=payload)
+            content_changed = payload is not None and (latest is None or fingerprint != content.content_hash)
+            _add_version(
+                session, content, (latest.version if latest else 0) + 1, normalized, parser_version, rules,
+                source_json=payload, reset_news_visibility=content_changed,
+            )
             content.content_hash = fingerprint
             updated += 1
+            batch_updated = True
         cursor = rows[-1][0].id
-        await session.flush()
+        if batch_updated:
+            await session.commit()
+        session.expunge_all()
         if len(rows) < 128:
             break
-    await session.commit()
     return {"checked": checked, "updated": updated, "failed": failed}

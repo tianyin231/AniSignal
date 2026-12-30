@@ -23,16 +23,19 @@ def track_topic_changes(session):
     for action, changes in (("new", session.new), ("changed", session.dirty), ("deleted", session.deleted)):
         for item in changes:
             if isinstance(item, ContentBrief):
-                ids.add(item.raw_content_id)
+                if item.raw_content_id is not None:
+                    ids.add(item.raw_content_id)
             elif isinstance(item, ContentVersion):
                 # 绝大部分首版没有话题，不增加读写。
                 if action == "new" and item.version == 1:
                     extra = (item.normalized_json or {}).get("extra")
                     if not isinstance(extra, dict) or not extra.get("topics"):
                         continue
-                ids.add(item.raw_content_id)
+                if item.raw_content_id is not None:
+                    ids.add(item.raw_content_id)
             elif action == "deleted" and isinstance(item, RawContent):
-                ids.add(item.id)
+                if item.id is not None:
+                    ids.add(item.id)
     session.info["changed_topics"] = ids
 
 
@@ -46,9 +49,14 @@ def refresh_topics(session, _context):
 def rebuild_topics(connection, ids):
     table = ContentTopic.__table__
     raw, version, brief = RawContent.__table__, ContentVersion.__table__, ContentBrief.__table__
-    for group in batched(sorted(ids), 512):
+    clean_ids = sorted({rid for rid in ids if rid is not None})
+    is_mysql = connection.dialect.name == "mysql"
+    for group in batched(clean_ids, 512):
+        if is_mysql:
+            # 按主键顺序锁父行，避免 ingest 与 brief_content 并发重建话题互相覆写或撞主键。
+            connection.execute(select(raw.c.id).where(raw.c.id.in_(group)).order_by(raw.c.id).with_for_update()).all()
         rows = connection.execute(
-            select(raw.c.id, version.c.normalized_json["extra"]["topics"], brief.c.tags)
+            select(raw.c.id, version.c.normalized_json[("extra", "topics")], brief.c.tags)
             .select_from(raw.join(version, version.c.id == raw.c.latest_version_id).outerjoin(
                 brief, (brief.c.raw_content_id == raw.c.id) & (brief.c.content_version == version.c.version)
             ))

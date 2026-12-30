@@ -635,3 +635,59 @@ async def test_miyoushe_detail_failure_does_not_replace_full_post_with_same_exce
     assert list(await session.scalars(select(ContentVersion.text).order_by(ContentVersion.version))) == [
         "与搜索摘要不同的完整正文", "新公告", "新的完整正文",
     ]
+
+
+async def test_reparse_pure_category_change_preserves_news_visibility_and_orphan_removal(session):
+    from app.services.ingest import reparse_contents
+
+    raw = RawContent(
+        platform="rss", content_type="rss_item", external_id="news-reparse-1",
+        community="ai", hidden=False, raw_only=False, manual_hidden=False,
+        content_hash="stale-ignored",
+        raw_json={
+            "url": "https://example.com/1",
+            "feed_url": "https://example.com/feed.xml",
+            "title": "模型发布",
+            "text": "完整说明",
+        },
+    )
+    session.add(raw)
+    await session.flush()
+    from app.parsers.rss import parse_item
+    from app.services.fingerprint import content_fingerprint
+
+    normalized = parse_item(raw.raw_json)
+    raw.content_hash = content_fingerprint(normalized)
+    v1 = ContentVersion(
+        raw_content_id=raw.id, version=1, title=normalized.title, text=normalized.text,
+        category="other", parser_version="1", normalized_json=normalized.model_dump(mode="json"),
+    )
+    session.add(v1)
+    await session.commit()
+
+    # 仅分类从 other 变为 ai_news，正文指纹不变：不应撤稿或清空人工放行
+    res = await reparse_contents(session, "rss", content_ids=[raw.id])
+    assert res["updated"] == 1
+    refreshed = await session.get(RawContent, raw.id, populate_existing=True)
+    assert refreshed.hidden is False and refreshed.raw_only is False and refreshed.manual_hidden is False
+
+    # ORM delete-orphan 移出实质修订版本时，修订索引应同步清零
+    from sqlalchemy.orm import selectinload
+
+    raw2 = RawContent(platform="kuro_cn", content_type="notice", external_id="orphan-rev", community="wuwa")
+    session.add(raw2)
+    await session.flush()
+    ver1 = ContentVersion(raw_content_id=raw2.id, version=1, title="公告", text="旧内容", parser_version="2")
+    ver2 = ContentVersion(raw_content_id=raw2.id, version=2, title="公告", text="新内容", parser_version="2")
+    session.add_all([ver1, ver2])
+    await session.commit()
+    loaded = await session.scalar(
+        select(RawContent).options(selectinload(RawContent.versions)).where(RawContent.id == raw2.id)
+    )
+    assert loaded.revision_count == 1 and loaded.has_source_revision is True
+
+    target_v2 = next(v for v in loaded.versions if v.version == 2)
+    loaded.versions.remove(target_v2)
+    await session.commit()
+    await session.refresh(loaded)
+    assert loaded.revision_count == 0 and loaded.has_source_revision is False and loaded.last_revision_at is None

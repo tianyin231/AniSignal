@@ -380,3 +380,13 @@ async def test_git_community_trending_and_main_repo_e2e(client, session_factory,
     assert ov["total_count"] == 3
     assert len(ov["hot_items"]) >= 2
     assert len(ov["sources"]) == 3
+
+    # 7) 下架某仓库后，Trending 刊物接口同步过滤该条目
+    hide_resp = await client.patch(
+        f"/api/admin/contents/{repo_content_id}/visibility",
+        headers=admin_headers,
+        json={"hidden": True},
+    )
+    assert hide_resp.status_code == 200
+    after_hide = (await client.get("/api/git-trending/editions", params={"community": "git", "period": "daily"})).json()
+    assert [e["repo"] for e in after_hide["current"]["entries"]] == ["acme/fastui"]

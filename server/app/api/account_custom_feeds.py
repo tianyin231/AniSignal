@@ -473,6 +473,8 @@ async def update_custom_feed(
     if feed.source_id and (payload["target_value"] or payload["enabled"] is True):
         source = await session.get(CustomFeedSource, feed.source_id)
         request_interval(source, feed.interval_minutes)
+        if feed.platform in {"web_page", "github"}:
+            await _reset_source_schedule_if_healthy(session, feed.source_id, rule_changed=True)
     await session.commit()
     return {"id": feed.id, "updated": True, "target_value": feed.target_value}
 

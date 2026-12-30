@@ -29,7 +29,7 @@ from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.clock import utcnow
-from app.models import ContentVersion, Event, EventRevision, Evidence, RawContent, SiteSetting
+from app.models import ContentVersion, Event, EventRevision, Evidence, Product, ProductSignal, RawContent, SiteSetting
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +121,15 @@ async def visibility_key(session) -> str:
 
 
 def _changes_public_view(session) -> bool:
-    if any(isinstance(row, (RawContent, ContentVersion, Event, Evidence)) for row in session.deleted):
+    if any(
+        isinstance(row, (RawContent, ContentVersion, Event, Evidence, Product, ProductSignal))
+        for row in session.deleted
+    ):
+        return True
+    if any(
+        isinstance(row, Product) or (isinstance(row, ProductSignal) and row.review_status == "verified")
+        for row in session.new
+    ):
         return True
     for row in session.dirty:
         if isinstance(row, RawContent):
@@ -130,6 +138,10 @@ def _changes_public_view(session) -> bool:
             fields = ("is_active", "community", "category")
         elif isinstance(row, Evidence):
             fields = ("event_id", "raw_content_id", "role")
+        elif isinstance(row, Product):
+            fields = ("community", "name", "slug")
+        elif isinstance(row, ProductSignal):
+            fields = ("review_status", "community", "product_id")
         else:
             continue
         attrs = inspect(row).attrs
