@@ -6,6 +6,7 @@ from sqlalchemy import case, func, select
 
 from app.clock import utcnow
 from app.models import BotDelivery, BotTarget, ContentReview, ContentVersion, RawContent
+from app.services.bot_access import target_error
 from app.services.bot_policy import delivery_window_reason
 
 
@@ -44,7 +45,15 @@ async def retry_blocked(session, row, target):
         return "这条记录无需重试"
     if not target.enabled and row.kind != "manual":
         return "会话已暂停"
-    return await delivery_window_reason(session, row, utcnow(), daily_time=target.config.get("daily_time") or "08:00")
+    config = target.config or {}
+    if row.kind == "reminder" and not config.get("reminders_enabled", True):
+        return "会话未开启提醒推送"
+    if config.get("delivery_mode") == "astrbot":
+        if config.get("_plugin_configured") is False:
+            return "该会话已从插件配置中移除"
+        if reason := await target_error(session, target):
+            return reason
+    return await delivery_window_reason(session, row, utcnow(), daily_time=config.get("daily_time") or "08:00")
 
 
 def _content_ids(brief):

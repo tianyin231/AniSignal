@@ -355,7 +355,9 @@ class AniSignalPlugin(Star):
             result = await self.api("/configuration", payload)
             identity = result.get("identity", {})
             targets = {row["umo"]: row for row in result["targets"]}
-            if getattr(self, "identity", {}).get("client_id") != identity.get("client_id"):
+            prev_client_id = getattr(self, "identity", {}).get("client_id")
+            prev_umos = set(getattr(self, "targets", {}))
+            if prev_client_id != identity.get("client_id"):
                 self.last_briefs = {}
             else:
                 self.last_briefs = {umo: previous for umo, previous in self.last_briefs.items()
@@ -368,7 +370,8 @@ class AniSignalPlugin(Star):
             self.targets = targets
             self._synced_configuration = signature
             self._next_configuration_sync = time.monotonic() + 180
-            self._reported_activity = {}
+            if prev_client_id != identity.get("client_id") or prev_umos != set(targets):
+                self._reported_activity = {}
             self.configuration_ready = True
 
     async def consume_outbox(self):
@@ -767,10 +770,11 @@ class AniSignalPlugin(Star):
         return json_response(self.view_state())
 
     async def report_activity(self):
-        """回传各会话最近活跃时间供管理端辨认；失败只影响本轮。"""
+        """回传已注册会话的最近活跃时间供管理端辨认；失败只影响本轮。"""
         cutoff = _utc_cutoff_iso(7)
         self.last_activity = {umo: ts for umo, ts in self.last_activity.items() if ts > cutoff}
-        activities = dict(self.last_activity)
+        registered = ((umo, ts) for umo, ts in self.last_activity.items() if umo in self.targets)
+        activities = dict(sorted(registered, key=lambda kv: kv[1], reverse=True)[:200])
         if activities and self.configuration_ready and activities != getattr(self, "_reported_activity", {}):
             try:
                 await self.api("/activity", {"activities": activities})

@@ -1240,6 +1240,8 @@ async def prepare_delivery(session: AsyncSession, row: BotDelivery, *, target=No
     brief = dict(row.brief or {})
     if row.kind == "chat_push":
         notification = {"digest": "daily", "news": "updates"}.get(brief.get("chat_push_tool"))
+    elif row.kind == "manual":
+        notification = None
     else:
         notification = "daily" if row.kind == "daily" or (row.kind in {"updates", "critical"} and brief.get("scheduled_at")) else "updates"
     target = await resolve_target(session, target, notification)

@@ -229,6 +229,11 @@ export class AniSignalService {
   async synchronizeConfiguration({ periodic = false } = {}) {
     return this.#withConfigLock(async () => {
       if (!this.config.tools_key) {
+        this.targets = {};
+        this.identity = {};
+        this.lastBriefs.clear();
+        this.syncedConfiguration = null;
+        this.nextConfigurationSync = 0;
         this.configurationReady = false;
         this.syncError = '尚未填写用户 Token（请在 AniSignal 账号中心创建并填入插件设置）';
         return;
@@ -307,23 +312,29 @@ export class AniSignalService {
   }
 
   async reportActivity() {
+    if (!this.configurationReady || !this.config.tools_key) return;
     const items = this.sessionResolver.drainActivityPayload();
-    if (items.length === 0 || !this.config.tools_key) return;
+    if (items.length === 0) return;
     const cutoff = new Date(Date.now() - 86_400_000).toISOString();
-    const activities = {};
-    const validItems = [];
+    const expired = [];
+    const registered = [];
     for (const item of items) {
-      if (item.last_active_at > cutoff) {
-        activities[item.umo] = item.last_active_at;
-        validItems.push(item);
-      } else {
-        this.sessionResolver.ackActivityPayload([item]);
+      if (item.last_active_at <= cutoff) {
+        expired.push(item);
+      } else if (this.targets[item.umo]) {
+        registered.push(item);
       }
     }
-    if (validItems.length === 0) return;
+    if (expired.length > 0) this.sessionResolver.ackActivityPayload(expired);
+    if (registered.length === 0) return;
+    const batch = registered
+      .sort((a, b) => (b.last_active_at > a.last_active_at ? 1 : b.last_active_at < a.last_active_at ? -1 : 0))
+      .slice(0, 200);
+    const activities = {};
+    for (const item of batch) activities[item.umo] = item.last_active_at;
     try {
       await this.api('/activity', { activities });
-      this.sessionResolver.ackActivityPayload(validItems);
+      this.sessionResolver.ackActivityPayload(batch);
     } catch {
       this.logger?.debug?.('[anisignal] 会话活跃时间上报暂缓，下轮重试');
     }

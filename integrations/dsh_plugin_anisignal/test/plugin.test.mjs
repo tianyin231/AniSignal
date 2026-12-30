@@ -795,3 +795,50 @@ test('v1.19.0 parity: link_mode config, stripLinks, and unified no_links deliver
     assert.ok(!prompt.includes('anisignal.xyz') && !prompt.includes('http'));
   });
 });
+
+test('service: reportActivity filters to registered targets, caps at 200, and clearing token resets state', async () => {
+  await withTempDir(async (dir) => {
+    const configPath = join(dir, 'dsh_activity.json');
+    const posted = [];
+    const service = new AniSignalService(
+      null,
+      { tools_key: 'tok_live_test_1234', configuration_imported: true, targets: [] },
+      {
+        configPath,
+        fetchImpl: async (url, init) => {
+          if (url.endsWith('/api/bot/activity')) {
+            posted.push(JSON.parse(init.body).activities);
+            return new Response(JSON.stringify({ ok: true }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ targets: [], identity: { client_id: 'c1' } }), { status: 200 });
+        },
+      },
+    );
+    service.configurationReady = true;
+    const nowIso = new Date().toISOString();
+    service.sessionResolver.lastActivity.set('dsh_onebot:GroupMessage:pending_group', nowIso);
+    service.targets = { 'dsh_onebot:GroupMessage:reg1': { umo: 'dsh_onebot:GroupMessage:reg1', enabled: true } };
+    // 未绑定会话不会被上报，也不会被提前清除
+    await service.reportActivity();
+    assert.equal(posted.length, 0);
+    assert.ok(service.sessionResolver.lastActivity.has('dsh_onebot:GroupMessage:pending_group'));
+
+    // 绑定后再上报，且单次最多 200 条
+    service.targets['dsh_onebot:GroupMessage:pending_group'] = { umo: 'dsh_onebot:GroupMessage:pending_group', enabled: true };
+    for (let i = 0; i < 205; i += 1) {
+      const umo = `dsh_onebot:GroupMessage:bulk_${i}`;
+      service.targets[umo] = { umo, enabled: true };
+      service.sessionResolver.lastActivity.set(umo, nowIso);
+    }
+    await service.reportActivity();
+    assert.equal(posted.length, 1);
+    assert.equal(Object.keys(posted[0]).length, 200);
+
+    // 清空 Token 必须同步清空内存中的 targets 与 identity
+    service.config.tools_key = '';
+    await service.synchronizeConfiguration();
+    assert.deepEqual(service.targets, {});
+    assert.deepEqual(service.identity, {});
+    assert.equal(service.configurationReady, false);
+  });
+});

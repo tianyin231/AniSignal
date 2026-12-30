@@ -1894,8 +1894,11 @@ def test_maibot_link_mode_config_and_unified_no_links_enforcement(maibot_pkg):
 
 async def test_periodic_configuration_only_skips_recent_success(maibot_pkg):
     plugin = maibot_pkg.plugin
+    mod = sys.modules[plugin.__class__.__module__]
+    assert mod._published_short({"published_at": "2026-12-30T04:00:00Z"}) == "12/30 12:00"
     plugin.settings.update(configuration_imported=True, targets=[], tools_key="first", base_url="https://example.test")
-    plugin.api = AsyncMock(return_value={"targets": [], "identity": {}})
+    registered = [{"umo": f"qq:GroupMessage:g{i}"} for i in range(1, 206)]
+    plugin.api = AsyncMock(return_value={"targets": registered, "identity": {"client_id": "c1"}})
     await plugin.synchronize_configuration(periodic=True)
     await plugin.synchronize_configuration(periodic=True)
     assert plugin.api.await_count == 1
@@ -1907,10 +1910,20 @@ async def test_periodic_configuration_only_skips_recent_success(maibot_pkg):
     await plugin.synchronize_configuration(periodic=True)
     await plugin.synchronize_configuration()
     assert plugin.api.await_count == 5
-    plugin.last_activity = {"qq:GroupMessage:g1": datetime.now(timezone.utc).isoformat()}
+    now_iso = datetime.now(timezone.utc).isoformat()
+    plugin.last_activity = {
+        "qq:GroupMessage:unregistered": now_iso,
+        **{f"qq:GroupMessage:g{i}": now_iso for i in range(1, 206)},
+    }
     plugin.api.side_effect = [TimeoutError(), {}]
     await plugin.report_activity()
     await plugin.report_activity()
     await plugin.report_activity()
     assert plugin.api.await_count == 7
     assert plugin.api.await_args.args[0] == "/activity"
+    sent = plugin.api.await_args.args[1]["activities"]
+    assert "qq:GroupMessage:unregistered" not in sent and len(sent) == 200
+
+    # 同步失败后清空过期 targets，避免继续向对话暴露过期工具
+    plugin.record_sync_failure(RuntimeError("down"))
+    assert plugin.targets == {} and plugin.identity == {} and plugin.configuration_ready is False

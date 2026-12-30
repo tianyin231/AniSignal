@@ -1237,7 +1237,8 @@ async def test_astrbot_link_mode_validation_and_no_links_pipeline(plugin, monkey
 async def test_periodic_configuration_only_skips_recent_success(plugin):
     mod = sys.modules[plugin.__class__.__module__]
     plugin.config.update(configuration_imported=True, targets=[], tools_key="first", base_url="https://example.test")
-    plugin.api = AsyncMock(return_value={"targets": [], "identity": {}})
+    registered = [{"umo": f"qq:GroupMessage:g{i}"} for i in range(1, 206)]
+    plugin.api = AsyncMock(return_value={"targets": registered, "identity": {"client_id": "c1"}})
     await plugin.synchronize_configuration(periodic=True)
     await plugin.synchronize_configuration(periodic=True)
     assert plugin.api.await_count == 1
@@ -1249,10 +1250,16 @@ async def test_periodic_configuration_only_skips_recent_success(plugin):
     await plugin.synchronize_configuration(periodic=True)
     await plugin.synchronize_configuration()
     assert plugin.api.await_count == 5
-    plugin.last_activity = {"qq:GroupMessage:g1": mod.datetime.now(mod.timezone.utc).isoformat()}
+    now_iso = mod.datetime.now(mod.timezone.utc).isoformat()
+    plugin.last_activity = {
+        "qq:GroupMessage:unregistered": now_iso,
+        **{f"qq:GroupMessage:g{i}": now_iso for i in range(1, 206)},
+    }
     plugin.api.side_effect = [TimeoutError(), {}]
     await plugin.report_activity()
     await plugin.report_activity()
     await plugin.report_activity()
     assert plugin.api.await_count == 7
     assert plugin.api.await_args.args[0] == "/activity"
+    sent = plugin.api.await_args.args[1]["activities"]
+    assert "qq:GroupMessage:unregistered" not in sent and len(sent) == 200

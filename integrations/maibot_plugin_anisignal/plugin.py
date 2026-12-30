@@ -252,6 +252,9 @@ def _clean_delivery_summary(summary: Any, title: str, *, limit: int = 120) -> st
     return cut[: limit - 1].rstrip("，、：； ") + "…"
 
 
+_BEIJING_TZ = timezone(timedelta(hours=8))
+
+
 def _published_short(item: dict[str, Any]) -> str:
     label = str(item.get("published_label") or "").strip()
     if label:
@@ -1293,7 +1296,9 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
                 raise ValueError("主节点没有返回有效的会话配置")
             identity = result.get("identity") or {}
             targets = {row["umo"]: row for row in (result.get("targets") or []) if isinstance(row, dict) and row.get("umo")}
-            if self.identity.get("client_id") != identity.get("client_id"):
+            prev_client_id = self.identity.get("client_id")
+            prev_umos = set(self.targets)
+            if prev_client_id != identity.get("client_id"):
                 self.last_briefs = {}
             else:
                 self.last_briefs = {
@@ -1308,10 +1313,14 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
             self.targets = targets
             self._synced_configuration = signature
             self._next_configuration_sync = time.monotonic() + 180
-            self._reported_activity = {}
+            if prev_client_id != identity.get("client_id") or prev_umos != set(targets):
+                self._reported_activity = {}
             self.configuration_ready = True
 
     def record_sync_failure(self, exc: Exception) -> None:
+        self.targets = {}
+        self.identity = {}
+        self.last_briefs = {}
         self.sync_error = str(exc) if isinstance(exc, ValueError) else "主节点连接暂不可用"
         self.configuration_ready = False
         if isinstance(exc, ValueError):
@@ -1330,7 +1339,12 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
     async def report_activity(self) -> None:
         cutoff = _utc_cutoff_iso(7)
         self.last_activity = {umo: ts for umo, ts in self.last_activity.items() if ts > cutoff}
-        activities = {self._registered_umo(umo): ts for umo, ts in self.last_activity.items()}
+        registered: dict[str, str] = {}
+        for umo, ts in self.last_activity.items():
+            key = self._registered_umo(umo)
+            if key in self.targets and ts > registered.get(key, ""):
+                registered[key] = ts
+        activities = dict(sorted(registered.items(), key=lambda kv: kv[1], reverse=True)[:200])
         if activities and self.configuration_ready and activities != getattr(self, "_reported_activity", {}):
             try:
                 await self.api("/activity", {"activities": activities})

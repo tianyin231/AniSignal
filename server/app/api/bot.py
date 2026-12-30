@@ -229,7 +229,7 @@ async def edit_client(client_id: str, body: ClientBody, session: AsyncSession = 
             or_(BotTarget.managed_by_plugin.is_(True), BotTarget.config["delivery_mode"].as_string() == "astrbot"))
         await session.execute(update(BotDelivery).where(BotDelivery.target_id.in_(owned),
             BotDelivery.status.in_(["pending", "failed"]), BotDelivery.kind != "reminder")
-            .values(status="cancelled", receipt=None, error="插件接入已停用"))
+            .values(status="cancelled", receipt=None, error="插件接入已停用", updated_at=utcnow()))
         await session.execute(update(BotTarget).where(BotTarget.id.in_(owned)).values(enabled=False))
     await set_setting(session, "bot_clients", clients)
     return {"ok": True}
@@ -400,7 +400,7 @@ async def retry(delivery_id: int, body: DeliveryCheck | None = None, session: As
     result = await session.execute(update(BotDelivery).where(
         BotDelivery.id == delivery_id, BotDelivery.status == row.status, BotDelivery.confirmed_at.is_(None),
         BotDelivery.updated_at == row.updated_at,
-    ).values(status="pending", attempts=0, receipt=None, error=None, claimed_at=None, updated_at=utcnow()))
+    ).values(status="pending", attempts=0, receipt=None, error=None, rendered_body=None, claimed_at=None, updated_at=utcnow()))
     if not result.rowcount:
         raise HTTPException(409, "记录已更新，请刷新后核对")
     await session.commit()

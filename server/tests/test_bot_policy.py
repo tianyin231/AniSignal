@@ -933,3 +933,78 @@ async def test_legacy_code_delivery_without_source_list_checks_withdrawal(sessio
                                        brief={"mode": "notice", "code": "EXAMPLE", "items": []})
     assert not await bot.prepare_delivery(session, queued, target=row, now=now)
     assert queued.status == "cancelled"
+
+
+async def test_manual_delivery_keeps_full_scope_and_retry_blocked_checks_plugin_state(session):
+    from app.models import BotClient, CustomFeed, CustomFeedItem, CustomFeedSource, Source, User
+    from app.services import bot_custom, bot_diagnostics
+
+    now = utcnow()
+    row = await target(
+        session, now,
+        channels=["wuwa:official:web", "ai:news"],
+        updates_sources=["ai:news"],
+    )
+    src_off = Source(platform="kuro_cn", external_id="kuro-off", name="鸣潮官号", identity="official")
+    session.add(src_off)
+    await session.flush()
+    raw = RawContent(
+        source_id=src_off.id, platform="kuro_cn", content_type="notice",
+        external_id="manual-wuwa", community="wuwa",
+    )
+    session.add(raw)
+    await session.flush()
+    brief = bot.single_item_brief({
+        "id": raw.id, "content_ids": [raw.id], "title": "鸣潮手动简报",
+        "published_at": now, "platform": "kuro_cn", "content_type": "notice",
+        "community": "wuwa", "identity": "official",
+    })
+    manual = await bot.create_delivery(session, row, "manual", "鸣潮手动简报", "manual-scope", brief=brief)
+    await session.commit()
+    # updates_sources 仅含 ai:news，但手动发送必须按完整订阅范围核对，不能误取消
+    assert await bot.prepare_delivery(session, manual, target=row, now=now) is True
+
+    # retry_blocked 拦截未开启提醒、已从插件移除的会话与已停用接入
+    rem = await bot.create_delivery(session, row, "reminder", "提醒", "rem-1")
+    rem.status = "failed"
+    row.config = {**row.config, "reminders_enabled": False}
+    await session.commit()
+    assert await bot_diagnostics.retry_blocked(session, rem, row) == "会话未开启提醒推送"
+
+    manual.status = "failed"
+    row.config = {**row.config, "reminders_enabled": True, "_plugin_configured": False}
+    await session.commit()
+    assert await bot_diagnostics.retry_blocked(session, manual, row) == "该会话已从插件配置中移除"
+
+    # 他人公开的 page_watch 监控不向其他登录用户暴露创建者私有 notify_eligible 规则，仅跳过初始基线快照
+    owner = User(email="owner-pw@t.com", password_hash="x", is_verified=True, status="active")
+    guest = User(email="guest-pw@t.com", password_hash="x", is_verified=True, status="active")
+    session.add_all([owner, guest])
+    await session.flush()
+    guest_client = BotClient(id="usr_guest", user_id=guest.id, name="访客插件", token_hash="h" * 64, token_tail="1234")
+    session.add(guest_client)
+    src = CustomFeedSource(platform="web_page", kind="page_watch", target_value="https://example.com/pw")
+    session.add(src)
+    await session.flush()
+    feed = CustomFeed(
+        user_id=owner.id, source_id=src.id, name="公开页面监控",
+        platform="web_page", kind="page_watch", target_value="https://example.com/pw",
+        is_public=True, enabled=True, status="active",
+        filters={"alert_when": "appears", "alert_terms": ["秘密词"]},
+    )
+    session.add(feed)
+    await session.flush()
+    session.add_all([
+        CustomFeedItem(feed_id=feed.id, platform="web_page", external_id="pw:abc:init:1",
+                       title="[初始快照] 页面", published_at=now, notify_eligible=False),
+        CustomFeedItem(feed_id=feed.id, platform="web_page", external_id="pw:abc:2",
+                       title="[页面变更] 普通更新", published_at=now, notify_eligible=False),
+    ])
+    await session.commit()
+    guest_target = await target(session, now, umo="qq:GroupMessage:guest", custom_feed_ids=[feed.id])
+    guest_target.client_id = guest_client.id
+    await session.commit()
+    items = await bot_custom.candidates(
+        session, guest_target, [], now - timedelta(hours=1), now + timedelta(minutes=1), alerts_only=True,
+    )
+    assert [it["title"] for it in items] == ["[页面变更] 普通更新"]
