@@ -423,7 +423,7 @@ async def load_intent_candidate_cards(
         .outerjoin(Source, Source.id == RawContent.source_id)
         .outerjoin(ContentReview, ContentReview.raw_content_id == RawContent.id)
         .outerjoin(ContentBrief, ContentBrief.raw_content_id == RawContent.id)
-        .where(RawContent.hidden.is_(False))
+        .where(RawContent.visible)
     )
     valid_comms = [c for c in communities if c in COMMUNITIES]
     if valid_comms:

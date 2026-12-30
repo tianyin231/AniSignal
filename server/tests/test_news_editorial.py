@@ -510,3 +510,36 @@ def test_baseline_migration_compiles_for_mysql_and_matches_models():
     assert "FOREIGN KEY(story_id) REFERENCES events" in sql
     assert "CHARSET=utf8mb4 COLLATE utf8mb4_unicode_ci" in sql
     assert "INSERT INTO" not in sql
+
+
+async def test_editorial_honors_global_token_budget_even_with_unlimited_calls(session, monkeypatch):
+    from app.services import ai
+
+    await configure(session, calls_unlimited=True)
+    await set_setting(session, "ai", {"base_url": "https://model.example/v1", "api_key": "test",
+                                      "model": "test", "daily_token_limit": 15})
+    monkeypatch.setattr(ai, "_BUDGET_CACHE", None)
+    calls = model(monkeypatch)
+    request = dict(task="news_score", ref_id=1, system="score", payload={})
+    assert await call_json(session, **request) == {"score": 80}
+    assert await call_json(session, **request) == {"score": 80}
+    with pytest.raises(EditorialDeferred, match="预算"):
+        await call_json(session, **request, round_id=2)
+    assert len(calls) == 1
+    assert await session.scalar(select(func.count(AiUsage.id))) == 1
+
+
+async def test_invalid_reply_preserves_usage_and_is_not_counted_as_success(session, monkeypatch):
+    await configure(session)
+    calls = model(monkeypatch)
+
+    def reject_result(_value):
+        raise ValueError("缺少候选引用")
+
+    for _ in range(2):
+        with pytest.raises(EditorialDeferred):
+            await call_json(session, task="news_group", ref_id=1, system="group", payload={}, validate=reject_result)
+    usage = await session.scalar(select(AiUsage))
+    assert usage.status == "invalid"
+    assert usage.total_tokens == 15
+    assert len(calls) == 1

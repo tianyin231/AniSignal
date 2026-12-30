@@ -2,7 +2,8 @@
 
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.orm import aliased
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.communities import DEFAULT_COMMUNITY, get_community
@@ -25,6 +26,7 @@ from app.schemas.api import (
     ProductEvidenceOut,
     ProductStageOut,
 )
+from app.services.publication import publication_column
 
 _REGION_OF_PLATFORM = {
     "bilibili": "cn",
@@ -54,6 +56,39 @@ async def _latest_titles(session: AsyncSession, raw_ids: list[int]) -> dict[int,
     return {raw_id: title for raw_id, (title, _ver) in meta.items()}
 
 
+async def load_event_page(
+    session: AsyncSession, conditions: list, *, limit: int, offset: int = 0, cutoff: datetime | None = None,
+) -> tuple[list[Event], int]:
+    """网页和 MCP 共用。公开事件必须有同区、未排除的可见证据，快讯另走发布审核。"""
+    # 先做一次窄列聚合，同时计算准确总数，只回表读取当前页的事件正文。
+    proof = aliased(Evidence)
+    latest = func.max(publication_column(fallback=True))
+    matches = (
+        select(Event.id, Event.importance, latest.label("latest"))
+        .join(proof, proof.event_id == Event.id)
+        .join(RawContent, RawContent.id == proof.raw_content_id)
+        .where(Event.is_active.is_(True), Event.category != "ai_news", *conditions,
+               proof.role != "excluded", RawContent.visible, Event.community == RawContent.community)
+        .group_by(Event.id)
+    )
+    if cutoff is not None:
+        # 无发布时间的内容仍可用于排序，但不充当窗口内的新证据。
+        matches = matches.having(func.max(publication_column()) >= cutoff)
+    page = (
+        matches.add_columns(func.count().over().label("total"))
+        .order_by(latest.desc(), Event.importance.desc(), Event.id.desc())
+        .limit(limit).offset(offset).subquery()
+    )
+    rows = (await session.execute(
+        select(Event, page.c.total).join(page, page.c.id == Event.id)
+        .order_by(page.c.latest.desc(), page.c.importance.desc(), page.c.id.desc())
+    )).all()
+    total = rows[0].total if rows else 0
+    if not rows and offset:
+        total = await session.scalar(select(func.count()).select_from(matches.subquery())) or 0
+    return [row[0] for row in rows], total
+
+
 async def events_to_out(
     session: AsyncSession, events: list[Event], include_detail: bool = False
 ) -> list[EventOut]:
@@ -66,7 +101,9 @@ async def events_to_out(
         select(Evidence, RawContent, Source)
         .join(RawContent, Evidence.raw_content_id == RawContent.id)
         .join(Source, RawContent.source_id == Source.id, isouter=True)
-        .where(Evidence.event_id.in_(event_ids), RawContent.hidden.is_(False))
+        .join(Event, Event.id == Evidence.event_id)
+        .where(Evidence.event_id.in_(event_ids), Evidence.role != "excluded",
+               RawContent.community == Event.community, RawContent.visible)
         .order_by(Evidence.event_id, RawContent.published_at.asc(), Evidence.id)
     )
     evidences_by_event: dict[int, list[EventSourceOut]] = {}
@@ -92,8 +129,6 @@ async def events_to_out(
             )
 
     for evidence, raw, source in evidence_data:
-        if evidence.role == "excluded":
-            continue
         published = raw.published_at or raw.collected_at
         current_latest = latest_evidence_by_event.get(evidence.event_id)
         if current_latest is None or published > current_latest:
@@ -220,7 +255,7 @@ async def product_to_out(
                 Event.community == product.community,
                 Event.is_active.is_(True),
                 Evidence.role != "excluded",
-                RawContent.hidden.is_(False),
+                RawContent.visible,
                 RawContent.community == product.community,
             )
         )
@@ -232,7 +267,7 @@ async def product_to_out(
         and event.community == product.community
         and event.is_active
         and evidence.role != "excluded"
-        and not raw.hidden
+        and raw.visible
         and raw.community == product.community
     ]
     if titles is None:
@@ -377,7 +412,7 @@ async def products_to_out(
             Event.product_id.in_(product_ids),
             Event.is_active.is_(True),
             Evidence.role != "excluded",
-            RawContent.hidden.is_(False),
+            RawContent.visible,
         )
     ))
     raw_ids = list({raw.id for _, _, raw, _ in evidence_rows})

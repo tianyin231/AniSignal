@@ -214,7 +214,7 @@ def active_redeem_code_conditions(now: datetime | None = None) -> list:
     fresh_cutoff = now - timedelta(days=UNKNOWN_EXPIRY_TTL_DAYS)
     return [
         RedeemCode.status == "active",
-        RawContent.hidden.is_(False),
+        RawContent.visible,
         or_(
             RedeemCode.expires_at > now,
             and_(
@@ -233,7 +233,7 @@ async def public_redeem_codes(session: AsyncSession, *conditions, include_expire
     rows = await session.execute(
         select(RedeemCode, RawContent.url, RawContent.published_at, valid)
         .join(RawContent, RawContent.id == RedeemCode.raw_content_id)
-        .where(RedeemCode.status == "active", RawContent.hidden.is_(False), RedeemCode.community == RawContent.community,
+        .where(RedeemCode.status == "active", RawContent.visible, RedeemCode.community == RawContent.community,
                True if include_expired else valid, *conditions)
         .order_by(valid.desc(), (RedeemCode.source_kind == "official").desc(), RedeemCode.source_count.desc(),
                   RedeemCode.created_at.desc())
@@ -333,7 +333,7 @@ async def find_official_code_deadline(
                 ContentSchedule.community == community,
                 ContentSchedule.kind == "deadline",
                 Source.identity == "official",
-                RawContent.hidden.is_(False),
+                RawContent.visible,
                 ContentSchedule.start_at >= anchor_at - timedelta(hours=12),
                 ContentSchedule.start_at <= anchor_at + timedelta(days=14),
             )
@@ -370,7 +370,7 @@ async def infer_livestream_expiry(
                 ContentSchedule.community == community,
                 ContentSchedule.kind == "broadcast",
                 Source.identity == "official",
-                RawContent.hidden.is_(False),
+                RawContent.visible,
                 ContentSchedule.start_at >= published_at - timedelta(hours=48),
                 ContentSchedule.start_at <= published_at + timedelta(hours=12),
             )
@@ -718,7 +718,7 @@ async def active_livestream_communities(
             .where(
                 ContentSchedule.kind == "broadcast",
                 Source.identity == "official",
-                RawContent.hidden.is_(False),
+                RawContent.visible,
                 ContentSchedule.start_at >= now - LIVESTREAM_WINDOW_AFTER,
                 ContentSchedule.start_at <= now + LIVESTREAM_WINDOW_BEFORE,
             )
@@ -737,7 +737,7 @@ async def active_livestream_communities(
             .where(
                 ContentSchedule.kind == "deadline",
                 Source.identity == "official",
-                RawContent.hidden.is_(False),
+                RawContent.visible,
                 or_(
                     and_(
                         ContentSchedule.start_at > now,
@@ -797,7 +797,7 @@ async def sweep_community_codes(
 
     conditions = [
         or_(Source.identity.is_(None), Source.identity != "official"),
-        RawContent.hidden.is_(False),
+        RawContent.visible,
         RawContent.extracted_at.is_(None),
         RawContent.collected_at >= cutoff,
         keyword_cond,

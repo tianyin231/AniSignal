@@ -10,6 +10,7 @@ from app.api.public import (
     COMMUNITY_AGGREGATE_QUERY,
     PUBLIC_CACHE_SECONDS,
     public_site_base,
+    public_view_key,
 )
 from app.clock import utcnow
 from app.communities import (
@@ -21,7 +22,7 @@ from app.communities import (
 from app.db import get_session
 from app.models import RawContent
 from app.services.hidden_communities import request_hidden
-from app.services.public_cache import CACHE_PREFIX, cached_dict
+from app.services.public_cache import cached_dict
 
 router = APIRouter(prefix="/api")
 
@@ -36,7 +37,7 @@ async def content_calendar(
 
     hidden = request_hidden(request)
     cache = getattr(request.app.state, "redis", None)
-    cache_key = f"{CACHE_PREFIX}calendar:{community}" if not hidden else None
+    cache_key = await public_view_key(session, cache, f"calendar:{community}") if not hidden else None
     return await cached_dict(
         cache,
         cache_key,
@@ -78,7 +79,7 @@ async def calendar_range_api(
     hidden = request_hidden(request)
     cache = getattr(request.app.state, "redis", None)
     cache_key = (
-        f"{CACHE_PREFIX}calendar_range:{community}:{days}:{days_back}"
+        await public_view_key(session, cache, f"calendar_range:{community}:{days}:{days_back}")
         if (not hidden and start is None and days in {14, 21, 30, 45} and days_back == 3)
         else None
     )
@@ -109,7 +110,7 @@ async def calendar_subscription_feed(
     hidden = request_hidden(request)
     cache = getattr(request.app.state, "redis", None)
     base = public_site_base(request)
-    cache_key = f"{CACHE_PREFIX}calendar_ics:{community}" if not hidden else None
+    cache_key = await public_view_key(session, cache, f"calendar_ics:{community}") if not hidden else None
 
     async def _load() -> dict:
         now = utcnow()
@@ -156,7 +157,7 @@ async def export_calendar(schedule_id: int, session: AsyncSession = Depends(get_
     row = (await session.execute(
         select(ContentSchedule, RawContent.url)
         .join(RawContent, RawContent.id == ContentSchedule.raw_content_id)
-        .where(ContentSchedule.id == schedule_id, RawContent.hidden.is_(False))
+        .where(ContentSchedule.id == schedule_id, RawContent.visible)
     )).first()
     if row is None:
         raise HTTPException(404, "日程不存在")
@@ -176,7 +177,7 @@ async def list_redeem_codes(
 
     hidden = request_hidden(request)
     cache = getattr(request.app.state, "redis", None)
-    cache_key = f"{CACHE_PREFIX}codes:{community}" if not hidden else None
+    cache_key = await public_view_key(session, cache, f"codes:{community}") if not hidden else None
 
     async def _load() -> dict:
         items = await public_redeem_codes(session, *community_conditions(RedeemCode.community, community, hidden))

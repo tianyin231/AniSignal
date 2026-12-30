@@ -40,7 +40,7 @@ async def enqueue_pending_fulfillment_reviews(
     .join(ProductSignal, ProductSignal.id == ProductSignalEvidence.signal_id)
     .join(Product, Product.id == ProductSignal.product_id)
     .outerjoin(ContentReview, ContentReview.raw_content_id == RawContent.id).where(
-        RawContent.hidden.is_(False),
+        RawContent.visible,
         RawContent.platform != "xiaoheihe",
         ProductSignalEvidence.role != "excluded",
         ProductSignal.active.is_(True), ProductSignal.locked.is_(False),

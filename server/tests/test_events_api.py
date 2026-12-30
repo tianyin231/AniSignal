@@ -444,3 +444,97 @@ async def test_public_events_recent_window_uses_evidence_publish_time(client, se
     body = (await client.get("/api/events", params={"published_within_hours": 72})).json()
     assert body["total"] == 1
     assert body["items"][0]["category"] == "unboxing"
+
+
+async def test_merge_rejects_other_partition_and_locks_both_events(client, session, admin_headers):
+    raw = RawContent(platform="rss", content_type="rss_item", community="wuwa", external_id="announcement")
+    source = Event(community="wuwa", title="来源", category="delay")
+    target = Event(community="wuwa", title="合并到这里", category="delay")
+    other = Event(community="nikke", title="另一分区", category="delay")
+    session.add_all([raw, source, target, other])
+    await session.flush()
+    evidence = Evidence(raw_content_id=raw.id, event_id=source.id)
+    session.add(evidence)
+    await session.commit()
+
+    async def merge(into):
+        return await client.post("/api/admin/events/merge", headers=admin_headers,
+                                 json={"source_id": source.id, "target_id": into.id})
+
+    assert (await merge(other)).status_code == 400
+    for row in (source, evidence, other):
+        await session.refresh(row)
+    assert source.is_active and evidence.event_id == source.id
+    assert not other.manual_locked
+    result = await merge(target)
+    assert result.status_code == 200 and result.json()["moved_evidences"] == 1
+    for row in (source, target, evidence):
+        await session.refresh(row)
+    assert evidence.event_id == target.id and not source.is_active
+    assert source.manual_locked and target.manual_locked
+    assert (await merge(target)).status_code == 409
+
+
+async def test_admin_event_rejects_null_required_fields_but_clears_optional_notes(client, session, admin_headers):
+    event = Event(community="wuwa", title="标题", category="activity", summary="旧摘要")
+    session.add(event)
+    await session.commit()
+    for data in ({"title": None}, {"is_active": None}, {"importance": None}, {"confidence": None},
+                 {"category": None}, {"title": "　"}, {"category": "  "}):
+        resp = await client.put(f"/api/admin/events/{event.id}", json=data, headers=admin_headers)
+        assert resp.status_code == 422
+    resp = await client.put(f"/api/admin/events/{event.id}", json={"summary": None}, headers=admin_headers)
+    assert resp.status_code == 200 and resp.json()["summary"] is None
+
+
+async def test_public_events_ignore_legacy_cross_partition_and_excluded_evidence(client, session):
+    from app.models import ContentVersion
+
+    own = RawContent(platform="rss", content_type="rss_item", external_id="own", community="wuwa")
+    removed = RawContent(platform="rss", content_type="rss_item", external_id="gone", community="wuwa")
+    foreign = RawContent(platform="rss", content_type="rss_item", external_id="foreign", community="nikke")
+    mixed = Event(community="wuwa", title="仍有本区证据", category="delay")
+    wrong = Event(community="wuwa", title="只有外区证据", category="delay")
+    session.add_all([own, removed, foreign, mixed, wrong])
+    await session.flush()
+    session.add_all([
+        ContentVersion(raw_content_id=own.id, version=1, title="有效公告"),
+        ContentVersion(raw_content_id=foreign.id, version=1, title="隔离样本"),
+        ContentVersion(raw_content_id=removed.id, version=1, title="已排除"),
+        Evidence(event_id=mixed.id, raw_content_id=own.id),
+        Evidence(event_id=mixed.id, raw_content_id=removed.id, role="excluded"),
+        Evidence(event_id=mixed.id, raw_content_id=foreign.id),
+        Evidence(event_id=wrong.id, raw_content_id=foreign.id),
+    ])
+    await session.commit()
+    url = "/api/events?community=wuwa"
+    response = (await client.get(url)).json()
+    assert response["total"] == 1 and response["items"][0]["id"] == mixed.id
+    assert (await client.get(url + "&offset=2")).json() == {"items": [], "total": 1}
+    assert (await client.get(url + "&q=隔离样本")).json()["total"] == 0
+    assert (await client.get(f"/api/events/{wrong.id}")).status_code == 404
+    detail = (await client.get(f"/api/events/{mixed.id}")).json()
+    assert [s["content_id"] for s in detail["sources"]] == [own.id]
+    for content in (removed, foreign):
+        data = (await client.get(f"/api/contents/{content.id}")).json()
+        assert data["event"] is None
+
+
+async def test_admin_events_can_locate_older_entries_with_stable_pages(client, session, admin_headers):
+    now = utcnow()
+    events = [Event(community="wuwa", category="activity", title=f"同期公告 {i}", last_updated_at=now)
+              for i in range(101)]
+    events[0].title = "100% 特别公告"
+    session.add_all(events)
+    await session.commit()
+
+    async def find(**params):
+        res = await client.get("/api/admin/events", headers=admin_headers, params=params)
+        assert res.status_code == 200
+        return res.json()
+
+    result = await find(offset=100, limit=1)
+    assert result["total"] == 101 and result["items"][0]["id"] == events[0].id
+    assert (await find(q=f"#{events[0].id}"))["total"] == 1
+    assert (await find(q="%"))["total"] == 1
+    assert (await find(q="特别公告", community="nikke"))["total"] == 0

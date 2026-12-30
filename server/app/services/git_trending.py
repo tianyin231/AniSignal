@@ -336,7 +336,7 @@ async def get_trending_editions_view(
             .where(
                 RawContent.community == community,
                 RawContent.content_type == "release",
-                RawContent.hidden.is_(False),
+                RawContent.visible,
             )
             .order_by(desc(RawContent.published_at), desc(RawContent.id))
             .limit(4)

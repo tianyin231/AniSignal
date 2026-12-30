@@ -43,28 +43,33 @@ async def get_xiaoheihe_source(session: AsyncSession) -> CustomFeedSource | None
 
 
 async def xiaoheihe_feed_status(session: AsyncSession) -> ContentFeedStatus:
-    caps = await xiaoheihe_capabilities(session)
     targets = list((await session.execute(select(
         CollectTarget.last_success_at, CollectTarget.last_error,
     ).where(
         CollectTarget.community == XIAOHEIHE_KEY,
         CollectTarget.enabled.is_(True),
     ))).all())
+    updated_at = await session.scalar(select(func.max(
+        func.coalesce(RawContent.last_revision_at, RawContent.collected_at)
+    )).where(
+        RawContent.community == XIAOHEIHE_KEY,
+        RawContent.platform == XIAOHEIHE_KEY,
+        RawContent.visible,
+    ))
+    return await xiaoheihe_source_status(session, targets, updated_at)
+
+
+async def xiaoheihe_source_status(session: AsyncSession, targets, updated_at) -> ContentFeedStatus:
+    """热帖可能由共享源刷新。复用调用方的可见内容时间和已启用采集目标。"""
+    caps = await xiaoheihe_capabilities(session)
     source = await get_xiaoheihe_source(session) if caps["hot_enabled"] else None
     automatic = bool(caps["hot_enabled"] or targets)
-
-    candidates = [t[0] for t in targets if t[0] is not None]
+    candidates = [t.last_success_at for t in targets if t.last_success_at is not None]
     if source and source.last_success_at is not None:
         candidates.append(source.last_success_at)
-    updated_at = max(candidates) if candidates else None
-    if updated_at is None:
-        updated_at = await session.scalar(select(func.max(RawContent.collected_at)).where(
-            RawContent.community == XIAOHEIHE_KEY,
-            RawContent.platform == XIAOHEIHE_KEY,
-            RawContent.hidden.is_(False),
-        ))
-    stale = bool((source and source.last_error) or (targets and all(t[1] for t in targets)))
-    return ContentFeedStatus(automatic=automatic, updated_at=updated_at, stale=stale)
+    checked_at = max(candidates, default=None)
+    stale = bool((source and source.last_error) or (targets and all(t.last_error for t in targets)))
+    return ContentFeedStatus(automatic=automatic, checked_at=checked_at, updated_at=updated_at, stale=stale)
 
 
 async def refresh_xiaoheihe_items(session: AsyncSession) -> list[NormalizedContent]:
@@ -103,7 +108,7 @@ async def refresh_xiaoheihe_items(session: AsyncSession) -> list[NormalizedConte
     versions = await session.scalars(select(ContentVersion.normalized_json)
         .join(RawContent, RawContent.latest_version_id == ContentVersion.id)
         .where(RawContent.platform == XIAOHEIHE_KEY, RawContent.community == XIAOHEIHE_KEY,
-               RawContent.hidden.is_(False))
+               RawContent.visible)
         .order_by(func.coalesce(RawContent.published_at, RawContent.collected_at).desc(), RawContent.id.desc())
         .limit(XIAOHEIHE_LIMIT))
     return [NormalizedContent.model_validate(version) for version in versions]

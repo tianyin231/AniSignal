@@ -143,6 +143,29 @@ async def test_public_sources_hide_internal_details(client, session):
     assert "target_value" not in source
 
 
+async def test_source_summary_counts_only_active_sources_and_keeps_pending_separate(client, session):
+    now = utcnow()
+    session.add_all([
+        CollectTarget(platform="rss", target_type="rss_feed", target_value="https://example.org/path?demo=abc",
+                      last_success_at=now),
+        CollectTarget(platform="rss", target_type="rss_feed", target_value="https://pending.example.org"),
+        CollectTarget(platform="rss", target_type="rss_feed", target_value="https://failing.example.org",
+                      consecutive_failures=3, last_success_at=now),
+        CollectTarget(platform="rss", target_type="rss_feed", target_value="https://paused.example.org", enabled=False),
+        CollectTarget(platform="rss", target_type="rss_feed", target_value="https://other.example.org", community="gone"),
+        CollectTarget(platform="bilibili", target_type="keyword_search", target_value="主题", community="blhx"),
+    ])
+    await session.commit()
+    data = (await client.get("/api/sources/health?community=all")).json()
+    assert data == {"enabled_total": 4, "total": 3, "failed": 1, "pending": 1}
+    assert (await client.get("/api/sources/health?community=blhx")).json() == {
+        "enabled_total": 1, "total": 0, "failed": 0, "pending": 0,
+    }
+    listing = await client.get("/api/sources?community=all")
+    assert "demo=abc" not in listing.text and "other.example.org" not in listing.text
+    assert any(source["name"] == "example.org" for source in listing.json()["items"])
+
+
 async def test_public_stats(client, session):
     await _seed(session)
     resp = await client.get("/api/stats")

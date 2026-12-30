@@ -320,3 +320,20 @@ async def test_manually_reenabled_search_restores_monitor_status(session, client
     assert restored.status_code == 200
     assert restored.json()["monitor_status"] == "watching"
     assert restored.json()["monitor"]["enabled"] is True
+
+
+async def test_low_confidence_scan_has_a_retry_cap_and_new_version_resets_it(session, ai):
+    raw = await _official(session, title="菲比手办发布", text="定价399元。")
+    ai.return_value = (response(merch(confidence=65)), None)
+    start = utcnow()
+    for attempt in range(discovery.MAX_SCAN_FAILURES + 2):
+        await discovery.discover_merch_candidates(session, now=start + timedelta(minutes=11 * attempt))
+    assert ai.await_count == discovery.MAX_SCAN_FAILURES
+    assert not list(await session.scalars(select(Product)))
+    scan = await session.get(MerchScan, raw.id)
+    assert scan.content_version == 1
+    assert scan.result["products"]
+    session.add(ContentVersion(raw_content_id=raw.id, version=2, title="菲比手办发布", text="定价399元。"))
+    await session.commit()
+    ai.return_value = (response(merch()), None)
+    assert (await discovery.discover_merch_candidates(session, now=start + timedelta(days=1)))["created"] == 1

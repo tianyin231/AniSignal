@@ -253,10 +253,6 @@ async def ingest_items(
                 exc,
             )
     await session.commit()
-    if stats.touched_content_ids and get_community(community).domain == "news":
-        from app.services.public_cache import bump_visibility_version
-
-        await bump_visibility_version()
     return stats
 
 
@@ -517,9 +513,17 @@ def _add_version(
     rules: list,
     community: str | None = None,
 ) -> None:
-    if get_community(community or content.community).domain == "news":
-        # 新内容或正文变化先进入候选池，避免未筛选的搜索结果直接公开。
-        content.hidden = True
+    scope = community or content.community
+    if get_community(scope).domain == "news":
+        from app.services.news_profiles import get_news_profile
+
+        # 只允许结构化来源以原文模式展示待审内容。改稿不能让先前撤下的内容自动再公开。
+        structured = str(content.platform) in get_news_profile(scope).structured_platforms
+        content.raw_only = structured and not content.hidden and content.manual_hidden is not True
+        content.hidden = not content.raw_only
+        if content.manual_hidden is False:
+            # 快讯改稿后需要重新确认，旧稿的人工放行不自动延伸到新正文。
+            content.manual_hidden = None
     session.add(
         ContentVersion(
             raw_content_id=content.id,
@@ -647,8 +651,4 @@ async def reparse_contents(
         content.content_hash = fingerprint
         updated += 1
     await session.commit()
-    if updated and any(get_community(c.community).domain == "news" for c in rows):
-        from app.services.public_cache import bump_visibility_version
-
-        await bump_visibility_version()
     return {"checked": checked, "updated": updated, "failed": failed}

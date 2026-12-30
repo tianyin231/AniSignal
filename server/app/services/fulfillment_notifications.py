@@ -48,7 +48,7 @@ async def fulfillment_notification_payload(
         return None
     ids = sorted({raw.id for signal, evidence, raw, _ in data[0]
                   if signal.review_status == "verified" and raw.community == product.community
-                  and not raw.hidden and evidence.role != "excluded"})
+                  and raw.visible and evidence.role != "excluded"})
     items = await load_candidates(
         session, None, datetime(1970, 1, 1), utcnow() + timedelta(seconds=1),
         content_ids=ids, community=product.community, preferences=preferences,

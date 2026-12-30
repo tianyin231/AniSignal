@@ -106,11 +106,11 @@ async def save_source(session, body, key=None):
     return {"created": not bool(body.get("patch")), "source": source_view(row)}
 
 
-async def content_row(session, key):
+async def content_row(session, key, *, lock=False):
     alias = await session.get(NewsArchive, ("article", key))
     match = re.fullmatch(r"(?:as|content)-(\d+)", key)
     rid = alias.raw_content_id if alias else int(match[1]) if match else None
-    row = await session.get(RawContent, rid) if rid is not None else None
+    row = await session.get(RawContent, rid, populate_existing=lock, with_for_update=lock) if rid is not None else None
     if row is None or row.community != "ai":
         raise HTTPException(404)
     version = await session.scalar(select(ContentVersion).where(ContentVersion.raw_content_id == row.id)
@@ -173,7 +173,7 @@ async def request(session, path, *, method, params, body, queue=None):
     if parts[0] == "content":
         if len(parts) == 1 and method == "GET":
             return await content_search(session, str(params.get("q") or "")[:200])
-        raw, version, review = await content_row(session, parts[1])
+        raw, version, review = await content_row(session, parts[1], lock=method == "POST")
         if len(parts) == 2 and method == "GET":
             receipts = list(await session.scalars(select(EditorialReceipt).where(EditorialReceipt.ref_id == raw.id)
                 .order_by(EditorialReceipt.id.desc()).limit(10)))
@@ -186,20 +186,18 @@ async def request(session, path, *, method, params, body, queue=None):
         if method == "POST" and parts[2] == "visibility":
             if not body.get("reason") or body.get("version") != version.version:
                 raise HTTPException(409, "请刷新内容版本并填写原因")
-            raw.hidden = body.get("visibility") != "public"
+            raw.raw_only = False
+            raw.hidden = raw.manual_hidden = body.get("visibility") != "public"
             session.add(NewsArchive(kind="visibility", key=f"{time.time_ns():020d}-{uuid4().hex[:8]}", raw_content_id=raw.id,
                 payload={"hidden": raw.hidden, "reason": body["reason"], "content_version": version.version}, created_at=utcnow()))
             if not raw.hidden and review and review.news:
                 review.relevant, review.promotional, review.violation = True, False, False
                 review.news = {**review.news, "newsworthy": True}
             await session.commit()
-            from app.services.public_cache import bump_visibility_version
-
-            await bump_visibility_version()
             return {"ok": True}
         if method == "POST" and parts[2] == "rerun":
             if body.get("step") == "analyze":
-                return {"job_id": await queue.enqueue_review([raw.id])}
+                return {"job_id": await queue.enqueue_review([raw.id], force=True)}
             if body.get("step") == "group":
                 grouping = await session.get(NewsGrouping, raw.id)
                 if grouping:

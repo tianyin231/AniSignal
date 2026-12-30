@@ -500,3 +500,29 @@ async def test_ai_review_stores_fulfillment_prejudgment(session, monkeypatch):
     assert review.fulfillment["schema_version"] == 2
     assert review.fulfillment["content_version"] == 1
     assert len(review.fulfillment["signals"]) == 7
+
+
+@pytest.mark.parametrize("manual_hidden,relevant,violation,expected", [
+    (True, True, False, True),
+    (False, False, False, False),
+    (False, True, True, True),
+])
+async def test_manual_visibility_survives_inflight_review(
+    client, session, admin_headers, manual_hidden, relevant, violation, expected,
+):
+    await ingest_items(session, "bilibili_search", [dict(VIDEO_RAW, bvid="BVmanual")])
+    raw = await session.scalar(select(RawContent))
+    candidate, = await curation._review_candidates(session, [raw.id], [])
+    path = f"/api/admin/contents/{raw.id}/visibility"
+    assert (await client.patch(path, headers=admin_headers, json={"hidden": manual_hidden})).status_code == 200
+    decision = dict(relevant=relevant, promotional=False, violation=violation, quality_score=85,
+                    category_hint=None, reason="复核", links=[])
+    assert await curation._persist_review_outcome(
+        session, config={"model": "test"}, candidate=candidate, decision=decision, is_news=False, hidden_ids=[],
+    )
+    assert raw.hidden is expected
+    assert (await client.get(f"/api/contents/{raw.id}")).status_code == (404 if expected else 200)
+    assert await session.get(ContentReview, raw.id)
+    # 缺失字段或字符串不能意外恢复/下架。
+    for invalid in ({}, {"hidden": "false"}):
+        assert (await client.patch(path, headers=admin_headers, json=invalid)).status_code == 422

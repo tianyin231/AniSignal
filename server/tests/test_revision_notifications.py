@@ -537,3 +537,38 @@ async def test_bot_revision_push_query_and_astrbot_config_roundtrip(session):
         assert plugin_target["notifications"]["revisions_enabled"] is False
     finally:
         sys.path.remove(str(plugin_root))
+
+
+async def test_recent_changes_fill_the_requested_page_after_noise_and_filtering(session):
+    from app.services.revision_notifications import load_official_revision_events
+
+    now = utcnow()
+    _, real, _ = await _seed_official_notice(session, external_id="real")
+    actual = await _add_version(session, real, 2, title="线上课程调整", text="报名时间更新",
+                                parsed_at=now - timedelta(minutes=40))
+    _, muted, _ = await _seed_official_notice(session, external_id="muted")
+    await _add_version(session, muted, 2, title="屏蔽词", text="活动更新", parsed_at=now - timedelta(minutes=30))
+    _, noise, original = await _seed_official_notice(session, external_id="same")
+    silent = await _add_version(session, noise, 2, title=original.title, text=original.text,
+                                parsed_at=now - timedelta(minutes=20))
+    rows, _ = await load_official_revision_events(session, limit=1, exclude_keywords=["屏蔽词"])
+    assert [item["version_id"] for item in rows] == [actual.id]
+    rows, cursor = await load_official_revision_events(session, after_version_id=actual.id,
+                                                        limit=1, exclude_keywords=["屏蔽词"])
+    assert rows == [] and actual.id < cursor < silent.id
+    rows, cursor = await load_official_revision_events(session, after_version_id=cursor, limit=1)
+    assert rows == [] and cursor == silent.id
+
+
+async def test_revision_search_walks_equal_timestamps_until_enough_matches(session):
+    from app.services.revision_notifications import load_official_revision_events
+
+    now = utcnow()
+    for index in range(19):
+        _, raw, _ = await _seed_official_notice(session, external_id=f"same-time-{index}")
+        await _add_version(session, raw, 2, title=f"预约变更 {index}", text="时间改至下周", parsed_at=now)
+    rows, _ = await load_official_revision_events(
+        session, since_parsed_at=now - timedelta(minutes=5), limit=2,
+        matches=lambda item: item["title"] in {"预约变更 0", "预约变更 1"},
+    )
+    assert [item["title"] for item in rows] == ["预约变更 1", "预约变更 0"]

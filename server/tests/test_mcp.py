@@ -421,3 +421,25 @@ async def test_mcp_authenticated_personalization_watch_feed_and_token_rotation(c
     assert rot.status_code == 200
     assert (await _rpc(client, "ping", headers=headers)).status_code == 401
     assert (await _rpc(client, "ping", query=f"?token={rot.json()['token']}")).status_code == 200
+
+
+async def test_event_links_do_not_bridge_partitions_in_tools_or_messages(client, session):
+    from app.services.notifications import group_candidates
+
+    seeded = await _seed_rich_dataset(session)
+    foreign = seeded["raw_hsr"]
+    event = Event(community="wuwa", title="错挂的跨区事件", category="delay")
+    session.add(event)
+    await session.flush()
+    session.add(Evidence(event_id=event.id, raw_content_id=foreign.id))
+    await session.commit()
+    for name, arguments in [
+        ("list_events", {"community": "wuwa", "hours": 48}),
+        ("get_content_detail", {"content_id": foreign.id}),
+    ]:
+        result = (await _rpc(client, "tools/call", {"name": name, "arguments": arguments})).json()["result"]
+        assert not result["isError"]
+        assert "错挂的跨区事件" not in result["content"][0]["text"]
+    message = await group_candidates(session, [{"id": foreign.id, "title": "本区消息", "text": "原文",
+                                                "community": "hsr", "keywords": [], "identity": "official"}])
+    assert message[0]["event_id"] is None and message[0]["title"] == "本区消息"

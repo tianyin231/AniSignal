@@ -4,7 +4,7 @@ from datetime import timedelta
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -14,12 +14,14 @@ from app.api.public import (
     EVENTS_CACHE_SECONDS,
     MAX_PUBLIC_OFFSET,
     PUBLIC_CACHE_SECONDS,
+    public_view_key,
     visibility_key,
+    visible_event_evidence,
 )
 from app.clock import utcnow
 from app.communities import COMMUNITIES, CommunityOrAllSlug, CommunitySlug, community_conditions, is_all_community
 from app.db import get_session
-from app.models import ContentReview, ContentVersion, Evidence, RawContent, Source
+from app.models import ContentReview, ContentVersion, RawContent, Source
 from app.schemas.api import (
     EventListOut,
     EventOut,
@@ -68,13 +70,14 @@ async def _home_changes(session, community, blocks):
         (meta.active and key not in blocks.communities) if is_all_community(community) else key == community
     )]
     now = utcnow()
-    revisions, _ = await load_official_revision_events(
-        session, communities=scope, since_parsed_at=now - timedelta(days=3), limit=30,
-    )
     hidden = blocks.raw_platforms("game")
+    revisions, _ = await load_official_revision_events(
+        session, communities=scope, since_parsed_at=now - timedelta(days=3), limit=4,
+        matches=(lambda item: item["platform"] not in hidden) if hidden else None,
+    )
     notices = [
         {k: r[k] for k in ("content_id", "community", "title", "parsed_at", "change_label")}
-        for r in revisions if r["platform"] not in hidden
+        for r in revisions
     ]
     rows = await session.execute(
         select(Product.slug, Product.name, Product.community, ProductSignal.signal_type, ProductSignal.updated_at)
@@ -85,7 +88,7 @@ async def _home_changes(session, community, blocks):
             Product.community.in_(scope), ProductSignal.community == Product.community,
             ProductSignal.active.is_(True), ProductSignal.review_status == "verified",
             ProductSignal.updated_at >= now - timedelta(days=7),
-            RawContent.community == Product.community, RawContent.hidden.is_(False),
+            RawContent.community == Product.community, RawContent.visible,
             RawContent.platform.notin_(hidden), ProductSignalEvidence.role != "excluded",
         )
         .order_by(ProductSignal.updated_at.desc(), ProductSignal.id.desc()).limit(30)
@@ -97,7 +100,7 @@ async def _home_changes(session, community, blocks):
         # 可能是送测或未注明购买方式的开箱，不能在首页推断为自购到货。
         label = "实物开箱" if kind == "consumer_received" else SIGNAL_LABELS.get(kind, "履约进展")
         products.setdefault(slug, dict(slug=slug, name=name, community=key, label=label, updated_at=at))
-    return {"revisions": notices[:4], "products": list(products.values())[:4]}
+    return {"revisions": notices, "products": list(products.values())[:4]}
 
 
 @router.get("/events", response_model=EventListOut)
@@ -117,12 +120,12 @@ async def list_events(
 ):
     from app.models import Event as EventModel
     from app.models import Product as ProductModel
-    from app.services.views import events_to_out
+    from app.services.views import events_to_out, load_event_page
 
     hidden = request_hidden(request)
     cache = getattr(request.app.state, "redis", None)
     cache_key = (
-        f"{CACHE_PREFIX}events:{community}:{limit}"
+        await public_view_key(session, cache, f"events:{community}:{limit}")
         if (
             not hidden
             and category is None
@@ -137,21 +140,7 @@ async def list_events(
     )
 
     async def _load() -> EventListOut:
-        # 资讯事件由专用发布层重新核对审核版本与引用，避免游戏出口暴露旧摘要。
-        conditions = [EventModel.is_active.is_(True), EventModel.category != "ai_news",
-                      *community_conditions(EventModel.community, community, hidden)]
-        latest_evidence_sq = (
-            select(
-                Evidence.event_id.label("event_id"),
-                func.max(
-                    publication_column(fallback=True)
-                ).label("latest_evidence_at"),
-            )
-            .join(RawContent, RawContent.id == Evidence.raw_content_id)
-            .where(Evidence.role != "excluded", RawContent.hidden.is_(False))
-            .group_by(Evidence.event_id)
-            .subquery()
-        )
+        conditions = community_conditions(EventModel.community, community, hidden)
         if category:
             conditions.append(EventModel.category == category)
         if product_slug:
@@ -161,18 +150,6 @@ async def list_events(
             conditions.append(EventModel.product_id == (product.id if product else -1))
         if importance is not None:
             conditions.append(EventModel.importance.is_(importance))
-        if published_within_hours:
-            cutoff = utcnow() - timedelta(hours=published_within_hours)
-            recent_event_ids = (
-                select(Evidence.event_id)
-                .join(RawContent, RawContent.id == Evidence.raw_content_id)
-                .where(
-                    publication_column() >= cutoff,
-                    Evidence.role != "excluded",
-                    RawContent.hidden.is_(False),
-                )
-            )
-            conditions.append(EventModel.id.in_(recent_event_ids))
         if q:
             from app.services.search import event_search_condition, supports_mysql_fts
 
@@ -180,27 +157,8 @@ async def list_events(
             if search_cond is not None:
                 conditions.append(search_cond)
 
-        total = await session.scalar(
-            select(func.count(EventModel.id))
-            .join(latest_evidence_sq, latest_evidence_sq.c.event_id == EventModel.id)
-            .where(*conditions)
-        ) or 0
-        events = list(
-            (
-                await session.execute(
-                    select(EventModel)
-                    .join(latest_evidence_sq, latest_evidence_sq.c.event_id == EventModel.id)
-                    .where(*conditions)
-                    .order_by(
-                        latest_evidence_sq.c.latest_evidence_at.desc(),
-                        EventModel.importance.desc(),
-                        EventModel.id.desc(),
-                    )
-                    .limit(limit)
-                    .offset(offset)
-                )
-            ).scalars()
-        )
+        cutoff = utcnow() - timedelta(hours=published_within_hours) if published_within_hours else None
+        events, total = await load_event_page(session, conditions, limit=limit, offset=offset, cutoff=cutoff)
         items = await events_to_out(session, events)
         return EventListOut(items=items, total=total)
 
@@ -212,8 +170,11 @@ async def get_event(event_id: int, session: AsyncSession = Depends(get_session))
     from app.models import Event as EventModel
     from app.services.views import events_to_out
 
-    event = await session.get(EventModel, event_id)
-    if event is None or not event.is_active or event.category == "ai_news":
+    event = await session.scalar(select(EventModel).where(
+        EventModel.id == event_id, EventModel.is_active.is_(True), EventModel.category != "ai_news",
+        visible_event_evidence(EventModel),
+    ))
+    if event is None:
         raise HTTPException(status_code=404, detail="event not found")
     return (await events_to_out(session, [event], include_detail=True))[0]
 
@@ -258,7 +219,7 @@ async def list_products(
 
     hidden = request_hidden(request)
     cache = getattr(request.app.state, "redis", None)
-    cache_key = f"{CACHE_PREFIX}products:{community}" if not hidden else None
+    cache_key = await public_view_key(session, cache, f"products:{community}") if not hidden else None
 
     async def _load() -> ProductListOut:
         products = await _public_products(session, community, hidden)
@@ -404,7 +365,7 @@ async def _collect_official_links(session: AsyncSession, community: str) -> list
             .join(ContentReview, ContentReview.raw_content_id == RawContent.id, isouter=True)
             .where(
                 Source.identity == "official",
-                RawContent.hidden.is_(False),
+                RawContent.visible,
                 RawContent.community == community,
                 ContentReview.links.is_(None),  # AI 已提取过的内容不再走规则回退
                 publication_time >= utcnow() - timedelta(days=30),
@@ -483,7 +444,7 @@ async def _ai_official_links(session: AsyncSession, community: str) -> list[dict
             .where(
                 Source.identity == "official",
                 ContentReview.links.is_not(None),
-                RawContent.hidden.is_(False),
+                RawContent.visible,
                 RawContent.community == community,
                 publication_time >= utcnow() - timedelta(days=30),
             )
@@ -550,7 +511,8 @@ async def official_links(
 
     优先用 AI 审核提取的链接（带简体中文名称）；尚未审核的内容退回规则提取。
     """
-    cached = _official_links_cache.get(community)
+    key = (community, await visibility_key(session))
+    cached = _official_links_cache.get(key)
     if cached is not None:
         return {"items": cached}
     items = await _ai_official_links(session, community)
@@ -561,5 +523,5 @@ async def official_links(
             items.append(item)
         if len(items) >= 30:
             break
-    _official_links_cache.set(community, items, ttl_seconds=_OFFICIAL_LINKS_TTL_SECONDS)
+    _official_links_cache.set(key, items, ttl_seconds=_OFFICIAL_LINKS_TTL_SECONDS)
     return {"items": items}

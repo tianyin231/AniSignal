@@ -66,7 +66,7 @@ async def _move_videos(session: AsyncSession, games: set[str]) -> dict[int, str]
         .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
         .where(
             RawContent.platform == "bilibili", RawContent.content_type == "video",
-            RawContent.hidden.is_(False), RawContent.community.in_(games),
+            RawContent.visible, RawContent.community.in_(games),
             Source.identity == "official", Source.external_id.in_(owners),
             ~ContentVersion.parser_version.contains("+admin"), RawContent.id.notin_(protected),
             RawContent.id.notin_(select(ProductSignalEvidence.raw_content_id)),

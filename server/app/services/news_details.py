@@ -21,21 +21,22 @@ from app.services import native_news
 
 async def raw_article(session, raw_id: int, *, community: str | None = None) -> dict:
     """原文直出详情页：允许读取尚未经 AI 审核（或已过审）的资讯候选原文，拒绝已被判违规/推广的条目。"""
-    from app.models import ContentReview, Evidence, RawContent, Source
-    from app.services.ai_news import plain_excerpt
+    from app.models import ContentReview, RawContent, Source
+    from app.services.ai_news import _raw_news_candidates, plain_excerpt
 
-    community_clause = (
-        RawContent.community == community
-        if community
-        else RawContent.community.in_(news_community_keys() or ("ai",))
-    )
+    if not community:
+        community = await session.scalar(select(RawContent.community).where(
+            RawContent.id == raw_id, RawContent.community.in_(news_community_keys() or ("ai",))))
+        if not community:
+            raise HTTPException(404, "资讯不存在")
+    candidates, _ = await _raw_news_candidates(session, (), community=community)
     row = (
         await session.execute(
             select(RawContent, ContentVersion, Source, ContentReview)
-            .join(ContentVersion, ContentVersion.raw_content_id == RawContent.id)
+            .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
             .outerjoin(Source, Source.id == RawContent.source_id)
             .outerjoin(ContentReview, ContentReview.raw_content_id == RawContent.id)
-            .where(RawContent.id == raw_id, community_clause)
+            .where(RawContent.id == raw_id, RawContent.id.in_(candidates))
             .order_by(ContentVersion.version.desc())
             .limit(1)
         )
@@ -43,39 +44,6 @@ async def raw_article(session, raw_id: int, *, community: str | None = None) -> 
     if row is None:
         raise HTTPException(404, "资讯不存在")
     raw, version, source, review = row
-    excluded = await session.scalar(
-        select(Evidence.raw_content_id).where(
-            Evidence.raw_content_id == raw.id, Evidence.role == "excluded"
-        )
-    )
-    if excluded is not None:
-        raise HTTPException(404, "资讯已撤下")
-    is_review_current = bool(
-        review
-        and review.news
-        and review.news.get("content_hash") == raw.content_hash
-        and review.news.get("content_version") == version.version
-    )
-    if is_review_current:
-        is_approved = bool(
-            review.relevant
-            and not review.promotional
-            and not review.violation
-            and review.news.get("newsworthy")
-        )
-        if not is_approved:
-            raise HTTPException(404, "资讯不符合收录标准")
-        if raw.hidden:
-            raise HTTPException(404, "资讯已撤下")
-    elif raw.hidden:
-        latest_vis = await session.scalar(
-            select(NewsArchive)
-            .where(NewsArchive.kind == "visibility", NewsArchive.raw_content_id == raw.id)
-            .order_by(NewsArchive.created_at.desc(), NewsArchive.key.desc())
-            .limit(1)
-        )
-        if latest_vis is not None and latest_vis.payload.get("hidden"):
-            raise HTTPException(404, "资讯已撤下")
     text = version.text or ""
     html_body = sanitize_html(text)
     if not html_body and text.strip():

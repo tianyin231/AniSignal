@@ -431,3 +431,10 @@ async def test_webhook_account_crud_limit_test_and_delivery(session, client, mon
     )
     assert len(deliveries) == 2
     assert all(d.status == "sent" for d in deliveries)
+
+    # 最近一次变更发生在唯一依据被下架之后，全部事件通道也必须跳过。
+    raw.hidden = True
+    session.add(EventRevision(event_id=ev.id, actor="engine", note="事件更新"))
+    await session.commit()
+    assert (await webhooks_service.run_webhook_notifications(session))["sent"] == 0
+    assert len(sent_calls) == 2

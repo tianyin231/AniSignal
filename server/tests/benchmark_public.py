@@ -85,3 +85,45 @@ async def test_profile(client, session, engine, monkeypatch):
                     print("PERF", name, state, ms, len(queries), size)
     for (name, state), values in samples.items():
         print(name, state, f"median={median(values):.2f}ms max={max(values):.2f}ms")
+
+
+async def test_content_pages(client, session, monkeypatch):
+    """对照两个版本时固定 240 条修订（低于旧实现截断点），同时校验排序与精确总数。"""
+    now = utcnow()
+    n, changed = 20_000, 240
+    session.add(Source(id=1, platform="kuro_cn", external_id="notices", identity="official"))
+    await session.flush()
+    for start in range(1, n + 1, 1000):
+        ids = range(start, start + 1000)
+        await session.execute(insert(RawContent), [
+            dict(id=i, platform="kuro_cn", external_id=str(i), community="wuwa", content_type="notice",
+                 source_id=1, published_at=now - timedelta(minutes=i * 2), collected_at=now - timedelta(minutes=i),
+                 latest_version_id=i) for i in ids
+        ])
+        await session.execute(insert(ContentVersion), [
+            dict(id=i, raw_content_id=i, title=f"公告{i}", text="原公告内容" * 40) for i in ids
+        ])
+    session.add_all(ContentVersion(raw_content_id=i, version=2, title=f"修订公告{i}", text="新的安排" * 40)
+                    for i in range(1, changed + 1))
+    await session.commit()
+    cache = MemoryCache()
+    monkeypatch.setattr(app.state, "redis", cache, raising=False)
+    samples = defaultdict(list)
+    cases = {"list": "", "revised": "&identity=official&revised_only=true"}
+    for run in range(9):
+        for name in (cases if run % 2 else reversed(cases)):
+            cache.clear()
+            url = "/api/contents?community=all&limit=30&offset=0" + cases[name]
+            for kind in ("cold", "warm"):
+                start = perf_counter()
+                response = await client.get(url)
+                elapsed = (perf_counter() - start) * 1000
+                response.raise_for_status()
+                data = response.json()
+                assert data["total"] == (changed if name == "revised" else n)
+                assert [x["id"] for x in data["items"]] == list(range(1, 31))
+                assert all(x["revision_count"] == 1 for x in data["items"])
+                if run >= 2:
+                    samples[name, kind].append(elapsed)
+    for (name, kind), ms in sorted(samples.items()):
+        print(f"{name} {kind} n={len(ms)} median={median(ms):.2f}ms min={min(ms):.2f}ms max={max(ms):.2f}ms")

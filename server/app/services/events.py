@@ -148,7 +148,7 @@ async def load_classified_contents(
             select(Evidence.raw_content_id).where(Evidence.role == "excluded")
         )
     )
-    where_clauses: list = [RawContent.hidden.is_(False)]
+    where_clauses: list = [RawContent.visible]
     if only_raw_ids is not None:
         where_clauses.append(RawContent.id.in_(only_raw_ids))
     if communities is not None:

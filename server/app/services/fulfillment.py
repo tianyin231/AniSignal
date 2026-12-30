@@ -85,7 +85,7 @@ async def load_fulfillment_reviews(session: AsyncSession, raw_ids: set[int]) -> 
     result = {rid: row.fulfillment for rid, row in reviews.items()
               if row.relevant and not row.violation and not row.promotional and row.fulfillment}
     scans = await session.scalars(select(MerchScan).join(RawContent).join(Source).where(
-        MerchScan.raw_content_id.in_(raw_ids), Source.identity == "official", RawContent.hidden.is_(False)))
+        MerchScan.raw_content_id.in_(raw_ids), Source.identity == "official", RawContent.visible))
     for scan in scans:
         found = (scan.result or {}).get("fulfillment")
         if not found:
@@ -148,7 +148,7 @@ async def sync_product_signals(
                 Event.is_active.is_(True),
                 Evidence.role == "support",
                 RawContent.community == product_community,
-                RawContent.hidden.is_(False),
+                RawContent.visible,
                 ~select(Evidence.id).where(
                     Evidence.raw_content_id == RawContent.id, Evidence.role == "excluded",
                 ).correlate(RawContent).exists(),
@@ -307,7 +307,7 @@ async def active_signal_evidences_by_product(
                 ProductSignal.active.is_(True),
                 ProductSignal.community == Product.community,
                 RawContent.community == Product.community,
-                RawContent.hidden.is_(False),
+                RawContent.visible,
                 ProductSignalEvidence.role != "excluded",
             )
             .order_by(ProductSignal.product_id, ProductSignal.occurred_at.desc(), ProductSignal.id.desc())
@@ -333,7 +333,7 @@ async def _active_signal_rows(session: AsyncSession, product_id: int) -> list[tu
                 ProductSignal.active.is_(True),
                 ProductSignal.community == Product.community,
                 RawContent.community == Product.community,
-                RawContent.hidden.is_(False),
+                RawContent.visible,
                 ProductSignalEvidence.role != "excluded",
             )
             .order_by(ProductSignal.occurred_at.desc(), ProductSignal.id.desc())
@@ -381,7 +381,7 @@ async def load_products_signal_data(
                 ProductSignal.active.is_(True),
                 ProductSignal.community == Product.community,
                 RawContent.community == Product.community,
-                RawContent.hidden.is_(False),
+                RawContent.visible,
                 ProductSignalEvidence.role != "excluded",
             )
             .order_by(ProductSignal.occurred_at.desc(), ProductSignal.id.desc())
@@ -688,7 +688,7 @@ async def review_product_signal(
     if evidence is None:
         raise ValueError("signal_evidence_not_found")
     raw = await session.get(RawContent, evidence.raw_content_id)
-    if product is None or raw is None or raw.hidden or raw.community != product.community or signal.community != product.community:
+    if product is None or raw is None or not raw.visible or raw.community != product.community or signal.community != product.community:
         raise ValueError("signal_not_found")
     if acquisition_type is not None and acquisition_type not in ACQUISITION_TYPES:
         raise ValueError("invalid_acquisition_type")

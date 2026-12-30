@@ -240,7 +240,7 @@ async def discover_merch_candidates(
             Source.identity == "official",
             RawContent.community.in_([key for key, meta in COMMUNITIES.items() if meta.domain == "game"]),
             *([RawContent.id.in_(content_ids)] if content_ids is not None else []),
-            RawContent.hidden.is_(False),
+            RawContent.visible,
             or_(RawContent.collected_at >= cutoff, MerchScan.raw_content_id.is_not(None)),
             or_(MerchScan.raw_content_id.is_(None),
                 (MerchScan.content_version != ContentVersion.version) & (
@@ -300,7 +300,7 @@ async def discover_merch_candidates(
             current = await session.scalar(select(ContentVersion.version).where(
                 ContentVersion.raw_content_id == raw_id).order_by(ContentVersion.version.desc()).limit(1))
             await session.refresh(raw)
-            if raw.hidden or current != version_number:
+            if not raw.visible or current != version_number:
                 await record_usage(session, task="discover_products", config=config, usage=usage,
                                    duration_ms=int((time.monotonic() - started) * 1000), ref_id=raw_id)
                 continue
@@ -328,11 +328,15 @@ async def discover_merch_candidates(
                             "product_id": product_id, "signal_type": kind, "verdict": "uncertain",
                             "confidence": 0, "quote": "", "reason": "原文未涉及", "acquisition_type": "unknown",
                         })
-                scan.content_version = version_number if len(confirmed) == len(items) else 0
-                scan.result = {"products": [item.model_dump(mode="json") for item in items], "fulfillment": {
+                result = {"products": [item.model_dump(mode="json") for item in items], "fulfillment": {
                     "schema_version": 2, "content_version": version_number, "kind": "none", "confidence": 95,
                     "reason": "官方周边正文分析", "signals": list(signals.values()),
                 }}
+                if len(confirmed) == len(items):
+                    scan.content_version, scan.result = version_number, result
+                else:
+                    # 低置信度仍可复查，但与异常回复共享同一版本的重试上限。
+                    _mark_scan_retry(scan, version_number, result)
                 await session.flush()
                 if matched_ids:
                     from app.services.events import run_aggregation
@@ -358,12 +362,16 @@ async def _record_scan_failure(session: AsyncSession, raw_id: int, version: int)
     scan = await session.get(MerchScan, raw_id, populate_existing=True)
     if scan is None:
         return
+    _mark_scan_retry(scan, version, scan.result or {})
+    await session.commit()
+
+
+def _mark_scan_retry(scan: MerchScan, version: int, result: dict) -> None:
     failure = (scan.result or {}).get("failure") or {}
     count = int(failure.get("count") or 0) + 1 if failure.get("version") == version else 1
-    scan.result = {**(scan.result or {}), "failure": {"version": version, "count": count}}
+    scan.result = {**result, "failure": {"version": version, "count": count}}
     if count >= MAX_SCAN_FAILURES:
         scan.content_version = version
-    await session.commit()
 
 
 async def accept_product_candidate(session: AsyncSession, candidate_id: int) -> Product:

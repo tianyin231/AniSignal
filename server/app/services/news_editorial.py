@@ -189,7 +189,7 @@ async def _apply_grouping(session, record: NewsRecord, choice: dict, candidates:
     review = await session.get(ContentReview, record.raw.id, populate_existing=True)
     latest = await session.scalar(select(ContentVersion.version).where(ContentVersion.raw_content_id == raw.id)
         .order_by(ContentVersion.version.desc()).limit(1))
-    if (raw.hidden or (raw.content_hash, latest) != original or not review or not review.news
+    if (not raw.visible or (raw.content_hash, latest) != original or not review or not review.news
             or review.news.get("content_hash") != original[0] or review.news.get("content_version") != original[1]):
         await session.rollback()
         return False
@@ -213,7 +213,7 @@ async def _apply_grouping(session, record: NewsRecord, choice: dict, candidates:
         current_event = await session.get(Event, candidate.event.id, populate_existing=True)
         candidate_version = await session.scalar(select(ContentVersion.version).where(ContentVersion.raw_content_id == fresh.id)
             .order_by(ContentVersion.version.desc()).limit(1))
-        if (not fresh or fresh.hidden or fresh.content_hash != candidate.grouping.content_hash
+        if (not fresh or not fresh.visible or fresh.content_hash != candidate.grouping.content_hash
                 or candidate_version != candidate.grouping.content_version or not candidate_review or not candidate_review.news
                 or candidate_review.news.get("content_version") != candidate_version
                 or not current_event or not current_event.is_active or current_event.manual_locked):
@@ -477,7 +477,7 @@ async def score_pending_news(session, *, limit=20, now=None, community: str | Se
             raw = await session.get(RawContent, record.raw.id, populate_existing=True)
             latest = await session.scalar(select(ContentVersion.version).where(ContentVersion.raw_content_id == content_id)
                 .order_by(ContentVersion.version.desc()).limit(1))
-            if (not raw or raw.hidden or raw.content_hash != snapshot[0] or latest != snapshot[1]
+            if (not raw or not raw.visible or raw.content_hash != snapshot[0] or latest != snapshot[1]
                     or not review or not review.news or (review.news.get("content_hash"), review.news.get("content_version")) != snapshot):
                 stats["deferred"] += 1
                 continue

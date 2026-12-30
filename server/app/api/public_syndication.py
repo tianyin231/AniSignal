@@ -13,11 +13,14 @@ from app.api.public import (
     _preview_mode,
     list_contents,
     public_site_base,
+    visibility_key,
+    visible_event_evidence,
 )
 from app.communities import COMMUNITIES, CommunityOrAllSlug, DEFAULT_COMMUNITY, is_all_community
 from app.db import get_session
 from app.models import ContentVersion, RawContent, Source
 from app.schemas.api import PublicContentItem
+from app.services.product_matching import foreign_product
 from app.services.public_cache import rss_cache as _RSS_CACHE, sitemap_cache as _SITEMAP_CACHE
 
 router = APIRouter(prefix="/api")
@@ -25,7 +28,7 @@ router = APIRouter(prefix="/api")
 _RSS_TTL_SECONDS = 300
 _SITEMAP_TTL_SECONDS = 3600
 _SITEMAP_PAGES = (
-    "/", "/ai", "/ai/reports", "/ai/sources", "/official", "/calendar", "/events", "/products", "/steam", "/contents",
+    "/", "/columns", "/galgame", "/reports", "/ai", "/ai/reports", "/ai/sources", "/official", "/calendar", "/events", "/products", "/steam", "/contents",
     "/sources", "/stats", "/about", "/intro", "/project",
 )
 
@@ -62,18 +65,22 @@ async def sitemap(request: Request, session: AsyncSession = Depends(get_session)
     from app.models import Product as ProductModel
 
     base = public_site_base(request)
-    cached = _SITEMAP_CACHE.get(base)
+    key = (base, await visibility_key(session))
+    cached = _SITEMAP_CACHE.get(key)
     if cached is not None:
         return Response(content=cached, media_type="application/xml; charset=utf-8")
 
     entries: list[tuple[str, datetime | None]] = [(path, None) for path in _SITEMAP_PAGES]
-    entries.extend((f"/?community={key}", None) for key, meta in COMMUNITIES.items() if meta.domain == "game")
+    entries.extend((f"/?community={key}", None) for key, meta in COMMUNITIES.items() if meta.active and meta.domain == "game")
     entries.extend((f"/contents?community={key}", None) for key, meta in COMMUNITIES.items() if meta.active and meta.domain == "feed")
-    products = await session.execute(select(ProductModel.slug, ProductModel.community, ProductModel.fulfillment_updated_at))
-    entries.extend((f"/products/{slug}?community={community}", updated) for slug, community, updated in products)
+    products = await session.execute(select(
+        ProductModel.slug, ProductModel.community, ProductModel.fulfillment_updated_at, ProductModel.name,
+    ))
+    entries.extend((f"/products/{slug}?community={community}", updated)
+                   for slug, community, updated, name in products if not foreign_product(name, community))
     events = await session.execute(
         select(EventModel.id, EventModel.last_updated_at)
-        .where(EventModel.is_active.is_(True), EventModel.category != "ai_news")
+        .where(EventModel.is_active.is_(True), EventModel.category != "ai_news", visible_event_evidence(EventModel))
         .order_by(EventModel.last_updated_at.desc())
         .limit(5000)
     )
@@ -85,7 +92,7 @@ async def sitemap(request: Request, session: AsyncSession = Depends(get_session)
         parts.append(f"<url><loc>{escape(base + path)}</loc>{lastmod}</url>")
     parts.append("</urlset>")
     xml = "\n".join(parts)
-    _SITEMAP_CACHE.set(base, xml, ttl_seconds=_SITEMAP_TTL_SECONDS)
+    _SITEMAP_CACHE.set(key, xml, ttl_seconds=_SITEMAP_TTL_SECONDS)
     return Response(content=xml, media_type="application/xml; charset=utf-8")
 
 
@@ -149,7 +156,7 @@ async def rss_feed(
 ):
     """RSS 2.0 订阅源：默认最新内容流，可选 revised_only=true 仅输出实质修订流，5 分钟进程内缓存。"""
     only_revised = revised_only is True
-    cache_key = f"{community}|{q or ''}|{int(only_revised)}|{limit}"
+    cache_key = (community, q or "", only_revised, limit, await visibility_key(session))
     cached = _RSS_CACHE.get(cache_key)
     if cached is not None:
         return Response(content=cached, media_type="application/rss+xml; charset=utf-8")
@@ -218,7 +225,7 @@ async def personal_rss_feed(
     base = public_site_base(request)
     prefs = user.feed_preferences or {}
     conditions: list = [
-        RawContent.hidden.is_(False),
+        RawContent.visible,
         ContentVersion.category.notin_(HIDDEN_CATEGORIES) | ContentVersion.category.is_(None),
         *preference_conditions(prefs),
     ]
@@ -272,21 +279,18 @@ async def personal_rss_feed(
         allowed_comms = prefs.get("communities") or [
             key for key in COMMUNITIES if key not in blocks.communities
         ]
+
+        def allowed(ev):
+            meta = COMMUNITIES.get(ev["community"])
+            domain = meta.domain if meta else "game"
+            return ev["platform"] not in hidden_platforms and f"{domain}:{ev['platform']}" not in blocks.platforms
+
         rev_events, _ = await load_official_revision_events(
-            session,
-            communities=allowed_comms,
-            exclude_keywords=prefs.get("exclude_keywords") or None,
-            limit=max(limit * 3, 60),
+            session, communities=allowed_comms, exclude_keywords=prefs.get("exclude_keywords") or None,
+            limit=limit, matches=allowed if hidden_platforms or blocks.platforms else None,
         )
         rev_items: list[PublicContentItem] = []
         for ev in rev_events:
-            if hidden_platforms and ev["platform"] in hidden_platforms:
-                continue
-            if blocks.platforms:
-                comm_meta = COMMUNITIES.get(ev["community"])
-                domain = comm_meta.domain if comm_meta else "game"
-                if f"{domain}:{ev['platform']}" in blocks.platforms:
-                    continue
             change_head = f"v{ev['from_version']}→v{ev['to_version']}（{ev['change_label']}）"
             body_lines = [change_head, *(ev.get("change_lines") or [])]
             rev_items.append(
@@ -312,8 +316,6 @@ async def personal_rss_feed(
                     has_source_revision=True,
                 )
             )
-            if len(rev_items) >= limit:
-                break
         xml = _render_rss_xml(
             rev_items,
             title="AniSignal 个人订阅 · 官方修订",

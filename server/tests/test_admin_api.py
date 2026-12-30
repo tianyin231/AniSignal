@@ -89,6 +89,29 @@ async def test_recent_target_warnings(client, admin_headers, session):
     assert data["weekly_slow_seconds"] == 24
 
 
+async def test_target_week_and_total_use_daily_stats_after_run_cleanup(client, admin_headers, session):
+    from datetime import timedelta
+
+    from app.clock import beijing_date
+    from app.models import CollectionDailyStat, CollectRun
+
+    target = CollectTarget(platform="rss", target_type="rss_feed", target_value="https://example.org")
+    session.add(target)
+    await session.flush()
+    for days, state, quantity in [(60, "success", 56), (6, "success", 5), (0, "partial", 2)]:
+        session.add(CollectionDailyStat(target_id=target.id, stat_date=beijing_date() - timedelta(days=days),
+                                        status=state, runs=3, detailed_runs=3, items_fetched=8,
+                                        items_new=quantity, items_updated=1, duration_ms=63000))
+    session.add(CollectRun(target_id=target.id, status="partial", items_new=2, items_fetched=8))
+    await session.commit()
+    data = (await client.get("/api/admin/collect-targets", headers=admin_headers)).json()[0]
+    assert data["total_items_new"] == 63
+    assert data["weekly_runs"] == 6 and data["weekly_fetched"] == 16
+    assert data["weekly_new"] == 7 and data["weekly_updated"] == 2
+    assert data["weekly_slow_seconds"] == 21
+    assert not data["weekly_unchanged"]
+
+
 async def test_trigger_run(client, admin_headers, fake_queue):
     resp = await client.post(
         "/api/admin/collect-targets",
@@ -192,7 +215,22 @@ async def test_content_moderation_flow(client, admin_headers, session):
     resp = await client.get(f"/api/contents/{raw.id}")
     assert resp.json()["title"] == "鸣潮联动活动情报（已修订）"
 
-    # 重审：清掉旧判定并入队
+    # MySQL 的 parser_version 只有 16 字符；连续人工修订不应反复累加标记。
+    for n in range(4):
+        response = await client.patch(f"/api/admin/contents/{raw.id}", headers=admin_headers,
+                                      json={"title": f"人工修订 {n}"})
+        assert response.status_code == 200
+    last = await session.scalar(select(ContentVersion).where(ContentVersion.raw_content_id == raw.id)
+                                .order_by(ContentVersion.version.desc()).limit(1))
+    assert last.parser_version.count("+admin") == 1 and len(last.parser_version) <= 16
+    assert last.normalized_json["title"] == last.title
+    conflict = await client.patch(f"/api/admin/contents/{raw.id}", headers=admin_headers,
+                                  json={"title": "过时草稿", "base_version": last.version - 1})
+    assert conflict.status_code == 409
+    current = await client.get(f"/api/admin/contents/{raw.id}/detail", headers=admin_headers)
+    assert current.json()["title"] == "人工修订 3"
+
+    # 重审：强制重新判定，不预先删除旧结果
     resp = await client.post(f"/api/admin/contents/{raw.id}/review", headers=admin_headers)
     assert resp.status_code == 200
     from tests.factories import FakeQueue as _FakeQueue
@@ -467,3 +505,92 @@ def test_youtube_handle_parsing_and_page_extraction():
     html = ('<script>{"channelId":"UC' + "z" * 22 + '"}</script>'
             '<link rel="canonical" href="https://www.youtube.com/channel/UC' + "d" * 22 + '">')
     assert _CANONICAL_RE.search(html).group(1) == "UC" + "d" * 22
+
+
+async def test_content_tier_paginates_all_and_separates_communities(client, admin_headers, session):
+    from sqlalchemy import insert
+
+    from app.models import CollectTarget, RawContent
+
+    session.add(CollectTarget(platform="bilibili", target_type="keyword_search",
+                              target_value="同名词", tier="core", community="wuwa"))
+    await session.execute(insert(RawContent), [
+        dict(platform="bilibili", content_type="video", external_id=f"V{index}",
+             community="ai" if index == 1 else "wuwa", matched_keywords=["同名词"] if index < 2 else [])
+        for index in range(2005)
+    ])
+    await session.commit()
+    for tier, offset, total, ids in [("core", 0, 1, ["V0"]), ("general", 0, 1, ["V1"]),
+                                     ("none", 2000, 2003, ["V4", "V3", "V2"])]:
+        data = (await client.get("/api/admin/contents", params={"tier": tier, "offset": offset},
+                                 headers=admin_headers)).json()
+        assert data["total"] == total
+        assert [item["external_id"] for item in data["items"]] == ids
+        assert all(item["tier"] == tier for item in data["items"])
+
+
+async def test_restore_auto_keeps_state_until_next_review(client, admin_headers, session):
+    from app.models import RawContent, NewsArchive
+    from sqlalchemy import select
+
+    locked = RawContent(platform="rss", community="ai", external_id="auto", content_type="article", hidden=True)
+    untouched = RawContent(platform="rss", community="ai", external_id="other", content_type="article")
+    session.add_all([locked, untouched])
+    await session.commit()
+    base = "/api/admin/contents"
+    path = f"{base}/{locked.id}/visibility"
+    await client.patch(path, json={"hidden": True}, headers=admin_headers)
+    pinned = (await client.get(base, params={"manual": True}, headers=admin_headers)).json()
+    assert pinned["total"] == 1 and pinned["items"][0]["manual_hidden"] is True
+    restored = await client.patch(path, json={"hidden": None}, headers=admin_headers)
+    assert restored.json() == {"id": locked.id, "hidden": True, "manual_hidden": None}
+    assert (await client.get(base, params={"manual": True}, headers=admin_headers)).json()["total"] == 0
+    last = await session.scalar(select(NewsArchive).where(NewsArchive.raw_content_id == locked.id)
+                                .order_by(NewsArchive.key.desc()).limit(1))
+    assert last.payload["hidden"] is None
+
+
+async def test_readiness_checks_database_and_only_required_redis(client, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.db import get_session
+
+    settings = SimpleNamespace(local_mode=False)
+    monkeypatch.setattr(api_main, "get_settings", lambda: settings)
+    ping = AsyncMock(return_value=True)
+    monkeypatch.setattr(api_main.app.state, "redis", SimpleNamespace(ping=ping), raising=False)
+    assert (await client.get("/api/readyz")).json() == {"status": "ok"}
+    ping.side_effect = ConnectionError("internal address must not be returned")
+    down = await client.get("/api/readyz")
+    assert down.status_code == 503 and down.json() == {"status": "unavailable"}
+    assert down.headers["cache-control"] == "no-store"
+    settings.local_mode = True
+    assert (await client.get("/api/readyz")).status_code == 200
+    assert ping.await_count == 2
+    fake_db = SimpleNamespace(scalar=AsyncMock(side_effect=TimeoutError("internal database")))
+    monkeypatch.setitem(api_main.app.dependency_overrides, get_session, lambda: fake_db)
+    response = await client.get("/api/readyz")
+    assert response.status_code == 503 and response.json() == {"status": "unavailable"}
+    assert (await client.get("/api/healthz")).status_code == 200
+
+
+async def test_local_lifespan_never_waits_for_external_redis(session_factory, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from fastapi import FastAPI
+    from app.api import main as api_main
+    from app.services.public_cache import get_cache_redis
+
+    local = FastAPI()
+    connect = Mock(return_value=SimpleNamespace(aclose=AsyncMock()))
+    monkeypatch.setattr(api_main, "get_settings", lambda: SimpleNamespace(local_mode=True, redis_url="redis://localhost"))
+    monkeypatch.setattr(api_main.Redis, "from_url", connect)
+    monkeypatch.setattr("app.db.SessionLocal", session_factory)
+    monkeypatch.setattr("app.scheduler.loop.local_loop", AsyncMock())
+    monkeypatch.setattr("app.communities.sync_communities", AsyncMock())
+    async with api_main.lifespan(local):
+        assert local.state.queue is not None
+    connect.assert_not_called()
+    assert get_cache_redis() is None

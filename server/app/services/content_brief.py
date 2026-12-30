@@ -100,7 +100,12 @@ async def load_briefs_map(session: AsyncSession, content_ids: list[int]) -> dict
     ids = list(dict.fromkeys(int(i) for i in content_ids if i))
     if not ids:
         return {}
-    rows = list(await session.scalars(select(ContentBrief).where(ContentBrief.raw_content_id.in_(ids))))
+    rows = list(await session.scalars(
+        select(ContentBrief)
+        .join(RawContent, RawContent.id == ContentBrief.raw_content_id)
+        .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
+        .where(ContentBrief.raw_content_id.in_(ids), ContentBrief.content_version == ContentVersion.version)
+    ))
     return {row.raw_content_id: serialize_brief(row) for row in rows if row is not None}  # type: ignore[misc]
 
 
@@ -192,7 +197,7 @@ async def brief_content(session: AsyncSession, content_id: int, *, force: bool =
             .options(defer(Source.raw_json))
             .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
             .outerjoin(Source, Source.id == RawContent.source_id)
-            .where(RawContent.id == content_id, RawContent.hidden.is_(False))
+            .where(RawContent.id == content_id, RawContent.visible)
         )
     ).first()
     if row is None:
@@ -324,7 +329,7 @@ async def pending_brief_ids(
         .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
         .outerjoin(ContentBrief, ContentBrief.raw_content_id == RawContent.id)
         .where(
-            RawContent.hidden.is_(False),
+            RawContent.visible,
             RawContent.collected_at >= since,
             or_(*scope_clauses),
             or_(

@@ -8,13 +8,11 @@ import logging
 import re
 import time
 from datetime import date, timedelta
-from hashlib import sha256
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from sqlalchemy import BigInteger, cast, exists, func, or_, select
+from sqlalchemy import BigInteger, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from app.communities import (
     COMMUNITIES,
@@ -29,19 +27,23 @@ from app.communities import (
 )
 from app.db import get_session
 from app.clock import utcnow
-from app.models import CollectTarget, ContentReview, ContentVersion, Evidence, RawContent, Source, SubtitleCache
+from app.models import CollectTarget, ContentReview, ContentTopic, ContentVersion, Evidence, RawContent, Source, SubtitleCache
+from app.models.enums import Identity, Platform
 from app.schemas.api import (
     ContentDetailOut,
     ContentVersionHistoryOut,
     PublicContentItem,
     PublicContentList,
     PublicSource,
+    PublicSourceHealth,
     PublicSourceList,
     PublicStats,
     PublicSubtitles,
     StatisticsOverview,
 )
 from app.services.hidden_communities import request_blocks
+from app.services.urls import public_target_name
+from app.services.topic_index import topic_names
 from app.services.columns import content_column
 from app.services.content_preview import excerpt as _excerpt, latest_metrics as _latest_metrics
 from app.services.html import sanitize_html as _sanitize_html
@@ -50,6 +52,7 @@ from app.services.public_cache import (
     SITE_CONFIG_KEY,
     cached_dict,
     cached_model,
+    visibility_key,
     invalidate_official_links_cache,  # noqa: F401 - 测试兼容导出
     official_links_cache as _official_links_cache,  # noqa: F401 - 测试兼容导出
     sitemap_cache as _SITEMAP_CACHE,  # noqa: F401 - 测试兼容导出
@@ -94,7 +97,7 @@ async def list_highlights(
 
     blocks = request_blocks(request).scoped(community)
     cache = getattr(request.app.state, "redis", None)
-    cache_key = f"{CACHE_PREFIX}highlights:{community}:{limit}" if not blocks else None
+    cache_key = await public_view_key(session, cache, f"highlights:{community}:{limit}") if not blocks else None
 
     async def _load() -> PublicContentList:
         items = [
@@ -124,7 +127,7 @@ async def list_trending(
     blocks = request_blocks(request).scoped(community)
     cache = getattr(request.app.state, "redis", None)
     cache_key = (
-        f"{CACHE_PREFIX}trending:{community}:{hours}:{limit}"
+        await public_view_key(session, cache, f"trending:{community}:{hours}:{limit}")
         if (not blocks and hours in _TRENDING_CACHE_HOURS and limit in _TRENDING_CACHE_LIMITS)
         else None
     )
@@ -153,79 +156,19 @@ def _preview_mode(text: str | None, media: list, url: str | None) -> str:
 
 def _merge_topics(extra: dict | None, brief: dict | None, *, limit: int = 5) -> list[str]:
     """合并来源原生话题与 AI 解读标签，保序去重。"""
-    raw_topics = (extra or {}).get("topics") or []
-    brief_tags = (brief or {}).get("tags") or []
-    return list(
-        dict.fromkeys(
-            t
-            for t in (
-                *(str(x).strip() for x in raw_topics),
-                *(str(x).strip() for x in brief_tags),
-            )
-            if t
-        )
-    )[:limit]
+    merged = topic_names((extra or {}).get("topics"), (brief or {}).get("tags"))
+    return list(merged.values())[:limit]
 
 
-async def _resolve_revised_page_ids(
-    session: AsyncSession,
-    matching,
-    active_conditions: list,
-    latest_score,
-    published,
-    offset: int,
-    limit: int,
-) -> tuple[list[int], int, dict]:
-    from app.services.content_diff import load_revision_summaries
-
-    cand_query = matching(RawContent.id, RawContent.platform, active_conditions=active_conditions)
-    if latest_score is not None:
-        cand_query = cand_query.order_by(func.coalesce(latest_score, 0).desc())
-    cand_rows = list(
-        (await session.execute(cand_query.order_by(published.desc(), RawContent.id.desc()).limit(250))).all()
-    )
-    candidate_ids = [cid for cid, _plat in cand_rows]
-    candidate_platforms = {cid: plat for cid, plat in cand_rows}
-    rev_summaries = await load_revision_summaries(session, candidate_ids, platforms=candidate_platforms)
-    verified_ids = [
-        cid
-        for cid in candidate_ids
-        if (summary := rev_summaries.get(cid)) is not None and summary.revision_count > 0
-    ]
-    return verified_ids[offset : offset + limit], len(verified_ids), rev_summaries
-
-
-async def _resolve_topic_page_ids(
-    session: AsyncSession,
-    ordered_query,
-    clean_topic: str,
-    offset: int,
-    limit: int,
-) -> tuple[list[int], int]:
-    from app.services.content_brief import load_briefs_map
-
-    # 主题/AI 标签存在 JSON 中，在 SQLite（ASCII 转义）与 MySQL 间按候选精确匹配保证一致性；
-    # 两阶段先取排序后的 ID 再水合 normalized_json，避免大 JSON 进 MySQL sort_buffer
-    needle = clean_topic.casefold()
-    cand_ids = list(await session.scalars(ordered_query.limit(500)))
-    norm_map = dict(
-        (
-            await session.execute(
-                select(RawContent.id, ContentVersion.normalized_json)
-                .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
-                .where(RawContent.id.in_(cand_ids))
-            )
-        ).all()
-    ) if cand_ids else {}
-    cand_briefs = await load_briefs_map(session, cand_ids)
-    matched_ids: list[int] = []
-    for cid in cand_ids:
-        extra = (norm_map.get(cid) or {}).get("extra") or {}
-        item_topics = [str(t).strip() for t in (extra.get("topics") or []) if str(t).strip()]
-        brief_tags = [str(t).strip() for t in ((cand_briefs.get(cid) or {}).get("tags") or []) if str(t).strip()]
-        if any(t.casefold() == needle for t in (*item_topics, *brief_tags)):
-            matched_ids.append(cid)
-    return matched_ids[offset : offset + limit], len(matched_ids)
+async def _content_page_ids(session, ordered_query, offset, limit, *, recent_first):
+    if recent_first:
+        # 发布与采集两者取较早者排序。两列同时在窗口内才保证与全量排序严格等价。
+        cutoff = utcnow() - timedelta(days=1)
+        recent = ordered_query.where(RawContent.published_at >= cutoff, RawContent.collected_at >= cutoff)
+        ids = list(await session.scalars(recent.limit(limit)))
+        if len(ids) == limit:
+            return ids
+    return list(await session.scalars(ordered_query.limit(limit).offset(offset)))
 
 
 def _build_public_content_item(
@@ -234,7 +177,6 @@ def _build_public_content_item(
     source_identity: str | None,
     version: ContentVersion | None,
     briefs_map: dict,
-    rev_summaries: dict,
 ) -> PublicContentItem:
     from app.services.news_profiles import should_strip_news_media
 
@@ -251,7 +193,6 @@ def _build_public_content_item(
     )
     media = [] if strip_media else ([m for m in raw_media if isinstance(m, str)] if isinstance(raw_media, list) else [])
     brief_data = briefs_map.get(raw.id)
-    rev = rev_summaries.get(raw.id)
     return PublicContentItem(
         id=raw.id,
         platform=raw.platform,
@@ -274,29 +215,26 @@ def _build_public_content_item(
         preview_mode="partial" if extra.get("truncated") else _preview_mode(text, media, raw.url),
         matched_keywords=(raw.matched_keywords or []),
         community=(raw.community or DEFAULT_COMMUNITY),
-        revision_count=rev.revision_count if rev else 0,
-        has_source_revision=rev.has_source_revision if rev else False,
+        revision_count=raw.revision_count,
+        has_source_revision=raw.has_source_revision,
     )
 
 
-async def visibility_key(session: AsyncSession, redis=None) -> str:
-    """隐藏或恢复内容后立即切换缓存，覆盖列表总数及关联证据。"""
-    from app.services.public_cache import get_visibility_version
+def visible_event_evidence(event_model):
+    return (
+        select(Evidence.event_id)
+        .join(RawContent, RawContent.id == Evidence.raw_content_id)
+        .where(Evidence.event_id == event_model.id, Evidence.role != "excluded",
+               RawContent.community == event_model.community, RawContent.visible)
+        .exists()
+    )
 
-    version = await get_visibility_version(redis)
-    if version is not None:
-        return version
-    if session.get_bind().dialect.name == "mysql":
-        from sqlalchemy import text
 
-        # 无 Redis 兜底：等值走覆盖索引，每 64 个连续 ID 用一个位图精确表示。
-        rows = await session.execute(text(
-            "SELECT id DIV 64 AS bucket, BIT_OR(1 << MOD(id, 64)) AS mask "
-            "FROM raw_contents WHERE hidden = TRUE GROUP BY bucket ORDER BY bucket"
-        ))
-        return sha256(",".join(f"{bucket}:{mask}" for bucket, mask in rows).encode()).hexdigest()[:24]
-    hidden = await session.scalars(select(RawContent.id).where(RawContent.hidden.is_(True)).order_by(RawContent.id))
-    return sha256(",".join(map(str, hidden)).encode()).hexdigest()[:24]
+async def public_view_key(session: AsyncSession, cache, name: str) -> str | None:
+    """内容相关的公开缓存都必须随可见性变化；无 Redis 时直接回源。"""
+    if cache is None:
+        return None
+    return f"{CACHE_PREFIX}{name}:{await visibility_key(session)}"
 
 
 @router.get("/contents", response_model=PublicContentList)
@@ -353,7 +291,7 @@ async def list_contents(
         window_condition = (published >= cutoff if is_xiaoheihe else
                             (RawContent.published_at >= cutoff) & (RawContent.collected_at >= cutoff))
         conditions.append(window_condition)
-    conditions.append(RawContent.hidden.is_(False))
+    conditions.extend((RawContent.visible, RawContent.latest_version_id.is_not(None)))
     from app.services import settings as settings_service
 
     hidden_platforms = settings_service.hidden_platforms(
@@ -362,25 +300,10 @@ async def list_contents(
     if hidden_platforms:
         conditions.append(RawContent.platform.notin_(hidden_platforms))
     if not include_chat:
-        conditions.append(ContentVersion.category.notin_(HIDDEN_CATEGORIES) | ContentVersion.category.is_(None))
+        conditions.append(RawContent.latest_category.notin_(HIDDEN_CATEGORIES) | RawContent.latest_category.is_(None))
     filter_revised = revised_only is True
     if filter_revised:
-        prev_cv = aliased(ContentVersion, name="cv_prev")
-        conditions.append(ContentVersion.version > 1)
-        conditions.append(
-            exists(
-                select(1).where(
-                    prev_cv.raw_content_id == RawContent.id,
-                    prev_cv.version < ContentVersion.version,
-                    or_(
-                        func.coalesce(prev_cv.title, "") != func.coalesce(ContentVersion.title, ""),
-                        func.coalesce(prev_cv.text, "") != func.coalesce(ContentVersion.text, ""),
-                        func.coalesce(prev_cv.normalized_json["media"].as_string(), "")
-                        != func.coalesce(ContentVersion.normalized_json["media"].as_string(), ""),
-                    ),
-                )
-            )
-        )
+        conditions.append(RawContent.last_revision_at.is_not(None))
     if q:
         from app.services.search import content_search_condition, supports_mysql_fts
 
@@ -388,15 +311,16 @@ async def list_contents(
         if search_cond is not None:
             conditions.append(search_cond)
 
-    # 直接通过 raw_contents.latest_version_id 主键关联最新版本，避免每页执行关联 NOT EXISTS 或 GROUP BY 衍生表；
+    # 默认分页和总数使用最新版本的分类投影，正文搜索才关联版本表。
     # 仍分两步取：先按覆盖索引定位本页 id，再回表读正文和 JSON，防止宽行排序退化。
     def matching(*columns, active_conditions=None):
         query = (
             select(*columns)
             .select_from(RawContent)
-            .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
             .where(*(conditions if active_conditions is None else active_conditions))
         )
+        if q:
+            query = query.join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
         # 只有身份筛选要用来源表
         return query.join(Source, RawContent.source_id == Source.id, isouter=True) if identity or exclude_identity else query
 
@@ -422,9 +346,16 @@ async def list_contents(
             .scalar_subquery()
         )
     from app.services.content_brief import load_briefs_map
-    from app.services.content_diff import RevisionSummary, load_revision_summaries
 
     clean_topic = topic.strip() if isinstance(topic, str) and topic.strip() else None
+    if clean_topic:
+        conditions.append(RawContent.id.in_(select(ContentTopic.raw_content_id).where(
+            ContentTopic.topic_key == clean_topic.casefold()
+        )))
+    recent_first = (
+        offset == 0 and sort == "time" and not published_within_hours and not is_xiaoheihe
+        and not (platform or content_type or q or clean_topic or identity or exclude_identity or filter_revised)
+    )
 
     async def _build_list_response() -> PublicContentList:
         active_conditions = list(conditions)
@@ -432,7 +363,7 @@ async def list_contents(
             recent_total = await session.scalar(matching(func.count(), active_conditions=active_conditions)) or 0
             if recent_total == 0:
                 active_conditions = [cond for cond in active_conditions if cond is not window_condition]
-        if count_only is True and not filter_revised and not clean_topic:
+        if count_only is True:
             total = await session.scalar(matching(func.count(), active_conditions=active_conditions)) or 0
             return PublicContentList(items=[], total=total)
 
@@ -440,19 +371,8 @@ async def list_contents(
         if latest_score is not None:
             page_query = page_query.order_by(func.coalesce(latest_score, 0).desc())
         ordered_query = page_query.order_by(published.desc(), RawContent.id.desc())
-        rev_summaries: dict[int, RevisionSummary] = {}
-        if filter_revised:
-            page_ids, total, rev_summaries = await _resolve_revised_page_ids(
-                session, matching, active_conditions, latest_score, published, offset, limit
-            )
-        elif clean_topic:
-            page_ids, total = await _resolve_topic_page_ids(session, ordered_query, clean_topic, offset, limit)
-        else:
-            page_ids = list(await session.scalars(ordered_query.limit(limit).offset(offset)))
-            total = await session.scalar(matching(func.count(), active_conditions=active_conditions)) or 0
-
-        if count_only is True:
-            return PublicContentList(items=[], total=total)
+        page_ids = await _content_page_ids(session, ordered_query, offset, limit, recent_first=recent_first)
+        total = await session.scalar(matching(func.count(), active_conditions=active_conditions)) or 0
 
         rows = await session.execute(
             select(RawContent, Source.name, Source.identity, ContentVersion)
@@ -462,19 +382,8 @@ async def list_contents(
         ) if page_ids else []
         page_rows = {row[0].id: row for row in rows}
         briefs_map = await load_briefs_map(session, page_ids) if page_ids else {}
-        if not filter_revised:
-            multi_platforms = {
-                raw.id: raw.platform
-                for raw, _, _, ver in page_rows.values()
-                if ver is not None and ver.version > 1
-            }
-            if multi_platforms:
-                rev_summaries = await load_revision_summaries(
-                    session, list(multi_platforms), platforms=multi_platforms
-                )
-
         items = [
-            _build_public_content_item(*page_rows[raw_id], briefs_map, rev_summaries)
+            _build_public_content_item(*page_rows[raw_id], briefs_map)
             for raw_id in page_ids
         ]
         metrics_map = await _latest_metrics(session, [item.id for item in items])
@@ -488,6 +397,11 @@ async def list_contents(
 
     # 只缓存首页固定组合，搜索、翻页、自定义屏蔽和其他筛选始终实时读取。
     cache = getattr(request.app.state, "redis", None) if request is not None else None
+    if (cache is not None and recent_first and not blocks and not hidden_platforms
+            and not include_chat and not count_only and limit == 30):
+        key = await public_view_key(session, cache, f"library:{community}")
+        return await cached_model(cache, key, 20, PublicContentList, _build_list_response)
+
     if (cache is not None and not blocks and not hidden_platforms and not is_xiaoheihe
             and not (platform or content_type or q or clean_topic or include_chat or filter_revised)
             and offset == 0 and sort == "time"
@@ -502,18 +416,20 @@ async def list_contents(
         and count_only is not True
         and request is not None
         and not blocks
-        and not q
+        and not q and not clean_topic
         and not hidden_platforms
         and offset == 0
         and published_within_hours is None
         and not include_chat
         and not exclude_identity
         and not content_type
+        and (not platform or platform == "kuro" or platform in Platform)
+        and (not identity or identity in Identity)
         and limit in (20, 30)
     ):
         cache = getattr(request.app.state, "redis", None)
-        cache_key = (
-            f"{CACHE_PREFIX}contents-revised:{community}:{platform or 'all'}:"
+        cache_key = await public_view_key(
+            session, cache, f"contents-revised:{community}:{platform or 'all'}:"
             f"{identity or 'all'}:{sort}:{limit}"
         )
         return await cached_model(cache, cache_key, PUBLIC_CACHE_SECONDS, PublicContentList, _build_list_response)
@@ -548,38 +464,70 @@ def public_site_base(request: Request | None = None) -> str:
     return str(request.base_url).rstrip("/")
 
 
+def _source_communities(community: str) -> list[str]:
+    return [key for key, meta in COMMUNITIES.items()
+            if meta.active and (is_all_community(community) or key == community)]
+
+
+@router.get("/sources/health", response_model=PublicSourceHealth)
+async def source_health(
+    request: Request,
+    community: CommunityOrAllSlug = COMMUNITY_AGGREGATE_QUERY,
+    session: AsyncSession = Depends(get_session),
+):
+    """首页只取计数。关键词也能产出内容，但不计入来源健康。"""
+    cache = getattr(request.app.state, "redis", None)
+    keys = _source_communities(community)
+    cache_key = f"{CACHE_PREFIX}source-health:{','.join(keys)}"
+
+    async def _load() -> PublicSourceHealth:
+        source = CollectTarget.target_type != "keyword_search"
+        failed = CollectTarget.consecutive_failures > 0
+        row = (await session.execute(
+            select(
+                func.count().label("enabled_total"),
+                func.count(case((source, 1))).label("total"),
+                func.count(case((source & failed, 1))).label("failed"),
+                func.count(case((source & ~failed & CollectTarget.last_success_at.is_(None), 1))).label("pending"),
+            ).where(CollectTarget.enabled.is_(True), CollectTarget.community.in_(keys))
+        )).one()
+        return PublicSourceHealth.model_validate(row._mapping)
+
+    return await cached_model(cache, cache_key, PUBLIC_CACHE_SECONDS, PublicSourceHealth, _load)
+
+
 @router.get("/sources", response_model=PublicSourceList)
 async def list_sources(
     request: Request,
     community: CommunityOrAllSlug = COMMUNITY_AGGREGATE_QUERY,
     session: AsyncSession = Depends(get_session),
 ):
-    """公开的来源健康：已接入来源、最近成功采集时间与不可用状态（设计文档 §6/§16）。
-
-    community=all 时返回全部分区的来源（系统级视角）；不暴露 last_error 等内部细节。
-    """
+    """活动分区的来源健康，不返回采集配置和内部错误。"""
     cache = getattr(request.app.state, "redis", None)
-    cache_key = f"{CACHE_PREFIX}sources:{community}"
+    keys = _source_communities(community)
+    cache_key = f"{CACHE_PREFIX}sources:v2:{','.join(keys)}"
 
     async def _load() -> PublicSourceList:
         rows = await session.execute(
-            select(CollectTarget)
-            .where(*([] if is_all_community(community) else [CollectTarget.community == community]))
+            select(CollectTarget.display_name, CollectTarget.target_value, CollectTarget.platform,
+                   CollectTarget.target_type, CollectTarget.enabled, CollectTarget.last_success_at,
+                   CollectTarget.last_change_at, CollectTarget.consecutive_failures, CollectTarget.community)
+            .where(CollectTarget.community.in_(keys))
             .order_by(CollectTarget.community, CollectTarget.platform, CollectTarget.id)
         )
-        items = [
+        return PublicSourceList(items=[
             PublicSource(
-                name=target.display_name or target.target_value,
+                name=public_target_name(target.display_name, target.target_value),
                 platform=target.platform,
                 target_type=target.target_type,
                 enabled=target.enabled,
                 last_success_at=target.last_success_at,
+                last_change_at=target.last_change_at,
                 consecutive_failures=target.consecutive_failures,
-                community=getattr(target, "community", None) or DEFAULT_COMMUNITY,
+                community=target.community,
             )
-            for target in rows.scalars()
-        ]
-        return PublicSourceList(items=items)
+            for target in rows
+        ])
 
     return await cached_model(cache, cache_key, PUBLIC_CACHE_SECONDS, PublicSourceList, _load)
 
@@ -592,7 +540,7 @@ async def content_notification_image(content_id: int, session: AsyncSession = De
 
     normalized = await session.scalar(select(ContentVersion.normalized_json).join(
         RawContent, RawContent.id == ContentVersion.raw_content_id).where(
-        RawContent.id == content_id, RawContent.hidden.is_(False),
+        RawContent.id == content_id, RawContent.visible,
         RawContent.platform == "bilibili", RawContent.content_type == "dynamic"
     ).order_by(ContentVersion.version.desc()).limit(1))
     images = bilibili_images((normalized or {}).get("media") or [])
@@ -621,7 +569,7 @@ async def get_cached_subtitles(
         select(SubtitleCache.payload, RawContent.external_id)
         .join(RawContent, RawContent.id == SubtitleCache.raw_content_id)
         .where(
-            RawContent.id == content_id, RawContent.hidden.is_(False),
+            RawContent.id == content_id, RawContent.visible,
             RawContent.platform == "bilibili", RawContent.content_type == "video",
             SubtitleCache.page == page,
         )
@@ -645,7 +593,7 @@ async def get_content_detail(content_id: int, session: AsyncSession = Depends(ge
         select(RawContent, ContentVersion, Source)
         .join(ContentVersion, ContentVersion.raw_content_id == RawContent.id, isouter=True)
         .join(Source, RawContent.source_id == Source.id, isouter=True)
-.where(RawContent.id == content_id, RawContent.hidden.is_(False))
+        .where(RawContent.id == content_id, RawContent.visible)
         .order_by(ContentVersion.version.desc())
         .limit(1)
     )
@@ -682,7 +630,8 @@ async def get_content_detail(content_id: int, session: AsyncSession = Depends(ge
     event_row = await session.execute(
         select(EventModel, Evidence)
         .join(Evidence, Evidence.event_id == EventModel.id)
-        .where(Evidence.raw_content_id == content_id, EventModel.is_active.is_(True), EventModel.category != "ai_news")
+        .where(Evidence.raw_content_id == content_id, Evidence.role != "excluded",
+               EventModel.community == raw.community, EventModel.is_active.is_(True), EventModel.category != "ai_news")
         .limit(1)
     )
     event_pair = event_row.first()
@@ -727,7 +676,7 @@ async def get_content_detail(content_id: int, session: AsyncSession = Depends(ge
     from app.services.content_brief import serialize_brief
 
     brief_row = await session.get(ContentBrief, content_id)
-    brief = serialize_brief(brief_row)
+    brief = serialize_brief(brief_row) if version and brief_row and brief_row.content_version == version.version else None
     extra = normalized.get("extra") or {}
     topics = _merge_topics(extra, brief, limit=8)
 
@@ -809,13 +758,13 @@ async def get_content_versions(
 
     meta_row = (
         await session.execute(
-            select(RawContent.platform, RawContent.latest_version_id)
-            .where(RawContent.id == content_id, RawContent.hidden.is_(False))
+            select(RawContent.platform, RawContent.latest_version_id, RawContent.revision_count)
+            .where(RawContent.id == content_id, RawContent.visible)
         )
     ).first()
     if meta_row is None:
         raise HTTPException(status_code=404, detail="content not found")
-    platform, latest_version_id = meta_row
+    platform, latest_version_id, revisions = meta_row
 
     async def _load() -> ContentVersionHistoryOut:
         versions = (await load_version_inputs(session, [content_id])).get(content_id, [])
@@ -832,9 +781,9 @@ async def get_content_versions(
         return ContentVersionHistoryOut(**payload)
 
     cache = getattr(request.app.state, "redis", None)
-    # 缓存键纳入 latest_version_id，内容新增版本或修订时自动换键，无陈旧缓存风险。
+    # 历史折叠可能保留末版指针，需要同时核对有效修订数。
     cache_key = (
-        f"{CACHE_PREFIX}content-versions:{content_id}:{latest_version_id or 0}:"
+        f"{CACHE_PREFIX}content-versions:{content_id}:{latest_version_id or 0}:{revisions}:"
         f"{from_version or 0}:{to_version or 0}"
     )
     return await cached_model(cache, cache_key, PUBLIC_CACHE_SECONDS, ContentVersionHistoryOut, _load)
@@ -898,24 +847,11 @@ async def statistics(
         raise HTTPException(status_code=422, detail="days must be one of 7, 30, 90, 365")
 
     cache = getattr(request.app.state, "redis", None)
-    cache_key = f"statistics:v2:{days}"
-    if cache is not None:
-        try:
-            cached = await cache.get(cache_key)
-            if cached:
-                return StatisticsOverview.model_validate_json(cached)
-        except Exception:  # noqa: BLE001 - Redis 不可用时降级读聚合表
-            pass
-
     from app.services.statistics import build_statistics
 
-    result = await build_statistics(session, days)
-    if cache is not None:
-        try:
-            await cache.set(cache_key, result.model_dump_json(), ex=60)
-        except Exception:  # noqa: BLE001
-            pass
-    return result
+    key = await public_view_key(session, cache, f"statistics:v3:{days}")
+    return await cached_model(cache, key, 60, StatisticsOverview, lambda: build_statistics(session, days))
+
 
 # ---------- 随机壁纸背景（用户可关，失败回退默认背景）----------
 #

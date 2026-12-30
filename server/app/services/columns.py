@@ -86,7 +86,7 @@ def _visible(*fields):
         select(*fields).select_from(RawContent)
         .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
         .join(Source, Source.id == RawContent.source_id)
-        .where(RawContent.hidden.is_(False))
+        .where(RawContent.visible)
     )
 
 

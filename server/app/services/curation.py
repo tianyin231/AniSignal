@@ -117,7 +117,7 @@ async def missing_review_ids(session: AsyncSession, *, now: datetime | None = No
         .outerjoin(ContentReview, ContentReview.raw_content_id == RawContent.id)
         .where(
             RawContent.community.in_(games),
-            RawContent.hidden.is_(False),
+            RawContent.visible,
             ContentReview.raw_content_id.is_(None),
             # 宽限期留给正常链路，免得和采集后的审核任务重复付费。
             RawContent.collected_at >= now - MISSING_REVIEW_WINDOW,
@@ -190,18 +190,17 @@ async def _persist_review_outcome(
                 should_hide or not decision["relevant"] or decision["promotional"]
                 or not row.news or not row.news["newsworthy"]
             )
+        if raw.manual_hidden is not None:
+            # 人工恢复可纠正相关性误判，违规保护仍生效。
+            should_hide = raw.manual_hidden or bool(decision["violation"])
         if should_hide and not raw.hidden:
             hidden_ids.append(content_id)
-        visibility_changed = bool(raw.hidden) != should_hide
+        raw.raw_only = False
         raw.hidden = should_hide
         if snapshots:
             await refresh_content_fulfillment(session, snapshots, reaggregate=not should_hide)
     # 每条审核与商品刷新完成就释放锁，不让慢模型占着整批商品锁。
     await session.commit()
-    if visibility_changed:
-        from app.services.public_cache import bump_visibility_version
-
-        await bump_visibility_version()
     return True
 
 
@@ -468,7 +467,7 @@ async def select_trending(
     window_start = utcnow() - timedelta(hours=hours)
     conditions: list = community_conditions(RawContent.community, community, exclude)
     conditions.extend(where)
-    conditions.append(RawContent.hidden.is_(False))
+    conditions.append(RawContent.visible)
     hidden_platforms = settings_service.hidden_platforms(
         await settings_service.get_media_visibility(session)
     )
@@ -657,7 +656,7 @@ async def select_highlights(
             .join(ContentReview, ContentReview.raw_content_id == RawContent.id, isouter=True)
             .where(
                 publication_time >= utcnow() - HIGHLIGHT_WINDOW,
-                RawContent.hidden.is_(False),
+                RawContent.visible,
                 *community_conditions(RawContent.community, community, exclude),
                 *where,
             )

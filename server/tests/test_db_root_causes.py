@@ -214,14 +214,95 @@ async def test_review_news_columns_sync_known_keys_and_release_split():
 
 
 @pytest.mark.asyncio
-async def test_visibility_version_and_draw_backfill_throttle():
+async def test_visibility_version_and_draw_backfill_throttle(session):
+    from app.models import RawContent
+
     fake = _FakeRedis()
-    v0 = await public_cache.get_visibility_version(fake)
-    assert v0 is not None
-    assert await public_cache.get_visibility_version(fake) == v0
-    await public_cache.bump_visibility_version(fake)
-    v1 = await public_cache.get_visibility_version(fake)
-    assert v1 is not None and v1 != v0
+    raw = RawContent(platform="rss", external_id="cache-probe", content_type="notice")
+    session.add(raw)
+    await session.commit()
+    raw_id = raw.id
+    v0 = await public_cache.visibility_key(session)
+    raw.hidden = True
+    await session.flush()
+    await session.rollback()
+    assert await public_cache.visibility_key(session) == v0
+    raw = await session.get(RawContent, raw_id)
+    raw.last_seen_at = utcnow()
+    await session.commit()
+    assert await public_cache.visibility_key(session) == v0
+    raw.hidden = True
+    await session.commit()
+    v1 = await public_cache.visibility_key(session)
+    assert v1 != v0
+    raw.last_seen_at = utcnow()
+    await session.commit()
+    assert await public_cache.visibility_key(session) == v1
 
     assert await collect._should_run_draw_backfill(fake) is True
     assert await collect._should_run_draw_backfill(fake) is False
+
+
+def test_0074_to_0081_round_trip_visibility_revisions_and_latest_topics():
+    from app.models import CollectRun, CollectTarget, ContentTopic, CustomFeed, CustomFeedItem, NewsArchive
+
+    migrations = []
+    for name in (
+        "0074_content_revision_index", "0075_feed_category", "0076_page_alerts",
+        "0077_delivery_diagnostics", "0078_source_change", "0079_revision_input",
+        "0080_ai_daily_stats", "0081_content_topics",
+    ):
+        path = Path(__file__).parents[1] / f"alembic/versions/{name}.py"
+        spec = importlib.util.spec_from_file_location(f"mig_{name}", path)
+        migration = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(migration)
+        migrations.append(migration)
+    engine = sa.create_engine("sqlite://")
+    previous = utcnow() - timedelta(days=10)
+    with engine.begin() as conn:
+        Base.metadata.create_all(conn)
+        conn.execute(sa.insert(RawContent), [
+            dict(id=i, platform="rss", content_type="rss_item", external_id=f"story{i}",
+                 community="ai", hidden=i == 1, raw_only=i == 2, latest_version_id=i * 2,
+                 last_seen_at=previous) for i in (1, 2)
+        ])
+        conn.execute(sa.insert(ContentVersion), [
+            dict(raw_content_id=1, version=1, title="MCP", text="first", normalized_json={"extra": {"topics": ["old"]}}),
+            dict(raw_content_id=1, version=2, title="Mcp", text="first", normalized_json={"extra": {"topics": ["New", "NEW"]}}),
+            dict(raw_content_id=2, version=1, title="MCP", text="first", normalized_json={}),
+            dict(raw_content_id=2, version=2, title="MCP", text="first", normalized_json={}),
+        ])
+        conn.execute(sa.insert(CollectTarget).values(id=1, platform="rss", target_type="feed",
+                                                    target_value="https://example.com/rss", last_success_at=utcnow()))
+        conn.execute(sa.insert(CollectRun).values(target_id=1, status="success", items_updated=1, finished_at=previous))
+        conn.execute(sa.insert(CustomFeed).values(id=1, name="变更", platform="web_page", kind="page_watch",
+                                                 target_value="https://example.com/news"))
+        conn.execute(sa.insert(CustomFeedItem).values(feed_id=1, platform="web_page", external_id="pw:main:init:1",
+                                                     title="初始快照"))
+        conn.execute(sa.insert(NewsArchive), [
+            dict(kind="visibility", key="1", raw_content_id=1, payload={"hidden": False}, created_at=previous),
+            dict(kind="visibility", key="2", raw_content_id=1, payload={"hidden": True}, created_at=utcnow()),
+        ])
+        with Operations.context(MigrationContext.configure(conn)):
+            # create_all 建的是最新结构，按真实顺序先回退依赖这些列的后续索引。
+            for migration in reversed(migrations):
+                migration.downgrade()
+            assert conn.scalar(sa.text("SELECT hidden FROM raw_contents WHERE id=2")) == 1
+            for migration in migrations:
+                # 模拟 MySQL 已提交 ADD COLUMN、回填前进程退出，再次启动必须补齐。
+                if migration.revision == "0076":
+                    conn.exec_driver_sql("ALTER TABLE custom_feed_items ADD COLUMN notify_eligible BOOLEAN NOT NULL DEFAULT 1")
+                if migration.revision == "0078":
+                    conn.exec_driver_sql("ALTER TABLE collect_targets ADD COLUMN last_change_at DATETIME")
+                migration.upgrade()
+                migration.upgrade()
+        assert conn.scalar(sa.select(CustomFeedItem.notify_eligible)) is False
+        assert conn.scalar(sa.select(CollectTarget.last_change_at)) == previous
+        assert not conn.scalar(sa.select(sa.func.count()).select_from(RawContent).where(RawContent.raw_only))
+        assert conn.execute(sa.select(ContentTopic.topic_key, ContentTopic.raw_content_id)).all() == [("new", 1)]
+        assert conn.execute(sa.select(RawContent.id, RawContent.revision_count, RawContent.has_source_revision,
+                                     RawContent.manual_hidden, RawContent.last_seen_at).order_by(RawContent.id)).all() == [
+            (1, 1, True, True, previous), (2, 0, False, None, previous),
+        ]
+        assert conn.scalar(sa.select(sa.func.count(ContentVersion.id))) == 4
+    engine.dispose()

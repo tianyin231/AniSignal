@@ -169,7 +169,7 @@ async def _collect_community_candidates(
             .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
             .where(
                 RawContent.community == community,
-                RawContent.hidden.is_(False),
+                RawContent.visible,
                 pub_ts >= window_start,
                 pub_ts <= window_end,
             )

@@ -1,11 +1,13 @@
 """Admin 内容与事件复核 API：内容检索/编辑/隐藏/重审与事件编辑/锁定/拆分/合并/重算。"""
 
 import asyncio
+from collections import defaultdict
+import json
 import time
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import and_, delete, false, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -63,11 +65,51 @@ async def add_xiaoheihe_share(body: XiaoheiheShareCreate, session: AsyncSession 
     return {"id": stored.id, "created": bool(stats.items_new)}
 
 
+async def _core_terms(session: AsyncSession, community: str | None) -> dict[str, set[str]]:
+    targets = select(CollectTarget.community, CollectTarget.target_type, CollectTarget.target_value,
+                     CollectTarget.display_name, CollectTarget.co_terms).where(CollectTarget.tier == "core")
+    if community:
+        targets = targets.where(CollectTarget.community == community)
+    grouped = defaultdict(set)
+    for scope, kind, value, label, terms in await session.execute(targets):
+        if kind == "keyword_search":
+            grouped[scope].add(value)
+        if label:
+            grouped[scope].add(label)
+        grouped[scope].update(term for term in terms or [] if term)
+    return grouped
+
+
+def _tier_condition(dialect: str, tier: str, terms_by_scope: dict[str, set[str]]):
+    keywords = RawContent.matched_keywords
+    size = func.json_array_length(keywords) if dialect == "sqlite" else func.json_length(keywords)
+    if tier == "none":
+        return func.coalesce(size, 0) == 0
+
+    matches = []
+    for scope, terms in terms_by_scope.items():
+        if not terms:
+            continue
+        if dialect == "sqlite":
+            values = func.json_each(keywords).table_valued("value")
+            hit = select(1).select_from(values).where(values.c.value.in_(terms)).exists()
+        else:
+            hit = func.json_overlaps(keywords, json.dumps(sorted(terms), ensure_ascii=False)) == 1
+        matches.append(and_(RawContent.community == scope, hit))
+    core = or_(false(), *matches)
+    if tier == "core":
+        return core
+    if tier == "general":
+        return and_(size > 0, ~core)
+    raise HTTPException(422, "不支持的收录策略")
+
+
 @router.get("/contents", response_model=ContentListOut)
 async def list_contents(
     platform: str | None = Query(default=None),
     community: str | None = COMMUNITY_OPTIONAL_QUERY_DEP,
     hidden: bool | None = Query(default=None),
+    manual: bool | None = None,
     review: str | None = Query(default=None, description="violation / irrelevant / ok"),
     q: str | None = Query(default=None, description="标题关键词"),
     tier: str | None = Query(default=None, description="core / general / none（来源分级）"),
@@ -82,6 +124,8 @@ async def list_contents(
         conditions.append(RawContent.community == community)
     if hidden is not None:
         conditions.append(RawContent.hidden.is_(hidden))
+    if manual is not None:
+        conditions.append(RawContent.manual_hidden.is_not(None) if manual else RawContent.manual_hidden.is_(None))
     if q:
         conditions.append(
             RawContent.id.in_(
@@ -99,32 +143,21 @@ async def list_contents(
             ContentReview.violation.is_(False) & ContentReview.relevant.is_(True)
         )
 
-    core_terms: set[str] = set()
-    core_rows = await session.scalars(
-        select(CollectTarget).where(CollectTarget.tier == "core")
-    )
-    for target in core_rows:
-        if target.target_type == "keyword_search" and target.target_value:
-            core_terms.add(target.target_value)
-        if target.display_name:
-            core_terms.add(target.display_name)
-        for term in target.co_terms or []:
-            if term:
-                core_terms.add(term)
+    core_terms = await _core_terms(session, community) if tier != "none" else {}
+    if tier is not None:
+        conditions.append(_tier_condition(session.get_bind().dialect.name, tier, core_terms))
 
-    # 分级筛选时全量扫描后 Python 过滤分页（SQL offset 会漏掉窗口外的匹配行）；
-    # 两阶段先查 ID 再水合，避免 RawContent.raw_json 撑爆 MySQL sort_buffer
-    page_ids = list(
-        await session.scalars(
-            select(RawContent.id)
-            .join(Source, RawContent.source_id == Source.id, isouter=True)
-            .join(ContentReview, ContentReview.raw_content_id == RawContent.id, isouter=True)
-            .where(*conditions)
-            .order_by(RawContent.collected_at.desc(), RawContent.id.desc())
-            .limit(2000 if tier is not None else limit)
-            .offset(0 if tier is not None else offset)
-        )
-    )
+    # 只对已筛选的 ID 排序和分页，大字段按页读取。
+    base = select(RawContent.id).where(*conditions)
+    if review in ("ok", "irrelevant", "violation"):
+        base = base.join(ContentReview, ContentReview.raw_content_id == RawContent.id)
+    page_ids = list(await session.scalars(
+        base.order_by(RawContent.collected_at.desc(), RawContent.id.desc()).limit(limit).offset(offset)
+    ))
+    if len(page_ids) < limit and (page_ids or not offset):
+        total = offset + len(page_ids)
+    else:
+        total = await session.scalar(select(func.count()).select_from(base.subquery())) or 0
     fetched = {
         row[0].id: row
         for row in (
@@ -136,26 +169,12 @@ async def list_contents(
         ).all()
     } if page_ids else {}
     rows = [fetched[cid] for cid in page_ids if cid in fetched]
-    all_items = []
-    content_tiers: dict[int, str] = {}
+    page_items = []
     for raw, name in rows:
         keywords = raw.matched_keywords or []
-        content_tier = (
-            "core"
-            if any(str(k) in core_terms for k in keywords)
-            else "general"
-            if keywords
-            else "none"
-        )
-        if tier is not None and content_tier != tier:
-            continue
-        all_items.append((raw, name, content_tier))
-        content_tiers[raw.id] = content_tier
-    if tier is not None:
-        total = len(all_items)
-        page_items = all_items[offset:offset + limit]
-    else:
-        page_items = all_items
+        scope_terms = core_terms.get(raw.community, set())
+        content_tier = "core" if any(k in scope_terms for k in keywords) else "general" if keywords else "none"
+        page_items.append((raw, name, content_tier))
     content_ids = [raw.id for raw, _, _ in page_items]
 
     reviews: dict[int, ContentReview] = {}
@@ -174,21 +193,16 @@ async def list_contents(
     latest_versions: dict[int, ContentVersion] = {}
     latest_metrics: dict[int, dict] = {}
     if content_ids:
-        version_rows = await session.execute(
-            select(ContentVersion)
-            .options(defer(ContentVersion.text), defer(ContentVersion.normalized_json))
-            .where(ContentVersion.raw_content_id.in_(content_ids))
-            .order_by(ContentVersion.raw_content_id, ContentVersion.version.desc())
-        )
-        for version in version_rows.scalars():
-            latest_versions.setdefault(version.raw_content_id, version)
-        snapshot_rows = await session.execute(
-            select(MetricSnapshot)
-            .where(MetricSnapshot.raw_content_id.in_(content_ids))
-            .order_by(MetricSnapshot.raw_content_id, MetricSnapshot.id.desc())
-        )
-        for snapshot in snapshot_rows.scalars():
-            latest_metrics.setdefault(snapshot.raw_content_id, snapshot.metrics)
+        version_ids = [raw.latest_version_id for raw, _, _ in page_items if raw.latest_version_id]
+        latest_versions = {row.raw_content_id: row for row in await session.scalars(
+            select(ContentVersion).options(defer(ContentVersion.text), defer(ContentVersion.normalized_json))
+            .where(ContentVersion.id.in_(version_ids))
+        )}
+        last_snapshots = (select(func.max(MetricSnapshot.id)).where(MetricSnapshot.raw_content_id.in_(content_ids))
+                          .group_by(MetricSnapshot.raw_content_id))
+        latest_metrics = dict((await session.execute(
+            select(MetricSnapshot.raw_content_id, MetricSnapshot.metrics).where(MetricSnapshot.id.in_(last_snapshots))
+        )).all())
 
     matched_keyword_map = {raw.id: (raw.matched_keywords or [])[:8] for raw, _, _ in page_items}
     fetched = await subtitle_times(session, [
@@ -210,7 +224,9 @@ async def list_contents(
             version=latest_versions[raw.id].version if raw.id in latest_versions else None,
             latest_metrics=latest_metrics.get(raw.id),
             hidden=raw.hidden,
-            tier=content_tiers[raw.id],
+            manual_hidden=raw.manual_hidden,
+            raw_only=raw.raw_only,
+            tier=content_tier,
             matched_keywords=matched_keyword_map.get(raw.id, []),
             review=(
                 {
@@ -228,17 +244,11 @@ async def list_contents(
         for raw, name, content_tier in page_items
     ]
 
-    if tier is None:
-        total = await session.scalar(
-            select(func.count(RawContent.id))
-            .join(ContentReview, ContentReview.raw_content_id == RawContent.id, isouter=True)
-            .where(*conditions)
-        ) or 0
     return ContentListOut(items=items, total=total)
 
 
-async def _get_content_or_404(session: AsyncSession, content_id: int) -> RawContent:
-    raw = await session.get(RawContent, content_id)
+async def _get_content_or_404(session: AsyncSession, content_id: int, *, lock: bool = False) -> RawContent:
+    raw = await session.get(RawContent, content_id, populate_existing=lock, with_for_update=lock)
     if raw is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "content not found")
     return raw
@@ -250,32 +260,37 @@ async def set_content_visibility(
     body: dict,
     session: AsyncSession = Depends(get_session),
 ):
-    """人工下架/恢复：公开侧立即排除 hidden 内容，AI 不会再自动改动人工状态。"""
-    raw = await _get_content_or_404(session, content_id)
+    """人工决定优先于普通审核。显式恢复自动审核时沿用当前状态，直到下一次审核。"""
+    if not isinstance(body.get("hidden"), bool) and not ("hidden" in body and body["hidden"] is None):
+        raise HTTPException(422, "请指定下架、恢复展示或恢复自动审核")
+    raw = await _get_content_or_404(session, content_id, lock=True)
+    from app.communities import get_community
     from app.services.events import refresh_content_fulfillment
     from app.services.fulfillment import capture_content_fulfillment
 
-    snapshots = await capture_content_fulfillment(session, content_id)
-    from app.communities import get_community
-
-    raw.hidden = bool(body.get("hidden"))
+    manual = body["hidden"]
+    changed = manual is not None and (manual != raw.hidden or raw.raw_only)
+    snapshots = await capture_content_fulfillment(session, content_id) if changed else []
+    raw.manual_hidden = manual
+    if changed:
+        raw.raw_only = False
+        raw.hidden = manual
     if get_community(raw.community).domain == "news":
         session.add(
             NewsArchive(
                 kind="visibility",
                 key=f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}",
                 raw_content_id=raw.id,
-                payload={"hidden": raw.hidden, "reason": "admin_contents"},
+                payload={"hidden": manual, "reason": "admin_contents"},
                 created_at=utcnow(),
             )
         )
-    await refresh_content_fulfillment(session, snapshots, reaggregate=not raw.hidden)
+    if changed:
+        await refresh_content_fulfillment(session, snapshots, reaggregate=not raw.hidden)
     await session.commit()
-    from app.services.public_cache import bump_visibility_version
-
-    await bump_visibility_version()
-    invalidate_official_links_cache()
-    return {"id": raw.id, "hidden": raw.hidden}
+    if changed:
+        invalidate_official_links_cache()
+    return {"id": raw.id, "hidden": raw.hidden, "manual_hidden": raw.manual_hidden}
 
 
 @router.delete("/contents/{content_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -295,9 +310,6 @@ async def delete_content(
     await session.flush()
     await refresh_content_fulfillment(session, snapshots)
     await session.commit()
-    from app.services.public_cache import bump_visibility_version
-
-    await bump_visibility_version()
     invalidate_official_links_cache()
 
 
@@ -380,34 +392,39 @@ async def edit_content(
     text = str(body.get("text") or "").strip() or None
     if title is None and text is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "标题与正文不能同时为空")
-    raw = await _get_content_or_404(session, content_id)
+    await _get_content_or_404(session, content_id, lock=True)
     latest_version = await session.scalar(
         select(ContentVersion)
         .where(ContentVersion.raw_content_id == content_id)
         .order_by(ContentVersion.version.desc())
         .limit(1)
+        .with_for_update()
     )
+    if body.get("base_version") is not None and (
+        not latest_version or body["base_version"] != latest_version.version
+    ):
+        raise HTTPException(status.HTTP_409_CONFLICT, "编辑期间已有新版本，请保留修改并重新打开核对")
     if latest_version is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "该内容暂无可编辑的解析版本")
     from app.services.fulfillment import capture_content_fulfillment
     from app.services.events import run_aggregation
 
     snapshots = await capture_content_fulfillment(session, content_id)
+    title = title if title is not None else latest_version.title
+    text = text if text is not None else latest_version.text
+    parser = latest_version.parser_version.partition("+admin")[0][:10]
     new_version = ContentVersion(
         raw_content_id=content_id,
         version=latest_version.version + 1,
-        title=title if title is not None else latest_version.title,
-        text=text if text is not None else latest_version.text,
-        normalized_json=latest_version.normalized_json,
-        parser_version=f"{latest_version.parser_version}+admin",
+        title=title,
+        text=text,
+        normalized_json={**(latest_version.normalized_json or {}), "title": title, "text": text},
+        parser_version=f"{parser}+admin",
         category=latest_version.category,
     )
     session.add(new_version)
     await run_aggregation(session, product_snapshots=snapshots)
     await session.commit()
-    from app.services.public_cache import bump_visibility_version
-
-    await bump_visibility_version()
     invalidate_official_links_cache()
     return {"id": content_id, "version": new_version.version}
 
@@ -436,6 +453,7 @@ async def rereview_content(
 
 @router.get("/events", response_model=EventListOut)
 async def list_events(
+    q: str | None = Query(default=None, max_length=100),
     category: str | None = Query(default=None),
     community: str | None = COMMUNITY_OPTIONAL_QUERY_DEP,
     include_inactive: bool = Query(default=False),
@@ -446,6 +464,11 @@ async def list_events(
     conditions = []
     if not include_inactive:
         conditions.append(Event.is_active.is_(True))
+    if term := (q or "").strip():
+        if term.startswith("#") and term[1:].isdecimal() and len(term) <= 11:
+            conditions.append(Event.id == int(term[1:]))
+        else:
+            conditions.append(Event.title.icontains(term, autoescape=True))
     if category:
         conditions.append(Event.category == category)
     if community:
@@ -456,7 +479,7 @@ async def list_events(
             await session.execute(
                 select(Event)
                 .where(*conditions)
-                .order_by(Event.last_updated_at.desc())
+                .order_by(Event.last_updated_at.desc(), Event.id.desc())
                 .limit(limit)
                 .offset(offset)
             )
@@ -594,14 +617,20 @@ async def merge_events(
 ):
     if body.source_id == body.target_id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "cannot merge into itself")
-    source = await session.get(Event, body.source_id)
-    target = await session.get(Event, body.target_id)
+    # 同时有人合并或重复点击时，按一致顺序锁住两个事件，再核对状态。
+    events = {event.id: event for event in await session.scalars(
+        select(Event).where(Event.id.in_([body.source_id, body.target_id])).order_by(Event.id)
+        .with_for_update().execution_options(populate_existing=True)
+    )}
+    source, target = events.get(body.source_id), events.get(body.target_id)
     if source is None or target is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "event not found")
-    if (source.category == "ai_news" or target.category == "ai_news") and (
-        source.category != target.category or source.community != target.community
-    ):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "资讯事件只能在同一分区内合并")
+    if source.community != target.community:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "只能合并同一分区的事件")
+    if (source.category == "ai_news") != (target.category == "ai_news"):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "资讯事件只能与资讯事件合并")
+    if not source.is_active or not target.is_active:
+        raise HTTPException(status.HTTP_409_CONFLICT, "事件已停用，请刷新后重试")
 
     existing = set(
         await session.scalars(
@@ -619,6 +648,7 @@ async def merge_events(
         moved += 1
     source.is_active = False
     source.manual_locked = True
+    target.manual_locked = True
     if source.category == "ai_news":
         from app.models import NewsGrouping
         from sqlalchemy import update
@@ -626,7 +656,6 @@ async def merge_events(
         await session.execute(update(NewsGrouping).where(NewsGrouping.event_id == source.id)
             .values(event_id=target.id, story_id=target_story))
         await session.execute(update(NewsGrouping).where(NewsGrouping.story_id == source.id).values(story_id=target_story))
-        target.manual_locked = True
     session.add(
         EventRevision(
             event_id=target.id,

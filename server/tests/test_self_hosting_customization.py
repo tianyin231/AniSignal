@@ -1064,3 +1064,59 @@ async def test_delete_community_with_purge_resyncs_official_source(client, admin
     assert batch_del.status_code == 200
     session.expire_all()
     assert (await session.scalar(select(Source).where(Source.external_id == "someofficial"))).identity == "unknown"
+
+
+async def test_news_candidate_and_absolute_withdrawal_are_distinct(client, session, admin_headers):
+    from app.models import RawContent
+    from sqlalchemy import select
+
+    # 原文模式只允许结构化来源待审稿。没有撤稿历史的隐藏条目也必须被过滤。
+    await ingest_items(session, "rss_feed", [{
+        "url": "https://example.com/item", "feed_url": "https://example.com/feed",
+        "title": "公开版本变动", "text": "原文内容", "source_name": "网站公告",
+        "published": datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT"),
+    }], community="ai")
+    raw = await session.scalar(select(RawContent))
+    raw_id = raw.id
+    listing = "/api/ai-news/events?include_raw=true"
+    detail = f"/api/ai-news/engine/items/raw-{raw_id}"
+    assert (await client.get(listing)).json()["total"] == 1
+    assert (await client.get(detail)).status_code == 200
+    assert (await client.get(f"/api/contents/{raw_id}")).status_code == 404
+    assert (await client.get("/api/contents?community=all")).json()["total"] == 0
+    assert (await client.get("/api/ai-news")).json()["total"] == 0
+    raw.hidden = True
+    await session.commit()
+    assert (await client.get(listing)).json()["total"] == 0
+    assert (await client.get(detail)).status_code == 404
+    changed = await client.patch(f"/api/admin/contents/{raw_id}/visibility", json={"hidden": None}, headers=admin_headers)
+    assert changed.status_code == 200 and changed.json()["hidden"]
+    assert (await client.get(listing)).json()["total"] == 0
+    assert (await client.get(detail)).status_code == 404
+
+
+async def test_raw_news_ignores_unversioned_and_outdated_headlines(session):
+    from sqlalchemy import select
+    from app.models import ContentReview, ContentVersion, RawContent
+    from app.services.ai_news import raw_news_feed
+
+    await ingest_items(session, "rss_feed", [{
+        "url": "https://example.com/release", "feed_url": "https://example.com/feed",
+        "title": "开源组件升级", "text": "本次发布变更", "source_name": "网站公告",
+        "published": datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT"),
+    }], community="ai")
+    raw = await session.scalar(select(RawContent))
+    version = await session.get(ContentVersion, raw.latest_version_id)
+    assert raw.raw_only and not raw.hidden
+    review = ContentReview(raw_content_id=raw.id, model="legacy", news=None)
+    session.add(review)
+    await session.commit()
+    assert (await raw_news_feed(session, kind="report"))[1] == 1
+    review.news = {"headline": "旧版标题", "newsworthy": True, "content_hash": "previous", "content_version": 1}
+    await session.commit()
+    assert (await raw_news_feed(session, q="旧版标题"))[1] == 0
+    assert (await raw_news_feed(session, q="组件升级"))[1] == 1
+    review.news = {**review.news, "content_hash": raw.content_hash, "content_version": version.version,
+                   "newsworthy": False}
+    await session.commit()
+    assert (await raw_news_feed(session))[1] == 0

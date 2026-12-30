@@ -441,7 +441,7 @@ async def _build_signal_search_stmt(
     from app.services.search import content_search_condition, supports_mysql_fts
 
     conditions: list[Any] = [
-        RawContent.hidden.is_(False),
+        RawContent.visible,
         func.coalesce(RawContent.published_at, RawContent.collected_at) >= utcnow() - timedelta(hours=hours),
         or_(ContentVersion.category.notin_(HIDDEN_CATEGORIES), ContentVersion.category.is_(None)),
     ]
@@ -566,7 +566,7 @@ async def _tool_get_content_detail(session: AsyncSession, ctx: McpContext, args:
             select(RawContent, Source, ContentVersion)
             .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
             .outerjoin(Source, Source.id == RawContent.source_id)
-            .where(RawContent.id == content_id, RawContent.hidden.is_(False))
+            .where(RawContent.id == content_id, RawContent.visible)
         )
     ).first()
     if row is None:
@@ -599,7 +599,8 @@ async def _tool_get_content_detail(session: AsyncSession, ctx: McpContext, args:
         await session.execute(
             select(Event)
             .join(Evidence, Evidence.event_id == Event.id)
-            .where(Evidence.raw_content_id == raw.id, Event.is_active.is_(True), Event.category != "ai_news")
+            .where(Evidence.raw_content_id == raw.id, Evidence.role != "excluded", Event.community == raw.community,
+                   Event.is_active.is_(True), Event.category != "ai_news")
             .limit(1)
         )
     ).scalar_one_or_none()
@@ -663,7 +664,7 @@ def _format_event_list_lines(outs: list, base_url: str) -> str:
 
 async def _tool_list_events(session: AsyncSession, ctx: McpContext, args: dict) -> str:
     from app.services.search import event_search_condition, supports_mysql_fts
-    from app.services.views import events_to_out
+    from app.services.views import events_to_out, load_event_page
 
     await ensure_communities_synced(session)
     raw_comm = _str_arg(args, "community", max_len=40)
@@ -674,45 +675,20 @@ async def _tool_list_events(session: AsyncSession, ctx: McpContext, args: dict) 
     limit = _clamp_int(args.get("limit"), 10, 1, 20, "limit")
 
     _comm_slug, comm_list, exclude_comms = _resolve_community_scope(ctx, raw_comm)
-    conditions: list[Any] = [Event.is_active.is_(True), Event.category != "ai_news"]
+    conditions: list[Any] = []
     if comm_list is not None:
         conditions.append(Event.community.in_(comm_list))
     elif exclude_comms:
         conditions.append(Event.community.notin_(exclude_comms))
     if importance_only:
         conditions.append(Event.importance.is_(True))
-    if hours is not None:
-        cutoff = utcnow() - timedelta(hours=hours)
-        recent_ids = (
-            select(Evidence.event_id)
-            .join(RawContent, RawContent.id == Evidence.raw_content_id)
-            .where(RawContent.published_at >= cutoff, Evidence.role != "excluded", RawContent.hidden.is_(False))
-        )
-        conditions.append(Event.id.in_(recent_ids))
     if q:
         search_cond = event_search_condition(q, use_mysql_fts=await supports_mysql_fts(session))
         if search_cond is not None:
             conditions.append(search_cond)
 
-    latest_ev_sq = (
-        select(
-            Evidence.event_id.label("event_id"),
-            func.max(func.coalesce(RawContent.published_at, RawContent.collected_at)).label("latest_at"),
-        )
-        .join(RawContent, RawContent.id == Evidence.raw_content_id)
-        .where(Evidence.role != "excluded", RawContent.hidden.is_(False))
-        .group_by(Evidence.event_id)
-        .subquery()
-    )
-    events = list(
-        await session.scalars(
-            select(Event)
-            .join(latest_ev_sq, latest_ev_sq.c.event_id == Event.id)
-            .where(*conditions)
-            .order_by(latest_ev_sq.c.latest_at.desc(), Event.importance.desc(), Event.id.desc())
-            .limit(limit * 2)
-        )
-    )
+    cutoff = utcnow() - timedelta(hours=hours) if hours is not None else None
+    events, _ = await load_event_page(session, conditions, limit=limit * 2, cutoff=cutoff)
     excluded_kw = ctx.excluded_keywords
     events = [
         ev for ev in events
@@ -897,23 +873,16 @@ async def _tool_list_official_revisions(session: AsyncSession, ctx: McpContext, 
     if active_comms is None and exclude_comms:
         active_comms = [k for k in COMMUNITIES if k not in exclude_comms]
 
+    terms = q.casefold().split()
+
+    def matches(item):
+        text = " ".join([item["title"], item.get("text") or "", *(item.get("change_lines") or [])]).casefold()
+        return all(term in text for term in terms)
+
     events, _ = await load_official_revision_events(
-        session,
-        since_parsed_at=utcnow() - timedelta(days=days),
-        communities=active_comms,
-        exclude_keywords=ctx.excluded_keywords,
-        limit=120,
+        session, since_parsed_at=utcnow() - timedelta(days=days), communities=active_comms,
+        exclude_keywords=ctx.excluded_keywords, limit=limit, matches=matches if terms else None,
     )
-    if q:
-        terms = [t.casefold() for t in q.split() if t.strip()]
-        events = [
-            it for it in events
-            if all(
-                term in " ".join([it["title"], it.get("text") or "", " ".join(it.get("change_lines") or [])]).casefold()
-                for term in terms
-            )
-        ]
-    events = events[:limit]
     if not events:
         return f"近 {days} 天内未检测到符合条件的官方公告实质修订" + (f"（关键词：{q}）" if q else "") + "。"
 
@@ -1168,7 +1137,7 @@ async def _format_keyword_watch_section(
             .outerjoin(Source, Source.id == RawContent.source_id)
             .where(
                 or_(*title_conds),
-                RawContent.hidden.is_(False),
+                RawContent.visible,
                 *preference_conditions(ctx.user.feed_preferences),
             )
             .order_by(RawContent.collected_at.desc(), RawContent.id.desc())

@@ -504,3 +504,27 @@ async def test_public_content_versions_list_filter_and_event_sources(client, ses
     assert ev_detail["sources"][0]["content_id"] == revised.id
     assert ev_detail["sources"][0]["revision_count"] == 1
     assert ev_detail["sources"][0]["has_source_revision"] is True
+
+
+async def test_revision_list_total_and_pagination_beyond_250_candidates(client, session):
+    author = Source(platform="kuro_cn", external_id="archive", identity="official")
+    session.add(author)
+    await session.flush()
+    rows = [RawContent(platform="kuro_cn", content_type="notice", community="wuwa", source_id=author.id,
+                       published_at=utcnow() - timedelta(days=i + 1), external_id=f"archive-{i}")
+            for i in range(253)]
+    session.add_all(rows)
+    await session.flush()
+    for raw in rows:
+        session.add_all([
+            ContentVersion(raw_content_id=raw.id, version=1, title="公告", text="原计划周五开服"),
+            ContentVersion(raw_content_id=raw.id, version=2, title="公告", text="改为下周一开服"),
+        ])
+    await session.commit()
+    url = "/api/contents?community=all&identity=official&revised_only=true&limit=20"
+    last = (await client.get(url + "&offset=250")).json()
+    assert last["total"] == 253
+    assert [v["id"] for v in last["items"]] == [r.id for r in rows[250:]]
+    assert all(v["revision_count"] == 1 for v in last["items"])
+    count = (await client.get(url + "&count_only=true")).json()
+    assert count["items"] == [] and count["total"] == 253

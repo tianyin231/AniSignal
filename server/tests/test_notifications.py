@@ -458,3 +458,41 @@ async def test_manual_morning_resends_same_day_scheduled_snapshot(session, monke
     await session.refresh(delivery)
     assert delivery.content_ids == [content.id]
     assert delivery.html_body == sent[0]["html_body"]
+
+
+@pytest.mark.parametrize("action", ["hidden", "raw_only", "deleted"])
+async def test_manual_morning_rebuilds_if_snapshot_loses_a_source(session, monkeypatch, action):
+    user = await _user_with_keyword(session)
+    gone = await _content(session, "已撤回的公告")
+    keep = await _content(session, "仍在发布的公告")
+    day = notifications.beijing_today()
+    session.add(NotificationDelivery(
+        user_id=user.id, kind="morning", source="schedule", period_date=day, status="sent",
+        subject="旧早报", body="已撤回的公告", html_body="<p>已撤回的公告</p>", content_ids=[gone.id, keep.id],
+    ))
+    if action == "deleted":
+        await session.delete(gone)
+    else:
+        setattr(gone, action, True)
+    await session.commit()
+    monkeypatch.setattr(notifications, "send_email", AsyncMock(return_value=True))
+    delivery = await notifications.create_delivery(session, user.id, "morning", "manual", day=day)
+    result = await notifications.process_delivery(session, delivery.id)
+    assert result["status"] == "sent" and delivery.content_ids == [keep.id]
+    assert "已撤回" not in delivery.body and "已撤回" not in delivery.html_body
+    assert "仍在发布" in delivery.body
+
+
+async def test_out_of_scope_evidence_never_reaches_event_notifications(session):
+    from app.models import Event, Evidence
+    from app.services.webhooks import _event_sources
+
+    user = await _user_with_keyword(session)
+    raw = await _content(session, "爱弥斯 新活动", community="wuwa")
+    event = Event(title="异区事件", community="genshin", category="activity", identity="official")
+    session.add(event)
+    await session.flush()
+    session.add(Evidence(event_id=event.id, raw_content_id=raw.id, role="primary"))
+    await session.commit()
+    assert not await notifications._matching_items(session, user, event)
+    assert not await _event_sources(session, event.id)

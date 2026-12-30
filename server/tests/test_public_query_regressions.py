@@ -138,6 +138,9 @@ async def test_sitemap_lists_public_pages_and_skips_inactive_or_ai_events(client
     closed = await session.scalar(select(Event).where(Event.title == "已关闭"))
     news = await session.scalar(select(Event).where(Event.title == "AI 事件"))
 
+    raw = await add_content(session, "sitemap-evidence")
+    session.add(Evidence(raw_content_id=raw.id, event_id=active.id, role="primary"))
+    await session.commit()
     response = await client.get("/api/sitemap.xml")
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/xml")
@@ -251,3 +254,82 @@ async def test_ordered_public_queries_avoid_wide_blob_columns_in_sort_buffer(cli
         select_head = sql.split("FROM", 1)[0].lower()
         for col in forbidden_in_sort:
             assert col not in select_head, f"Wide column {col} selected in ORDER BY query: {sql}"
+
+
+async def test_first_page_window_preserves_order_total_and_sparse_fallback(client, session):
+    # 发布在未来的旧采集记录仍按采集时间排序，不能挤掉真实新稿。
+    future = await add_content(session, "future", age=-600)
+    future.collected_at = utcnow() - timedelta(days=4)
+    old = await add_content(session, "old", age=60 * 48)
+    recent = [await add_content(session, f"recent-{i}", age=i + 1) for i in range(31)]
+    await session.commit()
+    url = "/api/contents?community=all&limit=30"
+    page = (await client.get(url)).json()
+    assert page["total"] == 33
+    assert [item["id"] for item in page["items"]] == [raw.id for raw in recent[:30]]
+    tail = (await client.get(url + "&offset=30")).json()
+    assert [item["id"] for item in tail["items"]] == [recent[30].id, old.id, future.id]
+    for row in recent[:-2]:
+        row.hidden = True
+    await session.commit()
+    sparse = (await client.get(url)).json()
+    assert sparse["total"] == 4
+    assert [item["id"] for item in sparse["items"]] == [recent[-2].id, recent[-1].id, old.id, future.id]
+
+
+async def test_topic_totals_and_pagination_cover_history_and_match_overview(client, session):
+    from datetime import timedelta
+
+    from app.models import ContentBrief
+
+    now = utcnow()
+    rows = [RawContent(community="xiaoheihe", platform="xiaoheihe", content_type="post", external_id=f"topic-{i}",
+                       collected_at=now - timedelta(minutes=i), published_at=now - timedelta(minutes=i),
+                       hidden=i == 2, raw_only=i == 3) for i in range(515)]
+    session.add_all(rows)
+    await session.flush()
+    for index, raw in enumerate(rows):
+        session.add(ContentVersion(raw_content_id=raw.id, version=1, title="产品升级", text="新特性", category=None,
+                                   normalized_json={"extra": {"topics": ["工具", "SDK", "sdk"]}}))
+    brief = ContentBrief(raw_content_id=rows[0].id, headline="摘要", tagline="示例", summary="开源工具",
+                         tags=["Sdk", "编程", "Straße"])
+    session.add(brief)
+    await session.commit()
+
+    async def contents(topic, **params):
+        result = await client.get("/api/contents", params={"community": "xiaoheihe", "topic": topic, **params})
+        assert result.status_code == 200, result.text[:240]
+        return result.json()
+
+    old = await contents("sdk", offset=510, limit=10)
+    assert old["total"] == 513 and [x["external_id"] for x in old["items"]] == ["topic-512", "topic-513", "topic-514"]
+    count = await contents("  工具  ", count_only=True)
+    assert count["total"] == 513 and count["items"] == []
+    assert (await contents("STRASSE"))["total"] == 1
+    overview = (await client.get("/api/feeds/overview", params={"community": "xiaoheihe"})).json()
+    # 归档导入常按发布时间倒序入库。相同热度时应优先展示新稿，不能让更大的 ID 反转顺序。
+    assert [row["id"] for row in overview["hot_items"]] == [rows[i].id for i in (0, 1, 4, 5, 6)]
+    tags = [(r["name"].casefold(), r["count"]) for r in overview["topics"]]
+    assert [count for tag, count in tags if tag == "sdk"] == [513]
+    assert ("工具", 513) in tags and ("编程", 1) in tags
+
+    # 标签更新、原文更新和删除版本都应立即移动索引。
+    brief.tags = ["脚本"]
+    await session.commit()
+    assert (await contents("编程"))["total"] == 0
+    assert (await contents("脚本"))["total"] == 1
+    updated = ContentVersion(raw_content_id=rows[0].id, version=2, title="后续修订", text="新文",
+                             normalized_json={"extra": {"topics": ["教程"]}})
+    session.add(updated)
+    await session.commit()
+    assert (await contents("sdk"))["total"] == 512
+    assert (await contents("脚本"))["total"] == 0
+    assert (await contents("教程"))["total"] == 1
+    await session.delete(updated)
+    await session.commit()
+    assert (await contents("教程"))["total"] == 0
+    assert (await contents("sdk"))["total"] == 513
+    assert (await contents("脚本"))["total"] == 1
+    await session.delete(brief)
+    await session.commit()
+    assert (await contents("脚本"))["total"] == 0

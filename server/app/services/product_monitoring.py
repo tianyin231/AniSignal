@@ -94,7 +94,7 @@ async def verified_ship_days(session, products):
         select(RawContent.id, RawContent.community, ContentVersion.version, ContentVersion.text)
         .join(Source, Source.id == RawContent.source_id)
         .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
-        .where(RawContent.id.in_(ids), RawContent.hidden.is_(False), Source.identity == "official")
+        .where(RawContent.id.in_(ids), RawContent.visible, Source.identity == "official")
     )
     texts = {(rid, community, version): text or "" for rid, community, version, text in rows}
     days = {}

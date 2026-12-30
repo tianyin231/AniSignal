@@ -126,7 +126,9 @@ def _apply_imported_publication(
     review.quality_score = int(publication.get("score") or 0)
     review.news, review.model = news, (analysis or {}).get("model") or "imported"
     review.updated_at = date(publication.get("updated_at")) or utcnow()
-    raw.hidden = publication["visibility"] != "public"
+    raw.raw_only = False
+    if raw.manual_hidden is None:
+        raw.hidden = publication["visibility"] != "public"
 
 
 async def _import_articles_and_reviews(
@@ -345,9 +347,6 @@ async def import_news(session, path):
     }
     archive("migration", "aihot", result)
     await session.commit()
-    from app.services.public_cache import bump_visibility_version
-
-    await bump_visibility_version()
     return result
 
 

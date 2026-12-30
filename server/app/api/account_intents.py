@@ -165,7 +165,7 @@ async def list_intents(
                     UserIntentMatch.intent_id.in_(intent_ids),
                     UserIntentMatch.dismissed.is_(False),
                     UserIntentMatch.verdict == "strong",
-                    RawContent.hidden.is_(False),
+                    RawContent.visible,
                 )
                 .group_by(UserIntentMatch.intent_id)
             )
@@ -180,7 +180,7 @@ async def list_intents(
                     UserIntentMatch.dismissed.is_(False),
                     UserIntentMatch.verdict == "strong",
                     UserIntentMatch.created_at >= since_7d,
-                    RawContent.hidden.is_(False),
+                    RawContent.visible,
                 )
                 .group_by(UserIntentMatch.intent_id)
             )
@@ -390,7 +390,7 @@ async def list_intent_matches(
     """查询当前账号的语义意图命中流（全量过滤已隐藏内容）。"""
     conditions = [
         UserIntentMatch.user_id == user.id,
-        RawContent.hidden.is_(False),
+        RawContent.visible,
     ]
     if intent_id is not None:
         owned = await session.get(UserIntent, intent_id)

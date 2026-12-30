@@ -135,6 +135,13 @@ async def test_xiaoheihe_public_source_is_shared_and_keeps_posts_on_failure(clie
     assert (await sweep_custom_feeds(session, None))["new_items"] == 4
     assert len(calls) == 1
 
+    source.next_run_at = utcnow() - timedelta(seconds=1)
+    await session.commit()
+    assert (await sweep_custom_feeds(session, None))["failed"] == 0
+    repeated = (await client.get("/api/contents", params=query)).json()["feed_status"]
+    assert repeated["updated_at"] == ready["feed_status"]["updated_at"]
+    assert repeated["checked_at"] > ready["feed_status"]["checked_at"]
+
     fail = True
     source.next_run_at = utcnow() - timedelta(seconds=1)
     await session.commit()

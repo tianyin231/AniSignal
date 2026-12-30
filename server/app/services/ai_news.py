@@ -13,7 +13,7 @@ from sqlalchemy.orm import defer
 
 from app.clock import utcnow
 from app.communities import news_community_keys
-from app.models import CollectTarget, ContentReview, ContentVersion, Evidence, NewsArchive, RawContent, Source
+from app.models import CollectTarget, ContentReview, ContentVersion, Evidence, RawContent, Source
 from app.schemas.ids import json_fingerprint as fingerprint
 from app.services.news_profiles import (
     AI_NEWS_REVIEW_PROMPT as NEWS_REVIEW_PROMPT,  # noqa: F401
@@ -211,7 +211,7 @@ async def approved_news_query(
         .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
         .outerjoin(Source, Source.id == RawContent.source_id)
         .join(ContentReview, ContentReview.raw_content_id == RawContent.id)
-        .where(_community_filter_clause(community), RawContent.hidden.is_(False),
+        .where(_community_filter_clause(community), RawContent.visible,
                  approved,
                  ~select(Evidence.raw_content_id).where(Evidence.raw_content_id == RawContent.id,
                      Evidence.role == "excluded").exists(),
@@ -245,25 +245,17 @@ async def _raw_news_candidates(
     """原文列表与统计共用审核及可见性条件。"""
     from app.services.settings import get_media_visibility, hidden_platforms
 
-    news = ContentReview.news
+    # 早期未记版本的审核不能证明当前正文已审。显式判断真值，避免 SQL 的 NULL 排除待审原文。
     review_current = and_(
         ContentReview.raw_content_id.is_not(None),
         ContentReview.news_content_hash == RawContent.content_hash,
         ContentReview.news_content_version == ContentVersion.version,
-    )
+    ).is_(True)
     approved = and_(
         ContentReview.relevant.is_(True),
         ContentReview.promotional.is_(False),
         ContentReview.violation.is_(False),
         ContentReview.news_newsworthy.is_(True),
-    )
-    manual_hidden = (
-        select(NewsArchive.payload["hidden"].as_boolean())
-        .where(NewsArchive.kind == "visibility", NewsArchive.raw_content_id == RawContent.id)
-        .order_by(NewsArchive.created_at.desc(), NewsArchive.key.desc())
-        .limit(1)
-        .correlate(RawContent)
-        .scalar_subquery()
     )
     id_query = (
         select(RawContent.id)
@@ -272,17 +264,8 @@ async def _raw_news_candidates(
         .outerjoin(ContentReview, ContentReview.raw_content_id == RawContent.id)
         .where(
             RawContent.community == community,
-            or_(
-                and_(review_current, RawContent.hidden.is_(False), approved),
-                and_(
-                    ~review_current,
-                    or_(
-                        RawContent.hidden.is_(False),
-                        manual_hidden.is_(None),
-                        manual_hidden.is_(False),
-                    ),
-                ),
-            ),
+            RawContent.hidden.is_(False),
+            or_(~review_current, approved),
             ~select(Evidence.raw_content_id)
             .where(Evidence.raw_content_id == RawContent.id, Evidence.role == "excluded")
             .exists(),
@@ -344,7 +327,7 @@ async def raw_news_feed(
             or_(
                 ContentVersion.title.icontains(needle, autoescape=True),
                 ContentVersion.text.icontains(needle, autoescape=True),
-                news["headline"].as_string().icontains(needle, autoescape=True),
+                and_(review_current, news["headline"].as_string().icontains(needle, autoescape=True)),
                 Source.name.icontains(needle, autoescape=True),
             )
         )

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime
 from app.clock import format_beijing
 from html import escape
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.communities import get_community
@@ -98,43 +98,63 @@ async def load_official_revision_events(
     communities: Iterable[str] | None = None,
     exclude_keywords: Sequence[str] | None = None,
     limit: int = 100,
+    matches: Callable[[dict], bool] | None = None,
 ) -> tuple[list[dict], int]:
-    """扫描新增的官方源站实质修订（version > 1），复用降噪 Diff 引擎过滤风控/反爬/重算。
-
-    返回 (revision_events, max_scanned_version_id)。
-    """
-    conditions = [
-        ContentVersion.version > 1,
-        RawContent.hidden.is_(False),
-        Source.identity == "official",
-    ]
+    """按版本增量扫描时保留游标语义。最近修订查询按可见、符合条件的公告数分页。"""
+    conditions = [RawContent.visible, Source.identity == "official"]
+    if communities is not None:
+        conditions.append(RawContent.community.in_(list(communities)))
+    columns = (ContentVersion.id, ContentVersion.version, ContentVersion.parsed_at, RawContent, Source.name)
     if after_version_id is not None:
-        conditions.append(ContentVersion.id > after_version_id)
-    else:
-        # 最近修订先排除站内维护，再取限量样本。增量通知仍扫描所有版本以推进游标。
-        conditions.append(~ContentVersion.parser_version.contains("+admin"))
-    if since_parsed_at is not None:
-        conditions.append(ContentVersion.parsed_at > since_parsed_at)
-    community_list = list(communities) if communities is not None else None
-    if community_list is not None:
-        if not community_list:
-            return [], after_version_id or 0
-        conditions.append(RawContent.community.in_(community_list))
+        # 增量消费者必须跨过人工修订和噪声版，且不能跨过尚未扫描的版本。
+        stmt = (
+            select(*columns).select_from(ContentVersion)
+            .join(RawContent, RawContent.id == ContentVersion.raw_content_id)
+            .join(Source, Source.id == RawContent.source_id)
+            .where(*conditions, ContentVersion.version > 1, ContentVersion.id > after_version_id)
+            .order_by(ContentVersion.id).limit(limit)
+        )
+        if since_parsed_at is not None:
+            stmt = stmt.where(ContentVersion.parsed_at > since_parsed_at)
+        rows = (await session.execute(stmt)).all()
+        items = await _revision_events(session, rows, exclude_keywords, matches)
+        return sorted(items, key=lambda it: it["version_id"]), rows[-1][0] if rows else after_version_id
 
-    order_col = ContentVersion.id.asc() if after_version_id is not None else ContentVersion.parsed_at.desc()
-    stmt = (
-        select(ContentVersion.id, ContentVersion.version, ContentVersion.parsed_at, RawContent, Source.name)
-        .join(RawContent, RawContent.id == ContentVersion.raw_content_id)
-        .join(Source, Source.id == RawContent.source_id)
-        .where(*conditions)
-        .order_by(order_col, ContentVersion.id.desc())
-        .limit(limit)
+    # 每篇只取最近的源站版本，避免同一篇多次变化占满窗口。最终仍由 Diff 判定是否可推送。
+    latest_source = (
+        select(ContentVersion.id)
+        .where(ContentVersion.raw_content_id == RawContent.id, ~ContentVersion.parser_version.contains("+admin"))
+        .order_by(ContentVersion.version.desc()).limit(1).correlate(RawContent).scalar_subquery()
     )
-    rows = list((await session.execute(stmt)).all())
-    if not rows:
-        return [], after_version_id or 0
+    changed_at = RawContent.last_revision_at
+    stmt = (
+        select(*columns).select_from(RawContent)
+        .join(Source, Source.id == RawContent.source_id)
+        .join(ContentVersion, (ContentVersion.raw_content_id == RawContent.id) & (ContentVersion.id == latest_source))
+        .where(*conditions, RawContent.has_source_revision.is_(True), changed_at.is_not(None))
+        .order_by(changed_at.desc(), RawContent.id.desc()).execution_options(populate_existing=True)
+    )
+    if since_parsed_at is not None:
+        stmt = stmt.where(changed_at > since_parsed_at)
+    events = []
+    scanned = 0
+    batch_size = min(64, max(8, limit))
+    batch = stmt
+    while len(events) < limit:
+        rows = (await session.execute(batch.limit(batch_size))).all()
+        if not rows:
+            break
+        scanned = max(scanned, max(row[0] for row in rows))
+        events.extend(await _revision_events(session, rows, exclude_keywords, matches))
+        if len(rows) < batch_size:
+            break
+        last = rows[-1][3]
+        batch = stmt.where(or_(changed_at < last.last_revision_at,
+                               (changed_at == last.last_revision_at) & (RawContent.id < last.id)))
+    return events[:limit], scanned
 
-    max_scanned_id = max(row[0] for row in rows)
+
+async def _revision_events(session, rows, exclude_keywords, matches):
     # 同一条内容在同批出现多个新版本时，只按该批中最新的一版比对，避免连发重复提醒。
     latest_by_content: dict[int, tuple[int, int, datetime, RawContent, str | None]] = {}
     for ver_id, ver_no, parsed_at, raw, source_name in rows:
@@ -193,15 +213,11 @@ async def load_official_revision_events(
             "media_removed": diff.get("media_removed") or [],
             "image": (diff.get("media_added") or list(target_ver.media) or [None])[0],
         }
-        if _matches_exclude(item, exclude_keywords):
+        if _matches_exclude(item, exclude_keywords) or (matches and not matches(item)):
             continue
         events.append(item)
 
-    if after_version_id is not None:
-        events.sort(key=lambda item: item["version_id"])
-    else:
-        events.sort(key=lambda item: item["parsed_at"], reverse=True)
-    return events, max_scanned_id
+    return events
 
 
 def revision_webhook_payload(item: dict) -> dict:

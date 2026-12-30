@@ -344,7 +344,7 @@ async def sweep_extractions(session: AsyncSession, limit: int = EXTRACT_BATCH_LI
             .join(Source, RawContent.source_id == Source.id)
             .where(
                 Source.identity == "official",
-                RawContent.hidden.is_(False),
+                RawContent.visible,
                 RawContent.extracted_at.is_(None),
                 RawContent.collected_at >= cutoff,
                 *([RawContent.community.notin_(feed_partitions)] if feed_partitions else []),

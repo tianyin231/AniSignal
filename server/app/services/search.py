@@ -249,8 +249,9 @@ def _event_term_like(term: str):
         .join(ev_cv, ev_cv.id == ev_rc.latest_version_id)
         .where(
             Evidence.event_id == Event.id,
+            ev_rc.community == Event.community,
             Evidence.role != "excluded",
-            ev_rc.hidden.is_(False),
+            ev_rc.visible,
             or_(
                 ev_cv.title.icontains(term, autoescape=True),
                 ev_cv.text.icontains(term, autoescape=True),
@@ -264,8 +265,9 @@ def _event_term_like(term: str):
         .join(ev_ct, ev_ct.raw_content_id == ev_rc.id)
         .where(
             Evidence.event_id == Event.id,
+            ev_rc.community == Event.community,
             Evidence.role != "excluded",
-            ev_rc.hidden.is_(False),
+            ev_rc.visible,
             ev_ct.text.icontains(term, autoescape=True),
         )
     )
@@ -302,11 +304,13 @@ def event_search_condition(q: str | None, *, use_mysql_fts: bool):
     )
     evidence_version_hits = (
         select(evi_ft.event_id.label("eid"))
+        .join(ev_ft, ev_ft.id == evi_ft.event_id)
         .join(rc_ft, rc_ft.id == evi_ft.raw_content_id)
         .join(cv_ft, cv_ft.id == rc_ft.latest_version_id)
         .where(
             evi_ft.role != "excluded",
-            rc_ft.hidden.is_(False),
+            rc_ft.community == ev_ft.community,
+            rc_ft.visible,
             text("MATCH(cv_ft.title, cv_ft.text) AGAINST(:ft_q_evi_cv IN BOOLEAN MODE)").bindparams(
                 ft_q_evi_cv=ft_expr
             ),
@@ -314,11 +318,13 @@ def event_search_condition(q: str | None, *, use_mysql_fts: bool):
     )
     evidence_translation_hits = (
         select(evi_tr_ft.event_id.label("eid"))
+        .join(ev_ft, ev_ft.id == evi_tr_ft.event_id)
         .join(rc_tr_ft, rc_tr_ft.id == evi_tr_ft.raw_content_id)
         .join(ct_ft, ct_ft.raw_content_id == rc_tr_ft.id)
         .where(
             evi_tr_ft.role != "excluded",
-            rc_tr_ft.hidden.is_(False),
+            rc_tr_ft.community == ev_ft.community,
+            rc_tr_ft.visible,
             text("MATCH(ct_ft.text) AGAINST(:ft_q_evi_ct IN BOOLEAN MODE)").bindparams(
                 ft_q_evi_ct=ft_expr
             ),

@@ -559,7 +559,8 @@ async def summarize_event(
             select(RawContent.id)
             .join(Evidence, Evidence.raw_content_id == RawContent.id)
             .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
-            .where(Evidence.event_id == event_id, Evidence.role != "excluded", RawContent.hidden.is_(False))
+            .where(Evidence.event_id == event_id, Evidence.role != "excluded",
+                   RawContent.community == event.community, RawContent.visible)
             .order_by(RawContent.published_at.asc(), RawContent.id.asc())
             .limit(8)
         )
@@ -576,7 +577,8 @@ async def summarize_event(
                 .join(Evidence, Evidence.raw_content_id == RawContent.id)
                 .outerjoin(Source, Source.id == RawContent.source_id)
                 .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
-                .where(Evidence.event_id == event_id, RawContent.id.in_(ev_raw_ids))
+                .where(Evidence.event_id == event_id, Evidence.role != "excluded",
+                       RawContent.id.in_(ev_raw_ids), RawContent.community == event.community, RawContent.visible)
             )
         ).all()
     } if ev_raw_ids else {}

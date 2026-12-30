@@ -602,12 +602,14 @@ async def _event_sources(session: AsyncSession, event_id: int) -> list[dict]:
             Source.name,
         )
         .join(Evidence, Evidence.raw_content_id == RawContent.id)
+        .join(Event, Event.id == Evidence.event_id)
         .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
         .outerjoin(Source, Source.id == RawContent.source_id)
         .where(
             Evidence.event_id == event_id,
             Evidence.role != "excluded",
-            RawContent.hidden.is_(False),
+            RawContent.community == Event.community,
+            RawContent.visible,
         )
         .order_by(RawContent.published_at.desc(), RawContent.id.desc())
         .limit(3)
@@ -738,6 +740,8 @@ async def _collect_event_webhook_deliveries(
                     continue
                 if all_sources is None:
                     all_sources = await _event_sources(session, event.id)
+                if not all_sources:
+                    continue
                 matched_kws = []
                 sources = all_sources
                 content_ids = [s["id"] for s in sources]

@@ -129,7 +129,7 @@ async def backfill_product_images(
             .join(Source, Source.id == RawContent.source_id)
             .where(
                 RawContent.id == product.discovery["raw_content_id"], RawContent.community == product.community,
-                RawContent.hidden.is_(False), Source.identity == "official",
+                RawContent.visible, Source.identity == "official",
             )
         )
         usage, started, status = None, time.monotonic(), "ok"
@@ -169,7 +169,7 @@ async def backfill_product_images(
                 raise ValueError("商品图必须来自这条官方内容")
             await session.refresh(product)
             await session.refresh(raw)
-            if ids and int(result.get("confidence", 0)) >= 85 and not raw.hidden and not product.discovery.get("images"):
+            if ids and int(result.get("confidence", 0)) >= 85 and raw.visible and not product.discovery.get("images"):
                 product.discovery = {**product.discovery, "images": list(dict.fromkeys(allowed[i] for i in ids)),
                                      "images_source_url": raw.url}
                 updated += 1

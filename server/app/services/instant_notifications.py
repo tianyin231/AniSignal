@@ -168,7 +168,7 @@ async def _prepare_delivery_for_send(session: AsyncSession, delivery_id: int) ->
         if base_eligible and user.revision_notification_enabled:
             content_ids = delivery.content_ids or []
             raw = await session.get(RawContent, content_ids[0], populate_existing=True) if content_ids else None
-            if raw is not None and not raw.hidden and delivery.subject and delivery.body and delivery.html_body:
+            if raw is not None and raw.visible and delivery.subject and delivery.body and delivery.html_body:
                 payload = {
                     "subject": delivery.subject,
                     "body": delivery.body,

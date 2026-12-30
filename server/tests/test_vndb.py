@@ -185,7 +185,7 @@ async def test_vndb_release_delay_appends_content_version(session) -> None:
     raw = await session.scalar(select(RawContent).where(RawContent.external_id == "vndb:r300001"))
     assert raw is not None
     assert raw.community == "galgame"
-    assert raw.hidden is True  # news 分区入库先进入审核候选池
+    assert raw.raw_only and not raw.visible  # 结构化来源仅可在原文模式查看，未进入已审列表
     versions = list(
         await session.scalars(
             select(ContentVersion).where(ContentVersion.raw_content_id == raw.id).order_by(ContentVersion.version)

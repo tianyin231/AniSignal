@@ -69,7 +69,7 @@ async def calendar_entries(
     window_start = window_start or now - timedelta(days=14)
     window_end = window_end or now + timedelta(days=90)
     conditions = [
-        RawContent.hidden.is_(False),
+        RawContent.visible,
         ContentSchedule.start_at < window_end,
         or_(ContentSchedule.start_at >= window_start, ContentSchedule.end_at >= window_start),
     ]

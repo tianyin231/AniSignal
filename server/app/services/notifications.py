@@ -97,6 +97,7 @@ async def _matching_items(session: AsyncSession, user: User, event: Event) -> li
     items = await load_candidates(
         session, keywords, datetime(1970, 1, 1), utcnow() + timedelta(seconds=1),
         content_ids=ids, preferences=user.feed_preferences,
+        extra_conditions=(RawContent.community == event.community,),
     )
     # 正文弱匹配须经过 AI 复核；即时通道只采纳标题和明确采集关注词。
     return [item for item in items if item["strength"] == "strong"][:5]
@@ -212,7 +213,7 @@ async def load_candidates(
     id_query = (
         select(RawContent.id)
         .join(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
-        .where(RawContent.hidden.is_(False), *extra_conditions)
+        .where(RawContent.visible, *extra_conditions)
         .join(Source, RawContent.source_id == Source.id, isouter=True)
         .join(ContentTranslation, ContentTranslation.raw_content_id == RawContent.id, isouter=True)
         .where(
@@ -315,8 +316,11 @@ async def _event_map(session: AsyncSession, content_ids: list[int]) -> dict[int,
     rows = await session.execute(
         select(Evidence.raw_content_id, Event)
         .join(Event, Event.id == Evidence.event_id)
+        .join(RawContent, RawContent.id == Evidence.raw_content_id)
         .where(
             Evidence.raw_content_id.in_(content_ids),
+            RawContent.community == Event.community,
+            RawContent.visible,
             Evidence.role != "excluded",
             Event.is_active.is_(True),
         )
@@ -712,12 +716,20 @@ async def _try_resend_morning_snapshot(
     )
     if snapshot is None or not snapshot.subject or not snapshot.body:
         return None
+    # 同日原样补发只适用于全部来源仍公开的快照；缺失或下架时走正常重建流程。
+    content_ids = snapshot.content_ids or []
+    if not content_ids or not all(isinstance(cid, int) and cid > 0 for cid in content_ids):
+        return None
+    visible = set(await session.scalars(select(RawContent.id).where(
+        RawContent.id.in_(content_ids), RawContent.visible,
+    )))
+    if visible != set(content_ids):
+        return None
     html_body = snapshot.html_body or notice_email(
         snapshot.subject,
         snapshot.body,
         preheader="今日早报重发",
     )
-    content_ids = snapshot.content_ids or []
     return await _deliver_email_and_finalize(
         session,
         delivery,

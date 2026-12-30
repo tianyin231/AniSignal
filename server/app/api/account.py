@@ -52,7 +52,7 @@ async def _keyword_counts(
             literal(k.keyword).label("keyword"),
             func.count(RawContent.id).label("cnt"),
         ))
-        .where(_title_condition(k.keyword), RawContent.hidden.is_(False), *preference_conditions(preferences))
+        .where(_title_condition(k.keyword), RawContent.visible, *preference_conditions(preferences))
         for k in keywords
     ]
     rows = await session.execute(union_all(*queries))
@@ -81,7 +81,7 @@ async def overview(
                 _join_latest(select(func.count(RawContent.id)))
                 .where(
                     or_(*[_title_condition(k.keyword) for k in keywords if k.enabled]),
-                    RawContent.hidden.is_(False),
+                    RawContent.visible,
                     *preference_conditions(user.feed_preferences),
                 )
             )
@@ -103,7 +103,7 @@ async def overview(
                 UserIntentMatch.dismissed.is_(False),
                 UserIntentMatch.verdict == "strong",
                 UserIntentMatch.created_at >= utcnow() - timedelta(days=7),
-                RawContent.hidden.is_(False),
+                RawContent.visible,
             )
         )
         or 0
@@ -544,7 +544,7 @@ async def my_feed(
     if not keywords:
         return PublicContentList(items=[], total=0, new_today=0)
 
-    conditions = [or_(*[_title_condition(k.keyword) for k in keywords]), RawContent.hidden.is_(False), *preference_conditions(user.feed_preferences)]
+    conditions = [or_(*[_title_condition(k.keyword) for k in keywords]), RawContent.visible, *preference_conditions(user.feed_preferences)]
     joined = _join_latest(select(func.count(RawContent.id))).where(*conditions)
     total = await session.scalar(joined) or 0
     new_today = (
