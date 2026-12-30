@@ -413,9 +413,11 @@ test('service: outbox pendingAck retries receipt without duplicate delivery & ch
     const configPath = join(dir, 'config.json');
     let deliverCount = 0;
     let completeAttempts = 0;
+    let syncCount = 0;
 
     const mockFetch = async (url, init) => {
       if (url.endsWith('/api/bot/configuration')) {
+        syncCount += 1;
         if (init?.method === 'GET') {
           return new Response(JSON.stringify({ targets: [] }), { status: 200 });
         }
@@ -472,6 +474,14 @@ test('service: outbox pendingAck retries receipt without duplicate delivery & ch
 
     await service.refreshCycle();
     assert.equal(service.configurationReady, true);
+    const initial = syncCount;
+    await service.refreshCycle({ periodic: true });
+    assert.equal(syncCount, initial);
+    await service.refreshCycle();
+    assert.equal(syncCount, initial + 1);
+    service.configurationReady = false;
+    await service.refreshCycle({ periodic: true });
+    assert.equal(syncCount, initial + 2);
     assert.equal(service.catalog.channels['wuwa:official:bilibili'], '鸣潮 · 官方 · B站');
     assert.deepEqual((await service.buildViewState()).catalog.custom_feeds, [
       { id: 17, platform: 'xiaoheihe', kind: 'xhh_account', name: '作者监控', owned: true },

@@ -1232,3 +1232,27 @@ async def test_astrbot_link_mode_validation_and_no_links_pipeline(plugin, monkey
     await plugin.strip_residual_emotion_markup(ev)
     assert 'http' not in plain_comp.text and 'b23.tv' not in plain_comp.text and '78ai.me' not in plain_comp.text
     assert '总结完毕' in plain_comp.text
+
+
+async def test_periodic_configuration_only_skips_recent_success(plugin):
+    mod = sys.modules[plugin.__class__.__module__]
+    plugin.config.update(configuration_imported=True, targets=[], tools_key="first", base_url="https://example.test")
+    plugin.api = AsyncMock(return_value={"targets": [], "identity": {}})
+    await plugin.synchronize_configuration(periodic=True)
+    await plugin.synchronize_configuration(periodic=True)
+    assert plugin.api.await_count == 1
+    plugin.config["tools_key"] = "second"
+    await plugin.synchronize_configuration(periodic=True)
+    plugin.configuration_ready = False
+    await plugin.synchronize_configuration(periodic=True)
+    plugin._next_configuration_sync -= 181
+    await plugin.synchronize_configuration(periodic=True)
+    await plugin.synchronize_configuration()
+    assert plugin.api.await_count == 5
+    plugin.last_activity = {"qq:GroupMessage:g1": mod.datetime.now(mod.timezone.utc).isoformat()}
+    plugin.api.side_effect = [TimeoutError(), {}]
+    await plugin.report_activity()
+    await plugin.report_activity()
+    await plugin.report_activity()
+    assert plugin.api.await_count == 7
+    assert plugin.api.await_args.args[0] == "/activity"

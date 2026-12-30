@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+import hashlib
 import html
 import inspect
 import json
@@ -328,7 +329,7 @@ class AniSignalPlugin(Star):
         await asyncio.to_thread(self.config.save_config)
         self.configuration_dirty = False
 
-    async def synchronize_configuration(self):
+    async def synchronize_configuration(self, *, periodic=False):
         async with self.configuration_lock:
             if cleanup_legacy_configuration(self.config):
                 self.configuration_dirty = True
@@ -343,8 +344,15 @@ class AniSignalPlugin(Star):
             if upgrade_subscriptions(self.config):
                 self.configuration_dirty = True
                 await self.save_configuration()
-            result = await self.api("/configuration", {"version": VERSION,
-                "targets": [to_server_target(target) for target in self.config.get("targets", [])]})
+            payload = {"version": VERSION,
+                       "targets": [to_server_target(target) for target in self.config.get("targets", [])]}
+            # 仅省略后台重复提交。连接、订阅变更和手动同步即时生效，失败后照常重试。
+            state = (self.config.get("base_url"), self.config.get("tools_key"), payload)
+            signature = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).digest()
+            if (periodic and self.configuration_ready and signature == getattr(self, "_synced_configuration", None)
+                    and time.monotonic() < self._next_configuration_sync):
+                return
+            result = await self.api("/configuration", payload)
             identity = result.get("identity", {})
             targets = {row["umo"]: row for row in result["targets"]}
             if getattr(self, "identity", {}).get("client_id") != identity.get("client_id"):
@@ -358,6 +366,9 @@ class AniSignalPlugin(Star):
             self.last_synced_at = _beijing_now().strftime("%Y/%m/%d %H:%M:%S")
             update_catalog(self.config, result.get("catalog", {}), identity, synced_at=self.last_synced_at)
             self.targets = targets
+            self._synced_configuration = signature
+            self._next_configuration_sync = time.monotonic() + 180
+            self._reported_activity = {}
             self.configuration_ready = True
 
     async def consume_outbox(self):
@@ -620,7 +631,7 @@ class AniSignalPlugin(Star):
         """由插件设置同步订阅，并恢复适配器所需的会话路由。"""
         while True:
             try:
-                await self.synchronize_configuration()
+                await self.synchronize_configuration(periodic=True)
                 for umo in self.targets:
                     platform, kind, session_id = umo.split(":", 2)
                     if kind != "GroupMessage":
@@ -759,9 +770,11 @@ class AniSignalPlugin(Star):
         """回传各会话最近活跃时间供管理端辨认；失败只影响本轮。"""
         cutoff = _utc_cutoff_iso(7)
         self.last_activity = {umo: ts for umo, ts in self.last_activity.items() if ts > cutoff}
-        if self.last_activity:
+        activities = dict(self.last_activity)
+        if activities and self.configuration_ready and activities != getattr(self, "_reported_activity", {}):
             try:
-                await self.api("/activity", {"activities": dict(self.last_activity)})
+                await self.api("/activity", {"activities": activities})
+                self._reported_activity = activities
             except Exception:
                 logger.warning("AniSignal activity report failed this round")
 

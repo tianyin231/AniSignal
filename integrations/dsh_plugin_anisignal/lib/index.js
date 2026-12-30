@@ -5,6 +5,7 @@
  *   - 官方 QQ Bot 插件 @tencent-connect/dsh-qqbot (dsh_qqbot:*)
  *   - OneBot v11 / NapCat 插件 dsh-onebot-qq 与 dsh-qq-onebot (dsh_onebot:*)
  */
+import { createHash } from 'node:crypto';
 import { statSync, unwatchFile, watchFile } from 'node:fs';
 import { inspectCardCapability, renderBriefCardPng } from './card.js';
 import {
@@ -225,7 +226,7 @@ export class AniSignalService {
     return this.catalog?.features?.[feature] === true;
   }
 
-  async synchronizeConfiguration() {
+  async synchronizeConfiguration({ periodic = false } = {}) {
     return this.#withConfigLock(async () => {
       if (!this.config.tools_key) {
         this.configurationReady = false;
@@ -244,10 +245,12 @@ export class AniSignalService {
         this.saveLocalConfig(this.config);
       }
 
-      const result = await this.api('/configuration', {
-        version: VERSION,
-        targets: this.config.targets.map(toServerTarget),
-      });
+      const payload = { version: VERSION, targets: this.config.targets.map(toServerTarget) };
+      const state = [this.config.base_url, this.config.tools_key, payload];
+      const signature = createHash('sha256').update(JSON.stringify(state)).digest('hex');
+      if (periodic && this.configurationReady && this.syncedConfiguration === signature
+          && performance.now() < this.nextConfigurationSync) return;
+      const result = await this.api('/configuration', payload);
 
       const identity = result?.identity || {};
       const nextTargets = {};
@@ -277,6 +280,8 @@ export class AniSignalService {
       this.targets = nextTargets;
       this.syncError = '';
       this.lastSyncedAt = currentBeijingLabel().slashTime;
+      this.syncedConfiguration = signature;
+      this.nextConfigurationSync = performance.now() + 180_000;
       this.configurationReady = true;
     });
   }
@@ -324,9 +329,9 @@ export class AniSignalService {
     }
   }
 
-  async refreshCycle() {
+  async refreshCycle(options) {
     try {
-      await this.synchronizeConfiguration();
+      await this.synchronizeConfiguration(options);
       await this.reportActivity();
     } catch (err) {
       await this.recordSyncFailure(err);
@@ -1186,7 +1191,7 @@ export class AniSignalService {
     // 启动后台同步与 outbox 投递循环
     void this.refreshCycle().then(() => this.consumeOutboxOnce());
     const syncTimer = setInterval(() => {
-      void this.refreshCycle();
+      void this.refreshCycle({ periodic: true });
     }, 30_000);
     syncTimer.unref?.();
 

@@ -1258,7 +1258,7 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
             and set(target.get("tools", [])).intersection({"digest", "news"})
         )
 
-    async def synchronize_configuration(self) -> None:
+    async def synchronize_configuration(self, *, periodic=False) -> None:
         async with self.configuration_lock:
             if not str(self.settings.get("tools_key") or "").strip():
                 self._reset_connection_state()
@@ -1280,13 +1280,15 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
                     imported["targets"] = [to_plugin_target(row) for row in rows]
                 await self.save_settings(imported)
                 self.settings = imported
-            result = await self.api(
-                "/configuration",
-                {
-                    "version": VERSION,
-                    "targets": [to_server_target(target) for target in self.settings.get("targets", [])],
-                },
-            )
+            payload = {"version": VERSION,
+                       "targets": [to_server_target(target) for target in self.settings.get("targets", [])]}
+            # 仅省略后台重复提交。连接、订阅变更和手动同步即时生效，失败后照常重试。
+            state = (self.settings.get("base_url"), self.settings.get("tools_key"), payload)
+            signature = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).digest()
+            if (periodic and self.configuration_ready and signature == getattr(self, "_synced_configuration", None)
+                    and time.monotonic() < self._next_configuration_sync):
+                return
+            result = await self.api("/configuration", payload)
             if not isinstance(result.get("targets"), list) or not isinstance(result.get("identity"), dict):
                 raise ValueError("主节点没有返回有效的会话配置")
             identity = result.get("identity") or {}
@@ -1304,6 +1306,9 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
             self.sync_error = ""
             self.last_synced_at = _beijing_now().strftime("%Y/%m/%d %H:%M:%S")
             self.targets = targets
+            self._synced_configuration = signature
+            self._next_configuration_sync = time.monotonic() + 180
+            self._reported_activity = {}
             self.configuration_ready = True
 
     def record_sync_failure(self, exc: Exception) -> None:
@@ -1326,9 +1331,10 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
         cutoff = _utc_cutoff_iso(7)
         self.last_activity = {umo: ts for umo, ts in self.last_activity.items() if ts > cutoff}
         activities = {self._registered_umo(umo): ts for umo, ts in self.last_activity.items()}
-        if activities and self.configuration_ready:
+        if activities and self.configuration_ready and activities != getattr(self, "_reported_activity", {}):
             try:
                 await self.api("/activity", {"activities": activities})
+                self._reported_activity = activities
             except Exception:
                 self.ctx.logger.debug("AniSignal 活跃时间回传本轮跳过")
 
@@ -1337,7 +1343,7 @@ class AniSignalMaiBotPlugin(MaiBotPlugin):
             try:
                 await self.discover_streams()
                 if str(self.settings.get("tools_key") or "").strip():
-                    await self.synchronize_configuration()
+                    await self.synchronize_configuration(periodic=True)
                     await self.report_activity()
             except asyncio.CancelledError:
                 raise

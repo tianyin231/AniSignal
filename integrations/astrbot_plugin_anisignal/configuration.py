@@ -295,7 +295,7 @@ def update_catalog(config, catalog, identity, *, synced_at="", sync_error=""):
     elif identity:
         state = "已同步"
         message = f"上次同步成功：{synced_at}（北京时间）。" if synced_at else "已连接主节点。"
-        message += "保存配置后即发起同步，后台每 30 秒校验一次。"
+        message += "保存后立即同步，每 30 秒检查本地修改，每 3 分钟刷新主节点配置。"
     else:
         state, message = "待连接", "填入用户 Token 并保存后，自动加载额度并同步会话配置。"
     schema["targets"]["description"] = f"会话与通知定制 · {state}"

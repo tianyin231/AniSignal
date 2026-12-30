@@ -1890,3 +1890,27 @@ def test_maibot_link_mode_config_and_unified_no_links_enforcement(maibot_pkg):
     sys_txt = "\n".join(part["text"] for part in plan["modified_kwargs"]["items"][0]["parts"])
     assert "不发链接模式" in sys_txt
     assert "anisignal.xyz" not in sys_txt and "http" not in sys_txt
+
+
+async def test_periodic_configuration_only_skips_recent_success(maibot_pkg):
+    plugin = maibot_pkg.plugin
+    plugin.settings.update(configuration_imported=True, targets=[], tools_key="first", base_url="https://example.test")
+    plugin.api = AsyncMock(return_value={"targets": [], "identity": {}})
+    await plugin.synchronize_configuration(periodic=True)
+    await plugin.synchronize_configuration(periodic=True)
+    assert plugin.api.await_count == 1
+    plugin.settings["tools_key"] = "second"
+    await plugin.synchronize_configuration(periodic=True)
+    plugin.configuration_ready = False
+    await plugin.synchronize_configuration(periodic=True)
+    plugin._next_configuration_sync -= 181
+    await plugin.synchronize_configuration(periodic=True)
+    await plugin.synchronize_configuration()
+    assert plugin.api.await_count == 5
+    plugin.last_activity = {"qq:GroupMessage:g1": datetime.now(timezone.utc).isoformat()}
+    plugin.api.side_effect = [TimeoutError(), {}]
+    await plugin.report_activity()
+    await plugin.report_activity()
+    await plugin.report_activity()
+    assert plugin.api.await_count == 7
+    assert plugin.api.await_args.args[0] == "/activity"
