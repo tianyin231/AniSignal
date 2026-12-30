@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import hashlib
+import json
 import logging
 from urllib.parse import urljoin, urlsplit
 
@@ -27,6 +28,7 @@ from app.services.web_parser import (
     WebParseError,
     extract_list,
     extract_page,
+    matching_page_terms,
     normalize_web_config,
 )
 
@@ -67,7 +69,11 @@ def web_rule_signature(config: dict | None) -> str:
         cfg.get("link_pattern", ""),
         "\n".join(cfg.get("ignore_patterns") or []),
     ]
-    raw = "|".join(parts)
+    # 旧的简单规则保留签名；XPath 并集、正则分支等含分隔符的规则需要保留字段边界。
+    if any("|" in part for part in parts) or any("\n" in rule for rule in cfg.get("ignore_patterns", [])):
+        raw = json.dumps([*parts[:3], cfg.get("ignore_patterns", [])], ensure_ascii=False)
+    else:
+        raw = "|".join(parts)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
 
 
@@ -245,16 +251,38 @@ def build_list_watch_items(
     return items, meta
 
 
+def _restore_list_detail(item: dict, prior: dict) -> None:
+    # 列表通常只有摘要。重复轮询跳过详情请求时不能用摘要覆盖已提取的正文。
+    extra = prior.get("extra") or {}
+    if extra.get("body_extracted") and prior.get("text"):
+        item["text"] = prior["text"]
+        item["body_extracted"] = True
+    if not item.get("media") and prior.get("media"):
+        item["media"] = prior["media"]
+    if not item.get("published") and prior.get("published_at"):
+        item["published"] = prior["published_at"]
+    if extra.get("author"):
+        item["author"] = extra["author"]
+    if extra.get("list_title") == item.get("title") and prior.get("title"):
+        item["list_title"] = item["title"]
+        item["title"] = prior["title"]
+
+
 async def enrich_list_items(
     items: list[dict],
     *,
-    existing_ids: set[str] | None = None,
+    existing: dict[str, dict] | None = None,
     proxy_url: str | None = None,
     max_fetch: int = MAX_LIST_ENRICH,
 ) -> None:
     """只对新发现的列表文章并发补读正文与精确日期，已有条目跳过以节约带宽。"""
-    skip = existing_ids or set()
-    pending = [item for item in items if item.get("id") not in skip and item.get("url")][:max_fetch]
+    known = existing or {}
+    pending = []
+    for item in items:
+        if item.get("id") in known:
+            _restore_list_detail(item, known[item["id"]] or {})
+        elif item.get("url") and len(pending) < max_fetch:
+            pending.append(item)
     if not pending:
         return
     semaphore = asyncio.Semaphore(2)
@@ -275,6 +303,7 @@ async def enrich_list_items(
                     item["text"] = extracted.text
                     item["body_extracted"] = True
                 if extracted.title and len(extracted.title) > len(item.get("title") or ""):
+                    item["list_title"] = item.get("title")
                     item["title"] = extracted.title
                 if not item.get("published") and extracted.published_at:
                     item["published"] = extracted.published_at.isoformat()
@@ -294,6 +323,7 @@ async def preview_webpage(
     mode: str = "page_watch",
     web_config: dict | None = None,
     proxy_url: str | None = None,
+    alert_terms: list[str] | None = None,
 ) -> dict:
     """供管理端/用户端「测试解析」使用：抓一次并立即返回提取预览、RSS 探测与 SPA 提示。"""
     if mode not in {"page_watch", "list_watch"}:
@@ -319,6 +349,7 @@ async def preview_webpage(
             "extractor": page.extractor,
             "text_length": len(page.text),
             "text_preview": page.text[:800],
+            "matched_terms": matching_page_terms(page.title, page.text, alert_terms),
             "media_count": len(page.media),
             "detected_feeds": _serialize_feeds(page.detected_feeds),
             "spa_warning": page.spa_warning,
@@ -388,6 +419,9 @@ class WebPageCollector:
             last_modified=last_modified,
         )
         self.not_modified = fetched.not_modified
+        if self.not_modified and not (etag or last_modified):
+            raise CollectorError("页面没有可用的历史快照，请稍后重试")
+        self.last_http_cache = None
         if fetched.etag or fetched.last_modified:
             self.last_http_cache = {
                 "url": target_value,

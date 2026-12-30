@@ -785,3 +785,11 @@ def extract_list(
     meta["detected_feeds"] = detected_feeds
     meta["spa_warning"] = len(results) == 0 and bool(_SPA_SHELL_RE.search(raw_text))
     return results[:limit], meta
+
+
+def matching_page_terms(title: str | None, text: str | None, terms: list[str] | None) -> list[str]:
+    """预览和实际提醒都在提取后的完整标题、正文中匹配，不使用截断的变更摘录。"""
+    if not terms:
+        return []
+    haystack = f"{title or ''}\n{text or ''}".casefold()
+    return [term for term in terms if term.casefold() in haystack]

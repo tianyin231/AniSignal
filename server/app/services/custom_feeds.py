@@ -7,13 +7,15 @@
 import asyncio
 import json
 import logging
+from dataclasses import dataclass, field
 from datetime import timedelta, timezone
+from itertools import batched
 
 from sqlalchemy import delete, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import to_naive_utc, utcnow
-from app.collectors.base import CollectorDeferred, platform_slot
+from app.collectors.base import CollectorDeferred, CollectorError, platform_slot
 from app.collectors.bilibili import BilibiliCollector
 from app.collectors.github import GithubCollector
 from app.collectors.nikke import NikkeCollector, parse_notice
@@ -61,6 +63,8 @@ from app.services.xiaoheihe import (
     xiaoheihe_hot_configured,
 )
 from app.schemas.content import NormalizedContent
+from app.schemas.ids import web_id
+from app.services.web_snapshots import page_snapshots, pending_pages
 
 logger = logging.getLogger(__name__)
 
@@ -134,24 +138,31 @@ def _as_substantive(title: str, text: str, media: list, parsed_at, version: int)
     )
 
 
-async def _load_custom_web_cache(redis, source_id: int) -> dict:
+def _http_key(source) -> str:
+    platform = "git" if source.platform == GITHUB_KEY else "web"
+    return f"anisignal:custom-{platform}-cache:{source.id}"
+
+
+async def _load_custom_cache(redis, source) -> dict:
     if redis is None or not hasattr(redis, "get"):
         return {}
     try:
-        raw = await redis.get(f"anisignal:custom-web-cache:{source_id}")
+        raw = await redis.get(_http_key(source))
         if isinstance(raw, (bytes, bytearray)):
             raw = raw.decode("utf-8", errors="ignore")
-        return json.loads(raw) if isinstance(raw, str) and raw else {}
+        cached = json.loads(raw) if isinstance(raw, str) and raw else {}
+        ids = cached.get("ids") if isinstance(cached, dict) else None
+        return cached if isinstance(ids, list) and ids and all(isinstance(i, str) for i in ids) else {}
     except Exception:  # noqa: BLE001
         return {}
 
 
-async def _save_custom_web_cache(redis, source_id: int, payload: dict) -> None:
+async def _save_custom_cache(redis, source, payload: dict) -> None:
     if redis is None or not hasattr(redis, "set"):
         return
     try:
         await redis.set(
-            f"anisignal:custom-web-cache:{source_id}",
+            _http_key(source),
             json.dumps(payload, ensure_ascii=False),
             ex=_CUSTOM_WEB_CACHE_TTL,
         )
@@ -159,28 +170,57 @@ async def _save_custom_web_cache(redis, source_id: int, payload: dict) -> None:
         pass
 
 
-async def _fetch_web_page_custom_items(
-    source: CustomFeedSource, feeds: list[CustomFeed], redis, session: AsyncSession | None
-) -> list[NormalizedContent]:
-    """共享单次抓取网页 HTML，再按各订阅者不同的选择器/规则在内存分别解析与比对 Diff。"""
-    from app.collectors.base import CollectorError
+@dataclass
+class _SourcePoll:
+    attempted: set[str] = field(default_factory=set)
+    untested_feeds: set[int] = field(default_factory=set)
+    parsed: set[str] = field(default_factory=set)
+    unchanged: set[str] = field(default_factory=set)
+    cache: dict | None = None
 
+
+WEB_RULE_ERROR = "网页未能按当前规则提取，请检查内容区域或排除规则"
+
+
+async def _fetch_web_page_custom_items(
+    source: CustomFeedSource, feeds: list[CustomFeed], redis, session: AsyncSession | None, poll: _SourcePoll,
+) -> list[NormalizedContent]:
+    """共享一次 HTTP 抓取。仅在对应规则已成功入库时使用条件请求。"""
     rule_map: dict[str, dict] = {}
     for feed in feeds:
         try:
             cfg = extract_web_filter_config(feed.filters)
+            rule_map.setdefault(web_rule_signature(cfg), cfg)
         except WebParseError:
-            cfg = {}
-        rule_map.setdefault(web_rule_signature(cfg), cfg)
-    if not rule_map:
+            continue
+    if not feeds:
         rule_map["default"] = {}
+    if not rule_map:
+        raise CollectorError(WEB_RULE_ERROR)
+    poll.attempted.update(rule_map)
+
+    latest_by_sig = {}
+    existing_by_ext = {}
+    if session is not None:
+        if source.kind == PAGE_WATCH_KIND:
+            for sig in rule_map:
+                stmt = page_snapshots(source.id, sig).order_by(CustomSourceItem.id.desc()).limit(1)
+                if row := await session.scalar(stmt):
+                    latest_by_sig[sig] = row
+        else:
+            existing_by_ext = {row.external_id: row for row in await session.scalars(
+                select(CustomSourceItem).where(CustomSourceItem.source_id == source.id)
+            )}
 
     single_sig = next(iter(rule_map)) if len(rule_map) == 1 else None
-    cached_http = await _load_custom_web_cache(redis, source.id) if single_sig else {}
+    cached_http = await _load_custom_cache(redis, source) if single_sig else {}
+    cached_ids = cached_http.get("ids") or []
+    latest = latest_by_sig.get(single_sig)
     use_cache = bool(
-        single_sig
+        single_sig and cached_ids
         and cached_http.get("url") == source.target_value
         and cached_http.get("sig") == single_sig
+        and (cached_ids == [latest.external_id] if latest else all(key in existing_by_ext for key in cached_ids))
     )
     etag = cached_http.get("etag") if use_cache else None
     last_modified = cached_http.get("last_modified") if use_cache else None
@@ -197,44 +237,20 @@ async def _fetch_web_page_custom_items(
             )
 
     fetched = await fetch_with_fallback(collector, session, WEB_PAGE_KEY, fetch)
-    existing_rows = list(
-        await session.scalars(
-            select(CustomSourceItem)
-            .where(CustomSourceItem.source_id == source.id)
-            .order_by(CustomSourceItem.id.asc())
-        )
-    ) if session is not None else []
-    existing_by_ext = {row.external_id: row for row in existing_rows}
-
+    now = utcnow()
     if fetched.not_modified:
-        now = utcnow()
-        for row in existing_rows:
-            row.collected_at = now
+        if not use_cache:
+            raise CollectorError("页面没有可用的历史快照，请稍后重试")
+        for key in cached_ids:
+            (latest or existing_by_ext[key]).collected_at = now
+        poll.parsed.add(single_sig)
+        if latest:
+            poll.unchanged.add(latest.external_id)
         return []
 
-    if single_sig and (fetched.etag or fetched.last_modified):
-        await _save_custom_web_cache(
-            redis,
-            source.id,
-            {
-                "url": source.target_value,
-                "sig": single_sig,
-                "etag": fetched.etag,
-                "last_modified": fetched.last_modified,
-            },
-        )
-
-    now = utcnow()
     now_iso = now.replace(tzinfo=timezone.utc).isoformat()
     results: list[NormalizedContent] = []
-    errors: list[str] = []
-
     if source.kind == PAGE_WATCH_KIND:
-        latest_by_sig: dict[str, CustomSourceItem] = {}
-        for row in existing_rows:
-            row_sig = ((row.normalized or {}).get("extra") or {}).get("rule_sig") or "default"
-            latest_by_sig[row_sig] = row
-
         for sig, web_cfg in rule_map.items():
             try:
                 raw = await asyncio.to_thread(
@@ -243,15 +259,15 @@ async def _fetch_web_page_custom_items(
                     source_url=source.target_value,
                     web_cfg=web_cfg,
                 )
-            except WebParseError as exc:
-                errors.append(str(exc))
+            except WebParseError:
                 continue
+            poll.parsed.add(sig)
 
             prev_row = latest_by_sig.get(sig)
             raw_title = raw.get("title") or source.target_value
             raw["page_title"] = raw_title
             if prev_row is None:
-                raw["id"] = f"pw:{sig}:init:{raw['text_hash'][:16]}"[:64]
+                raw["id"] = f"pw:{sig}:init:{source.id}:{raw['text_hash'][:16]}"
                 raw["title"] = f"[初始快照] {raw_title}"[:240]
                 raw["published"] = now_iso
                 raw["change_label"] = "初始快照"
@@ -286,13 +302,13 @@ async def _fetch_web_page_custom_items(
             )
             if not has_change:
                 prev_row.collected_at = now
+                poll.unchanged.add(prev_row.external_id)
                 continue
 
             change_label, change_lines = diff_change_summary(diff, max_lines=4)
-            ext_id = f"pw:{sig}:{raw['text_hash'][:16]}"[:64]
-            if ext_id in existing_by_ext:
-                ext_id = f"pw:{sig}:{raw['text_hash'][:10]}:{int(now.timestamp())}"[:64]
-            raw["id"] = ext_id
+            # 同一段文字在多轮往返变化中可以反复出现，按前序快照区分每次变化。
+            sequence = web_id(f"{source.id}:{prev_row.external_id}:{raw['text_hash']}:{now_iso}")
+            raw["id"] = f"pw:{sig}:{sequence[:32]}"
             raw["title"] = f"[页面变更 · {change_label}] {raw_title}"[:240]
             raw["published"] = now_iso
             raw["change_label"] = change_label
@@ -308,67 +324,51 @@ async def _fetch_web_page_custom_items(
                     web_cfg=web_cfg,
                     limit=20,
                 )
-            except WebParseError as exc:
-                errors.append(str(exc))
+            except WebParseError:
                 continue
+            poll.parsed.add(sig)
             for item in raw_items:
                 if sig != "default":
                     item["id"] = f"{sig[:8]}:{item['id'][:52]}"
             await enrich_list_items(
                 raw_items,
-                existing_ids=set(existing_by_ext),
+                existing={item["id"]: existing_by_ext[item["id"]].normalized for item in raw_items
+                          if item["id"] in existing_by_ext},
                 proxy_url=collector.proxy_url,
                 max_fetch=5,
             )
             for item in raw_items:
-                prior = existing_by_ext.get(item["id"])
                 if not item.get("published"):
-                    if prior and (prior.normalized or {}).get("published_at"):
-                        item["published"] = prior.normalized["published_at"]
-                    else:
-                        item["published"] = now_iso
+                    item["published"] = now_iso
                 results.append(parse_web_page(item))
 
-    if errors and not results and len(errors) == len(rule_map):
-        raise CollectorError(errors[0])
+    if poll.parsed and single_sig and (fetched.etag or fetched.last_modified):
+        ids = [n.external_id for n in results] or ([latest.external_id] if latest else [])
+        poll.cache = {"url": source.target_value, "sig": single_sig, "ids": ids,
+                      "etag": fetched.etag, "last_modified": fetched.last_modified}
+    else:
+        poll.cache = {}
     return results
 
 
-async def _load_custom_git_cache(redis, source_id: int) -> dict:
-    if redis is None or not hasattr(redis, "get"):
-        return {}
-    try:
-        raw = await redis.get(f"anisignal:custom-git-cache:{source_id}")
-        if isinstance(raw, (bytes, bytearray)):
-            raw = raw.decode("utf-8", errors="ignore")
-        return json.loads(raw) if isinstance(raw, str) and raw else {}
-    except Exception:  # noqa: BLE001
-        return {}
-
-
-async def _save_custom_git_cache(redis, source_id: int, payload: dict) -> None:
-    if redis is None or not hasattr(redis, "set"):
-        return
-    try:
-        await redis.set(
-            f"anisignal:custom-git-cache:{source_id}",
-            json.dumps(payload, ensure_ascii=False),
-            ex=_CUSTOM_WEB_CACHE_TTL,
-        )
-    except Exception:  # noqa: BLE001
-        pass
-
-
 async def _fetch_github_custom_items(
-    source: CustomFeedSource, redis, session: AsyncSession | None
+    source: CustomFeedSource, redis, session: AsyncSession | None, poll: _SourcePoll,
 ) -> list[NormalizedContent]:
     """共享单次抓取 GitHub 公开 Releases，利用 ETag 省匿名配额并按订阅者独立筛选预发布。"""
     collector = GithubCollector()
-    cached_http = await _load_custom_git_cache(redis, source.id)
+    cached_http = await _load_custom_cache(redis, source)
+    ids = cached_http.get("ids")
+    if ids and session is not None:
+        current = set(await session.scalars(select(CustomSourceItem.external_id).where(
+            CustomSourceItem.source_id == source.id, CustomSourceItem.external_id.in_(ids))))
+        if current != set(ids):
+            ids = None
+    else:
+        ids = None
     collector.source_config = {
         # 共享源总是包含预发布，分发阶段再按用户各自的 include_prerelease 过滤。
         "repo": {"include_prerelease": True},
-        "_http_cache": cached_http if isinstance(cached_http, dict) else {},
+        "_http_cache": cached_http if ids else {},
         "is_official": True,
     }
 
@@ -377,29 +377,28 @@ async def _fetch_github_custom_items(
             return await collector.fetch(source.kind, source.target_value, 20)
 
     fetch_result = await fetch_with_fallback(collector, session, GITHUB_KEY, fetch)
-    if collector.last_http_cache:
-        await _save_custom_git_cache(redis, source.id, collector.last_http_cache)
     if collector.not_modified:
-        if session is not None:
-            now = utcnow()
-            existing_rows = list(
-                await session.scalars(select(CustomSourceItem).where(CustomSourceItem.source_id == source.id))
-            )
-            for row in existing_rows:
-                row.collected_at = now
+        if not ids:
+            raise ValueError("没有可用的版本记录，请稍后重试")
+        await session.execute(update(CustomSourceItem).where(
+            CustomSourceItem.source_id == source.id, CustomSourceItem.external_id.in_(ids)
+        ).values(collected_at=utcnow()))
         return []
     items = [parse_github_item(item) for item in fetch_result.items]
+    poll.cache = ({**collector.last_http_cache, "ids": [item.external_id for item in items]}
+                  if collector.last_http_cache and items else {})
     return sorted(items, key=lambda item: item.published_at.timestamp() if item.published_at else 0, reverse=True)
 
 
-async def fetch_custom_items(source: CustomFeedSource, redis, session=None, *, feeds: list[CustomFeed] | None = None) -> list:
+async def fetch_custom_items(source: CustomFeedSource, redis, session=None, *, feeds: list[CustomFeed] | None = None,
+                             poll: _SourcePoll | None = None) -> list:
     """抓取并解析定制源；平台礼貌间隔与代理池回退与主采集完全一致。"""
     if source.platform == XIAOHEIHE_KEY and source.kind == XIAOHEIHE_KIND:
         return await refresh_xiaoheihe_items(session)
     if source.platform == WEB_PAGE_KEY:
-        return await _fetch_web_page_custom_items(source, feeds or [], redis, session)
+        return await _fetch_web_page_custom_items(source, feeds or [], redis, session, poll or _SourcePoll())
     if source.platform == GITHUB_KEY:
-        return await _fetch_github_custom_items(source, redis, session)
+        return await _fetch_github_custom_items(source, redis, session, poll or _SourcePoll())
     collector = _collector(source.platform)
     if hasattr(collector, "set_cookies") and session is not None:
         from app.services.bilibili_session import get_db_cookies
@@ -458,75 +457,129 @@ async def fetch_custom_items(source: CustomFeedSource, redis, session=None, *, f
 
 async def distribute_custom_feed(session: AsyncSession, feed: CustomFeed) -> int:
     """从共享公开缓存按个人条件分发；不再次访问平台，不进入主公共内容库。"""
-    rows = await session.scalars(select(CustomSourceItem).where(CustomSourceItem.source_id == feed.source_id))
-    normalized_list = [NormalizedContent.model_validate(row.normalized) for row in rows]
-    if feed.platform == WEB_PAGE_KEY:
-        try:
-            wanted_sig = web_rule_signature(extract_web_filter_config(feed.filters))
-        except WebParseError:
-            wanted_sig = "default"
-        normalized_list = [
-            n for n in normalized_list if ((n.extra or {}).get("rule_sig") or "default") == wanted_sig
-        ]
-    existing = {item.external_id: item for item in await session.scalars(
-        select(CustomFeedItem).where(CustomFeedItem.feed_id == feed.id))}
-    if feed.kind == XIAOHEIHE_KIND:
-        current_ids = {item.external_id for item in normalized_list}
-        for external_id in existing.keys() - current_ids:
-            await session.delete(existing.pop(external_id))
-    pending_new: list[tuple[NormalizedContent, str, dict]] = []
-    for n in normalized_list:
-        view = int(n.metrics.get("view") or 0)
-        ext_id = n.external_id[:64]
-        values = {
-            "platform": n.platform.value[:16],
-            "content_type": n.content_type.value[:16],
-            "title": (n.title or ext_id)[:255],
-            "url": n.url[:512] if n.url else None,
-            "cover": n.media[0][:512] if n.media and n.media[0] else None,
-            "author_name": n.author.name[:64] if n.author and n.author.name else None,
-            "view": view,
-            "published_at": to_naive_utc(n.published_at) if n.published_at else None,
-        }
-        if item := existing.get(ext_id):
-            # 同步更正与指标，不改变首次采集时间，也不重复计入新内容推送。
-            for key, value in values.items():
-                setattr(item, key, value)
-            continue
-        if feed.kind in {"keyword", XIAOHEIHE_KEYWORD_KIND} and feed.min_views > 0 and view < feed.min_views:
-            continue
-        text = f"{n.title or ''}\n{n.text or ''}".casefold()
-        filters = feed.filters or {}
-        if (
-            feed.platform == GITHUB_KEY
-            and feed.kind == GH_RELEASES_KIND
-            and filters.get("include_prerelease") is False
-            and (n.extra or {}).get("prerelease")
-        ):
-            continue
-        if filters.get("include") and not any(term.casefold() in text for term in filters["include"]):
-            continue
-        if any(term.casefold() in text for term in filters.get("exclude", [])):
-            continue
-        pending_new.append((n, ext_id, values))
+    result = await _distribute(session, feed)
+    return result[0] if result else 0
 
+
+async def _shared_contents(session: AsyncSession, source_id: int) -> list[NormalizedContent]:
+    # 仅在本轮同一公开目标内复用。个人意图、命中词、游标和投递决定不进入共享对象。
+    rows = await session.scalars(select(CustomSourceItem.normalized).where(CustomSourceItem.source_id == source_id))
+    return [NormalizedContent.model_validate(value) for value in rows]
+
+
+async def _existing_items(session: AsyncSession, feed: CustomFeed, ids: set[str]) -> dict[str, CustomFeedItem]:
+    query = select(CustomFeedItem).where(CustomFeedItem.feed_id == feed.id)
+    if feed.kind == XIAOHEIHE_KIND:
+        # 热帖是当前榜单，已下榜的条目需要移除。其余订阅保留完整历史。
+        return {item.external_id: item for item in await session.scalars(query)}
+    existing = {}
+    for group in batched(sorted(ids), 512):
+        rows = await session.scalars(query.where(CustomFeedItem.external_id.in_(group)))
+        existing.update((row.external_id, row) for row in rows)
+    return existing
+
+
+def _matches_personal_filters(feed: CustomFeed, content: NormalizedContent, view: int) -> bool:
+    if feed.kind in {"keyword", XIAOHEIHE_KEYWORD_KIND} and feed.min_views > 0 and view < feed.min_views:
+        return False
+    filters = feed.filters or {}
+    if (feed.platform == GITHUB_KEY and feed.kind == GH_RELEASES_KIND
+            and filters.get("include_prerelease") is False and content.extra.get("prerelease")):
+        return False
+    if not (filters.get("include") or filters.get("exclude")):
+        return True
+    text = f"{content.title or ''}\n{content.text or ''}".casefold()
+    if filters.get("include") and not any(term.casefold() in text for term in filters["include"]):
+        return False
+    return not any(term.casefold() in text for term in filters.get("exclude", []))
+
+
+def _feed_item_fields(n: NormalizedContent) -> dict:
+    return {
+        "platform": n.platform.value[:16],
+        "content_type": n.content_type.value[:16],
+        "title": (n.title or n.external_id[:64])[:255],
+        "url": n.url[:512] if n.url else None,
+        "cover": n.media[0][:512] if n.media and n.media[0] else None,
+        "author_name": n.author.name[:64] if n.author and n.author.name else None,
+        "view": int(n.metrics.get("view") or 0),
+        "published_at": to_naive_utc(n.published_at) if n.published_at else None,
+    }
+
+
+def _delivery_config(feed: CustomFeed) -> tuple:
+    # MySQL 时间列可能只精确到秒，不能只比较 updated_at。
+    return (feed.user_id, feed.source_id, feed.platform, feed.kind, feed.target_value,
+            feed.enabled, feed.status, feed.name, feed.filters, feed.min_views,
+            feed.interval_minutes, feed.page_cursor, feed.next_run_at)
+
+
+async def _lock_unchanged_feed(session, feed_id, expected):
+    current = await session.get(CustomFeed, feed_id, with_for_update=True, populate_existing=True)
+    if current and _delivery_config(current) == expected:
+        return current
+    return None
+
+
+async def _distribute(
+    session: AsyncSession, feed: CustomFeed, shared: list[NormalizedContent] | None = None,
+) -> tuple[int, int] | None:
+    feed_id, expected = feed.id, _delivery_config(feed)
+    signature = web_rule_signature(extract_web_filter_config(feed.filters)) if feed.platform == WEB_PAGE_KEY else None
+    if feed.kind == PAGE_WATCH_KIND:
+        incoming = await pending_pages(session, feed, signature)
+    else:
+        if shared is None:
+            shared = await _shared_contents(session, feed.source_id)
+        incoming = [(n, {}) for n in shared if not signature or (n.extra.get("rule_sig") or "default") == signature]
+    ids = {n.external_id[:64] for n, _ in incoming}
+    existing = await _existing_items(session, feed, ids)
+    corrections = []
+    pending_new: list[tuple[NormalizedContent, str, dict]] = []
+    for n, decision in incoming:
+        ext_id = n.external_id[:64]
+        if item := existing.get(ext_id):
+            if feed.kind != PAGE_WATCH_KIND:
+                # 同步更正与指标，不改变首次采集时间，也不重复计入新内容推送。
+                corrections.append((item, n))
+            continue
+        if _matches_personal_filters(feed, n, int(n.metrics.get("view") or 0)):
+            pending_new.append((n, ext_id, {**_feed_item_fields(n), **decision}))
+
+    evaluated = None
     if pending_new and (feed.filters or {}).get("intent_prompt"):
         from app.services.intent_filter import evaluate_custom_feed_intent
 
-        kept_norms = await evaluate_custom_feed_intent(session, feed, [row[0] for row in pending_new])
+        # 编译意图会更新缓存并可能单独提交用量，先在未绑定会话的副本上运行。
+        evaluated = CustomFeed(id=feed_id, name=feed.name, filters=dict(feed.filters))
+        kept_norms = await evaluate_custom_feed_intent(session, evaluated, [row[0] for row in pending_new])
         kept_ids = {id(n) for n in kept_norms}
         pending_new = [row for row in pending_new if id(row[0]) in kept_ids]
 
-    new_count = 0
+    # 外部请求结束后只短暂锁定本条订阅。用户改过规则、切换目标或暂停时丢弃旧结果。
+    feed = await _lock_unchanged_feed(session, feed_id, expected)
+    if feed is None:
+        await session.commit()
+        return None
+    if evaluated is not None:
+        feed.filters = evaluated.filters
+    feed.rule_error = None
+    if feed.kind == XIAOHEIHE_KIND:
+        for key in existing.keys() - ids:
+            await session.delete(existing[key])
+    for item, n in corrections:
+        for key, value in _feed_item_fields(n).items():
+            if getattr(item, key) != value:
+                setattr(item, key, value)
+    # 游标、列表更正和个人条目必须同时提交。
+    if incoming and feed.kind == PAGE_WATCH_KIND:
+        feed.page_cursor = incoming[-1][0].external_id
     for _n, ext_id, values in pending_new:
-        item = CustomFeedItem(feed_id=feed.id, external_id=ext_id, **values)
-        session.add(item)
-        existing[ext_id] = item
-        new_count += 1
+        session.add(CustomFeedItem(feed_id=feed.id, external_id=ext_id, **values))
     feed.last_collected_at = utcnow()
     feed.next_run_at = feed.last_collected_at + timedelta(minutes=feed.interval_minutes)
     await session.commit()
-    return new_count
+    return len(pending_new), sum(values.get("notify_eligible", True) for _, _, values in pending_new)
 
 
 async def push_custom_feed_digest(session: AsyncSession, feed: CustomFeed, new_count: int) -> bool:
@@ -548,9 +601,9 @@ async def push_custom_feed_digest(session: AsyncSession, feed: CustomFeed, new_c
         (
             await session.execute(
                 select(CustomFeedItem)
-                .where(CustomFeedItem.feed_id == feed.id)
+                .where(CustomFeedItem.feed_id == feed.id, CustomFeedItem.notify_eligible.is_(True))
                 .order_by(CustomFeedItem.published_at.desc(), CustomFeedItem.id.desc())
-                .limit(PUSH_MAX_ITEMS)
+                .limit(min(PUSH_MAX_ITEMS, new_count) if feed.kind == PAGE_WATCH_KIND else PUSH_MAX_ITEMS)
             )
         ).scalars()
     )
@@ -585,6 +638,100 @@ def _active_feeds():
         or_(CustomFeed.user_id.is_(None), (User.status == "active") & User.is_verified.is_(True)))
 
 
+async def _save_source_items(session, source_id, items, now, hot_posts):
+    ids = [item.external_id for item in items]
+    existing = {row.external_id: row for row in await session.scalars(select(CustomSourceItem).where(
+        CustomSourceItem.source_id == source_id, CustomSourceItem.external_id.in_(ids)))} if ids else {}
+    for item in items:
+        row = existing.get(item.external_id)
+        if row is None:
+            row = CustomSourceItem(source_id=source_id, external_id=item.external_id)
+            session.add(row)
+            existing[item.external_id] = row
+        row.normalized = item.model_dump(mode="json")
+        row.collected_at = now
+    if hot_posts:
+        await session.execute(delete(CustomSourceItem).where(
+            CustomSourceItem.source_id == source_id, CustomSourceItem.external_id.notin_(ids)))
+
+
+async def _save_rule_health(session, source_id, poll):
+    # 当前读避免 MySQL 沿用抓取前的事务快照。新规则本次未尝试，留到下一轮。
+    query = _active_feeds().where(CustomFeed.source_id == source_id).execution_options(populate_existing=True)
+    for feed in await session.scalars(query.with_for_update()):
+        try:
+            sig = web_rule_signature(extract_web_filter_config(feed.filters))
+        except WebParseError:
+            sig = None
+        if sig and sig not in poll.attempted:
+            poll.untested_feeds.add(feed.id)
+        else:
+            feed.rule_error = None if sig in poll.parsed else WEB_RULE_ERROR
+    if not poll.parsed and not poll.untested_feeds:
+        raise CollectorError(WEB_RULE_ERROR)
+
+
+async def _deliver_to_readers(session, source_id, poll, stats):
+    now = utcnow()
+    query = _active_feeds().where(
+        CustomFeed.source_id == source_id,
+        or_(CustomFeed.next_run_at.is_(None), CustomFeed.next_run_at <= now)
+    ).execution_options(populate_existing=True)
+    feeds = list(await session.scalars(query.with_for_update()))
+    pending = []
+    for feed in feeds:
+        if feed.id in poll.untested_feeds:
+            continue
+        if feed.rule_error == WEB_RULE_ERROR:
+            feed.next_run_at = now + timedelta(minutes=feed.interval_minutes)
+        elif feed.page_cursor in poll.unchanged:
+            # 仅跳过已同步至当前快照的订阅；间隔较长的读者仍要补齐中间变化。
+            feed.last_collected_at = now
+            feed.next_run_at = now + timedelta(minutes=feed.interval_minutes)
+            stats["feeds"] += 1
+        else:
+            pending.append(feed.id)
+    await session.commit()
+    delivered = 0
+    errors = 0
+    shared = None
+    for feed_id in pending:
+        # 正常路径命中上方列表保留的会话对象。前一个订阅回滚后则重新读取。
+        feed = await session.get(CustomFeed, feed_id)
+        if not feed or not feed.enabled or feed.status != "active" or feed.source_id != source_id:
+            continue
+        expected = _delivery_config(feed)
+        try:
+            if shared is None and feed.kind != PAGE_WATCH_KIND:
+                shared = await _shared_contents(session, source_id)
+            result = await _distribute(session, feed, shared)
+            if result is None:
+                continue
+            new_count, alerts = result
+        except Exception as exc:  # noqa: BLE001 - 个人规则或数据异常不能让整个共享源退避
+            await session.rollback()
+            feed = await _lock_unchanged_feed(session, feed_id, expected)
+            if feed is None:
+                await session.commit()
+                continue
+            errors += 1
+            feed.rule_error = "本次内容处理失败，下次采集时重试"
+            feed.next_run_at = now + timedelta(minutes=feed.interval_minutes)
+            await session.commit()
+            logger.warning("custom feed %s processing failed: %s", feed_id, type(exc).__name__)
+            continue
+        delivered += new_count
+        stats["feeds"] += 1
+        stats["new_items"] += new_count
+        if alerts and feed.push_enabled:
+            try:
+                stats["pushed"] += int(await push_custom_feed_digest(session, feed, alerts))
+            except Exception as exc:  # noqa: BLE001
+                await session.rollback()
+                logger.warning("custom digest for %s failed: %s", feed_id, type(exc).__name__)
+    return delivered, errors
+
+
 async def _run_shared_source(session, redis, source_id, stats):
     now = utcnow()
     # 原子租约覆盖采集和个人分发；多 worker / 手工触发也不会同时抓同一目标。
@@ -604,59 +751,44 @@ async def _run_shared_source(session, redis, source_id, stats):
         if not feeds and not is_hot_posts:
             return
         interval = XIAOHEIHE_INTERVAL_MINUTES if is_hot_posts else min(f.interval_minutes for f in feeds)
+        poll = _SourcePoll()
         if source.next_run_at is None or source.next_run_at <= now:
             await claim_collection_budget(session, source.platform, custom=True)
             run = CustomCollectRun(source_id=source_id)
             session.add(run); await session.commit(); run_id = run.id
             stats["sources"] += 1
             items = (
-                await fetch_custom_items(source, redis, session, feeds=feeds)
-                if source.platform == WEB_PAGE_KEY
+                await fetch_custom_items(source, redis, session, feeds=feeds, poll=poll)
+                if source.platform in {WEB_PAGE_KEY, GITHUB_KEY}
                 else await fetch_custom_items(source, redis, session)
             )
-            old = {row.external_id: row for row in await session.scalars(select(CustomSourceItem).where(
-                CustomSourceItem.source_id == source_id, CustomSourceItem.external_id.in_([n.external_id for n in items])))} if items else {}
-            for n in items:
-                if n.external_id in old:
-                    old[n.external_id].normalized = n.model_dump(mode="json")
-                    old[n.external_id].collected_at = utcnow()
-                else:
-                    row = CustomSourceItem(source_id=source_id, external_id=n.external_id, normalized=n.model_dump(mode="json"))
-                    session.add(row); old[n.external_id] = row
-            expired_items = (
-                CustomSourceItem.external_id.notin_([n.external_id for n in items])
-                if is_hot_posts else CustomSourceItem.collected_at < now - timedelta(days=30)
-            )
-            await session.execute(delete(CustomSourceItem).where(CustomSourceItem.source_id == source_id, expired_items))
+            if poll.attempted:
+                await _save_rule_health(session, source_id, poll)
+                if not poll.parsed:
+                    source.next_run_at = None
+                    if source.last_error == WEB_RULE_ERROR:
+                        source.last_error = None
+                    run.status = "deferred"
+                    run.finished_at = utcnow()
+                    stats["deferred"] += 1
+                    return
+            await _save_source_items(session, source_id, items, now, is_hot_posts)
             source.last_success_at = utcnow(); source.consecutive_failures = 0; source.last_error = None
-            source.next_run_at = source.last_success_at + timedelta(minutes=interval)
+            source.next_run_at = None if poll.untested_feeds else source.last_success_at + timedelta(minutes=interval)
             run.items_found = len(items)
             await session.commit()
+            if poll.cache is not None:
+                await _save_custom_cache(redis, source, poll.cache)
         elif source.last_success_at is None or (not is_hot_posts and (source.consecutive_failures or source.last_error)):
             stats["deferred"] += 1
             return
-        # 采集期间用户可能修改目标、条件或开关，分发前重新读个人订阅。
-        feeds = list(await session.scalars(_active_feeds().where(CustomFeed.source_id == source_id,
-            or_(CustomFeed.next_run_at.is_(None), CustomFeed.next_run_at <= utcnow()))
-            .execution_options(populate_existing=True)))
-        delivered = 0
-        for feed in feeds:
-            had_items = bool(
-                await session.scalar(select(CustomFeedItem.id).where(CustomFeedItem.feed_id == feed.id).limit(1))
-            ) if feed.kind == PAGE_WATCH_KIND else True
-            new_count = await distribute_custom_feed(session, feed)
-            delivered += new_count; stats["feeds"] += 1; stats["new_items"] += new_count
-            # 单页变更监控首次录入基线快照时不发送变更提醒邮件，后续真实变更才推送。
-            should_push = bool(new_count and feed.push_enabled and (feed.kind != PAGE_WATCH_KIND or had_items))
-            if should_push:
-                try:
-                    stats["pushed"] += int(await push_custom_feed_digest(session, feed, new_count))
-                except Exception:
-                    await session.rollback()
-                    logger.exception("custom digest failed for feed %s", feed.id)
+        delivered, errors = await _deliver_to_readers(session, source_id, poll, stats)
         if run_id:
             run = await session.get(CustomCollectRun, run_id)
-            run.status = "success"; run.finished_at = utcnow(); run.items_delivered = delivered
+            run.status = "partial" if errors else "success"
+            run.finished_at = utcnow()
+            run.items_delivered = delivered
+            run.error = f"{errors} 个订阅处理失败" if errors else None
     except Exception as exc:
         await session.rollback()
         source = await session.get(CustomFeedSource, source_id, populate_existing=True)

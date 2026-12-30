@@ -305,6 +305,13 @@ async def test_admin_git_target_lifecycle_and_version_diff(client, session_facto
     assert r2["status"] == "success"
     assert r2["items_found"] == 0
 
+    # 清理了本地副本后，不能让旧 ETag 永久挡住相同版本的重新收录。
+    async with session_factory() as s:
+        raw = await s.scalar(select(RawContent).where(RawContent.platform == "github"))
+        await s.delete(raw)
+        await s.commit()
+    assert (await run_collection(fake_redis, target_id))["items_new"] == 1
+
     # 作者修改了 Release Notes -> 追加 v2 版本
     release_state["body"] = "### 更新内容\n- 首批发布\n- 补充版本修订对比说明"
     release_state["etag"] = 'W/"v2"'
@@ -364,10 +371,14 @@ async def _create_authed_user(session_factory, email: str) -> tuple[int, str]:
 async def test_custom_feeds_shared_github_releases_and_per_user_filters(client, session_factory, admin_headers, monkeypatch):
     published = _iso_hours_ago(2)
     fetch_counter = {"github_rel": 0}
+    etags = []
 
     async def fake_request(self, client, url, *, params=None, headers=None):
         if "api.github.com/repos/" in url and url.endswith("/releases"):
             fetch_counter["github_rel"] += 1
+            etags.append((headers or {}).get("If-None-Match"))
+            if etags[-1]:
+                return _make_response(url, status_code=304, headers={"etag": etags[-1]})
             return _make_response(
                 url,
                 status_code=200,
@@ -442,7 +453,8 @@ async def test_custom_feeds_shared_github_releases_and_per_user_filters(client, 
     feed_b_id = resp_b.json()["id"]
 
     async with session_factory() as s:
-        stats = await sweep_custom_feeds(s, _FakeRedis())
+        redis = _FakeRedis()
+        stats = await sweep_custom_feeds(s, redis)
         assert stats["failed"] == 0
         # Acme/Tool 与 acme/tool 复用同一个 CustomFeedSource，只抓取一次
         assert fetch_counter["github_rel"] == 1
@@ -455,6 +467,19 @@ async def test_custom_feeds_shared_github_releases_and_per_user_filters(client, 
         assert len(items_a) == 2
         assert len(items_b) == 1
         assert "v1.0.0" in (items_b[0].title or "")
+
+        from sqlalchemy import delete, update
+        from app.models import CustomFeed, CustomSourceItem
+
+        for drop in (False, True):
+            if drop:
+                await s.execute(delete(CustomSourceItem).where(CustomSourceItem.source_id == gh_sources[0].id))
+            gh_sources[0].next_run_at = None
+            await s.execute(update(CustomFeed).where(CustomFeed.source_id == gh_sources[0].id).values(next_run_at=None))
+            await s.commit()
+            assert (await sweep_custom_feeds(s, redis))["new_items"] == 0
+        assert etags == [None, 'W/"shared-1"', None]
+        assert len(list(await s.scalars(select(CustomSourceItem)))) == 2
 
     # 公开定制监控详情页返回正确的仓库直链
     pub = await client.get(f"/api/custom/feeds/{feed_a_id}")

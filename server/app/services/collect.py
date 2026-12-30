@@ -36,7 +36,7 @@ from app.collectors.game_official import GameOfficialCollector
 from app.collectors.vndb import VndbCollector
 from app.config import get_settings
 from app.db import SessionLocal
-from app.models import CollectRun, CollectTarget, Platform, Product, RawContent, RunStatus, Source
+from app.models import CollectRun, CollectTarget, ContentVersion, Platform, Product, RawContent, RunStatus, Source
 from app.services.ingest import IngestStats, ingest_items
 from app.services.collector_proxy import fetch_with_fallback, configure_collector, redact_proxy
 from app.services.ai_jobs import AI_QUEUE_NAME, enqueue_review_jobs
@@ -437,13 +437,27 @@ async def run_collection(redis, target_id: int) -> dict:
             await _release_lock(redis, lock_key, lock_token)
 
 
-def _sync_http_cache(target: CollectTarget, last_http_cache: dict | None) -> None:
-    if not last_http_cache:
+async def _sync_http_cache(session, target, collector, items, stats) -> None:
+    """只为成功入库的结果推进条件请求，失败的条目留待下次抓取。"""
+    if not isinstance(collector, (WebPageCollector, GithubCollector)) or collector.not_modified:
         return
-    next_cfg = dict(target.config or {})
-    if next_cfg.get("_http_cache") != last_http_cache:
-        next_cfg["_http_cache"] = last_http_cache
+    cache = None if stats.errors or stats.parse_failed else collector.last_http_cache
+    if cache:
+        ids = [str(item["id"]) for item in items if item.get("id")]
+        cache = {**cache, "ids": ids} if ids else None
+    if (target.config or {}).get("_http_cache") == cache:
+        return
+    # 抓取期间可能已调整间隔或提取规则，不能用请求开始时的旧配置覆盖它们。
+    old_config, old_value = target.config, target.target_value
+    await session.refresh(target, ["config", "target_value"], with_for_update=True)
+    if target.config == old_config and target.target_value == old_value:
+        next_cfg = dict(target.config or {})
+        if cache:
+            next_cfg["_http_cache"] = cache
+        else:
+            next_cfg.pop("_http_cache", None)
         target.config = next_cfg
+    await session.commit()  # 后续可能发起网络请求，不跨请求持有目标行锁。
 
 
 async def _configure_collector_for_target(
@@ -463,6 +477,14 @@ async def _configure_collector_for_target(
             "name": target.display_name,
             "is_official": target.is_official,
         }
+        if isinstance(collector, (WebPageCollector, GithubCollector)) and (cache := collector.source_config.get("_http_cache")):
+            ids = cache.get("ids") if isinstance(cache, dict) else None
+            current = set(await session.scalars(
+                select(RawContent.external_id).where(RawContent.platform == target.platform,
+                                                      RawContent.external_id.in_(ids))
+            )) if isinstance(ids, list) and ids else set()
+            if not current or current != set(ids):
+                collector.source_config.pop("_http_cache", None)
     elif isinstance(collector, MiyousheCollector):
         collector.set_community(target.community)
     elif isinstance(collector, BilibiliCollector):
@@ -502,30 +524,29 @@ async def _enrich_fetched_items(
         return
 
     if isinstance(collector, WebPageCollector):
-        _sync_http_cache(target, collector.last_http_cache)
         if target.target_type == "list_watch" and fetch_result.items and target.web_config.get("fetch_body", True):
             item_ids = [str(item.get("id") or "") for item in fetch_result.items if item.get("id")]
-            existing_ids = set(
-                (
-                    await session.scalars(
-                        select(RawContent.external_id).where(
-                            RawContent.platform == "web_page",
-                            RawContent.external_id.in_(item_ids),
-                        )
-                    )
-                ).all()
-            ) if item_ids else set()
-            await enrich_list_items(fetch_result.items, existing_ids=existing_ids, proxy_url=proxy_url)
+            # 只复用来源正文。站内人工更正不能在轮询时被写成源站指纹。
+            source_version = (
+                select(ContentVersion.id)
+                .where(ContentVersion.raw_content_id == RawContent.id,
+                       ~ContentVersion.parser_version.contains("+admin"))
+                .order_by(ContentVersion.version.desc()).limit(1).correlate(RawContent).scalar_subquery()
+            )
+            existing = dict((await session.execute(
+                select(RawContent.external_id, ContentVersion.normalized_json)
+                .join(ContentVersion, ContentVersion.id == source_version)
+                .where(RawContent.platform == "web_page", RawContent.external_id.in_(item_ids))
+            )).all())
+            await enrich_list_items(fetch_result.items, existing=existing, proxy_url=proxy_url)
         return
 
     if not isinstance(collector, GithubCollector):
         return
-    _sync_http_cache(target, collector.last_http_cache)
     if fetch_result.fetch_kind != "github_trending" or not fetch_result.items:
         return
 
     from app.collectors.github_trending import enrich_trending_items_with_readme
-    from app.models import ContentVersion
 
     ext_ids = [str(item.get("id") or "") for item in fetch_result.items if item.get("id")]
     existing_rows = (
@@ -679,7 +700,7 @@ async def _enqueue_feed_and_news_jobs(
             await session.execute(
                 select(RawContent.id, RawContent.platform, RawContent.content_type).where(
                     RawContent.id.in_(stats.touched_content_ids),
-                    RawContent.hidden.is_(False),
+                    RawContent.visible,
                 )
             )
         ).all()
@@ -835,6 +856,8 @@ async def _finalize_collection_run(
     elif stats is not None and not all_parse_failed:
         run.status = RunStatus.PARTIAL if errors or stats.parse_failed else RunStatus.SUCCESS
         target.last_success_at = now
+        if run.items_new or run.items_updated:
+            target.last_change_at = now
         target.consecutive_failures = 0
         target.last_error = run.error
     else:
@@ -849,11 +872,6 @@ async def _finalize_collection_run(
 
     await record_collection_stat(session, run)
     await session.commit()
-    if hasattr(redis, "delete"):
-        try:
-            await redis.delete(*(f"statistics:v1:{days}" for days in (7, 30, 90, 365)))
-        except Exception:  # noqa: BLE001 - 缓存失效失败不阻断采集结果
-            logger.warning("statistics cache invalidation failed", exc_info=True)
     return {
         "run_id": run.id,
         "status": run.status,
@@ -944,6 +962,7 @@ async def _run_collection_unlocked(redis, target_id: int) -> dict:
                     else False
                 ),
             )
+            await _sync_http_cache(session, target, collector, fetch_result.items, stats)
             target, run = await _save_collector_side_artifacts(
                 session, collector, target, run,
                 target_id=target_id, run_id=run_id, postprocess_errors=postprocess_errors,

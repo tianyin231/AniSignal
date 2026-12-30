@@ -37,6 +37,7 @@ def parse_page(raw: dict) -> NormalizedContent:
             "author": raw.get("author"),
             "spa_warning": bool(raw.get("spa_warning")),
             "body_extracted": bool(raw.get("body_extracted")),
+            "list_title": raw.get("list_title"),
             "change_label": raw.get("change_label"),
             "change_lines": raw.get("change_lines") or [],
         },

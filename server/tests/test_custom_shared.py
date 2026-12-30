@@ -177,3 +177,43 @@ async def test_shared_source_deduplicates_normalized_uid_and_preserves_feed_sett
     assert (f1.interval_minutes, f1.is_public, f1.push_enabled) == (5, False, True)
     assert (f2.interval_minutes, f2.is_public, f2.push_enabled) == (60, True, False)
     assert await session.get(CustomFeedItem, item.id) is not None
+
+
+async def test_shared_distribution_reads_source_once_and_skips_unrelated_history(session, monkeypatch):
+    first, second = await users(session)
+    source = await shared_source(session, "bilibili", "keyword", "公开课")
+    feeds = [
+        CustomFeed(user_id=owner.id, source_id=source.id, name=word, kind="keyword", target_value=source.target_value,
+                   filters={"include": [word]})
+        for word, owner in (("报名", first), ("名额", second))
+    ]
+    session.add_all(feeds)
+    await session.commit()
+    fetch = AsyncMock(return_value=[content("register", "开放报名"), content("capacity", "名额变更")])
+    monkeypatch.setattr(cf, "fetch_custom_items", fetch)
+    assert (await cf.sweep_custom_feeds(session, None))["new_items"] == 2
+    for feed in feeds:
+        feed.next_run_at = None
+        session.add(CustomFeedItem(feed_id=feed.id, external_id="archive", title="历史", platform="bilibili"))
+    await session.commit()
+
+    reads = []
+    archive_reads = []
+
+    def count(conn, cursor, statement, *args):
+        if statement.lstrip().upper().startswith("SELECT") and "FROM custom_source_items" in statement:
+            reads.append(statement)
+        if "FROM custom_feed_items" in statement and "custom_feed_items.external_id IN" not in statement:
+            archive_reads.append(statement)
+
+    engine = session.get_bind()
+    sa.event.listen(engine, "before_cursor_execute", count)
+    try:
+        result = await cf.sweep_custom_feeds(session, None)
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", count)
+    assert result["feeds"] == 2 and not result["new_items"] and fetch.await_count == 1
+    assert len(reads) == 1 and not archive_reads
+    items = list(await session.scalars(sa.select(CustomFeedItem)))
+    assert {r.external_id for r in items if r.feed_id == feeds[0].id} == {"archive", "register"}
+    assert {r.external_id for r in items if r.feed_id == feeds[1].id} == {"archive", "capacity"}

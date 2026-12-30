@@ -12,7 +12,7 @@ def public_feed_query():
         CustomFeed.enabled.is_(True), CustomFeed.status == "active")
 
 
-async def candidates(session, target, keywords, start_at, end_at, *, collected_after=None, all_matches=False):
+async def candidates(session, target, keywords, start_at, end_at, *, collected_after=None, all_matches=False, alerts_only=False):
     result = []
     selected = []
     for key in target.config.get("custom_feeds", []):
@@ -32,6 +32,8 @@ async def candidates(session, target, keywords, start_at, end_at, *, collected_a
             CustomSourceItem.external_id == CustomFeedItem.external_id)).where(
             CustomFeedItem.feed_id == feed.id, published >= start_at,
             published < end_at if all_matches else published <= end_at)
+        if alerts_only:
+            query = query.where(CustomFeedItem.notify_eligible.is_(True))
         if collected_after:
             query = query.where(CustomFeedItem.collected_at > collected_after)
         query = query.order_by(published.desc(), CustomFeedItem.id.desc())

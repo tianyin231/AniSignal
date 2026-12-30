@@ -287,6 +287,8 @@ async def test_collector_handles_304_and_invalidates_cache_on_rule_change(monkey
     assert len(res3.items) == 1
     assert calls[-1][0] is None
     assert web_rule_signature({"selector": "#pricing"}) != web_rule_signature({"selector": "#changelog"})
+    assert web_rule_signature({"link_pattern": "a|b", "ignore_patterns": ["c"]}) != web_rule_signature(
+        {"link_pattern": "a", "ignore_patterns": ["b|c"]})
 
 
 # ---------- 3. Admin 目标采集、Diff 修订通知、列表补读与预览 ----------
@@ -384,6 +386,7 @@ async def test_admin_page_watch_e2e_diff_and_revision_notification(client, sessi
         reparse = await reparse_contents(s, "web_page")
         assert reparse["failed"] == 0
         assert reparse["checked"] == 1
+        assert reparse["updated"] == 0  # 原始 JSON 是首版，重算不能把 $29/月 改回 $19/月。
 
 
 async def test_admin_list_watch_and_preview(client, session_factory, admin_headers, monkeypatch):
@@ -446,6 +449,22 @@ async def test_admin_list_watch_and_preview(client, session_factory, admin_heade
     assert res2["status"] == "success"
     assert res2["items_new"] == 0
     assert fetched_urls == ["https://example.com/news"]
+    async with session_factory() as reader:
+        versions = list(await reader.scalars(select(ContentVersion)))
+        assert len(versions) == 2
+        assert all("完整正文" in v.text for v in versions)
+        article_id = versions[0].raw_content_id
+        original = (await reader.get(RawContent, article_id)).content_hash
+
+    edited = await client.patch(f"/api/admin/contents/{article_id}", headers=admin_headers,
+                                json={"text": "编辑更正的正文", "base_version": 1})
+    assert edited.status_code == 200
+    await run_collection(fake_redis, target_id)
+    async with session_factory() as reader:
+        article = await reader.get(RawContent, article_id)
+        assert article.content_hash == original
+        latest = await reader.get(ContentVersion, article.latest_version_id)
+        assert latest.version == 2 and latest.text == "编辑更正的正文"
 
 
 # ---------- 4. 用户定制监控（共享单次抓页 + 独立选择器 + Diff 变更与首抓免推） ----------
@@ -587,3 +606,394 @@ async def test_custom_page_watch_shared_fetch_isolated_selectors_and_diff_push(
         await session.scalars(select(CustomFeedItem).where(CustomFeedItem.feed_id == feed_b_id))
     )
     assert len(items_b) == 1
+
+
+async def _watch_fixture(client, session, monkeypatch, *, selectors):
+    from app.models import CustomFeedSource
+
+    monkeypatch.setattr("app.collectors.web_page.public_web_url", AsyncMock(side_effect=lambda u: u))
+    ids = []
+    for index, filters in enumerate(selectors):
+        await _login_user(session, client, f"reader{index}@example.com")
+        result = await client.post("/api/account/custom-feeds", json={
+            "name": f"价格页{index}", "kind": "page_watch", "platform": "web_page",
+            "target_value": "https://example.com/pricing", "interval_minutes": 60,
+            "push_enabled": True, "is_public": True, "filters": filters,
+        })
+        assert result.status_code == 201, result.text
+        ids.append(result.json()["id"])
+
+    requests, pushed = [], []
+    redis = _FakeRedis()
+
+    async def fake_push(_session, feed, count):
+        pushed.append((feed.id, count))
+        return True
+
+    monkeypatch.setattr("app.services.custom_feeds.push_custom_feed_digest", fake_push)
+
+    async def run(html, tag=None):
+        async def fetch(url, *, etag=None, **kwargs):
+            requests.append(etag)
+            cached = bool(etag and etag == tag)
+            return FetchedPage(url, 304 if cached else 200, b"" if cached else html.encode(),
+                               "text/html", etag=tag, not_modified=cached)
+
+        monkeypatch.setattr("app.services.custom_feeds.fetch_webpage_bytes", fetch)
+        for feed_id in ids:
+            feed = await session.get(CustomFeed, feed_id)
+            feed.next_run_at = None
+            source = await session.get(CustomFeedSource, feed.source_id)
+            source.next_run_at = None
+        await session.commit()
+        return await sweep_custom_feeds(session, redis)
+
+    return ids, run, requests, pushed
+
+
+async def test_shared_page_alerts_compare_the_whole_page_per_reader(client, session, monkeypatch):
+    from app.models import CustomSourceItem
+    from sqlalchemy import delete
+
+    (a, b), run, requests, pushed = await _watch_fixture(client, session, monkeypatch, selectors=[
+        {"selector": "#pricing", "alert_when": "appears", "alert_terms": [" $29/月 ", "PRO"]},
+        {"selector": "#pricing", "alert_when": "disappears", "alert_terms": ["$19/月"]},
+    ])
+    changed = ARTICLE_HTML.replace("$19/月", "$29/月")
+    assert (await run(ARTICLE_HTML, "1"))["new_items"] == 2
+    assert not pushed
+    assert (await run(changed, "2"))["new_items"] == 2
+    assert sorted(pushed) == [(a, 1), (b, 1)]
+    assert not (await run(changed, "2"))["new_items"]
+    assert requests == [None, "1", "2"]
+    assert (await run(changed.replace("$29/月", "$29/月，含税"), "3"))["new_items"] == 2
+    assert len(pushed) == 2
+    # 清理短期共享缓存后，个人历史仍带变更摘录。公开详情从不返回个人条件。
+    await session.execute(delete(CustomSourceItem))
+    await session.commit()
+    mine = (await client.get(f"/api/custom/feeds/{b}")).json()["items"]
+    assert [row["notify_eligible"] for row in mine] == [False, True, False]
+    assert mine[1]["matched_terms"] == ["$19/月"] and mine[1]["alert_when"] == "disappears"
+    assert mine[1]["change_lines"] and not mine[0]["matched_terms"]
+    others = (await client.get(f"/api/custom/feeds/{a}")).json()["items"]
+    assert others[1]["change_lines"] and "matched_terms" not in others[1]
+    hits = (await client.get(f"/api/custom/feeds/{b}?alerts_only=true")).json()
+    assert hits["total"] == 1 and hits["items"][0]["id"] == mine[1]["id"]
+    assert (await client.get(f"/api/custom/feeds/{a}?alerts_only=true")).status_code == 404
+    await run(changed, "3")
+    assert requests[-1] is None and len(pushed) == 2
+
+
+async def test_web_rule_error_and_recovery_are_private_to_each_feed(client, session, monkeypatch):
+    (a, b), run, _, _ = await _watch_fixture(client, session, monkeypatch, selectors=[
+        {"selector": "#pricing"}, {"selector": "#changelog"},
+    ])
+    broken = ARTICLE_HTML.replace('id="changelog"', 'id="older"')
+    result = await run(broken)
+    assert result["new_items"] == 1
+    assert (await session.get(CustomFeed, a)).last_collected_at
+    mine = (await client.get("/api/account/custom-feeds")).json()[0]
+    assert mine["id"] == b and mine["last_error"] and not mine["last_collected_at"]
+    assert "#changelog" not in mine["last_error"]
+    await run(ARTICLE_HTML)
+    mine = (await client.get("/api/account/custom-feeds")).json()[0]
+    assert not mine["last_error"] and mine["last_collected_at"]
+
+
+async def test_invalid_page_must_not_seed_conditional_request(client, session, monkeypatch):
+    _, run, requests, _ = await _watch_fixture(client, session, monkeypatch, selectors=[{"selector": "#pricing"}])
+    broken = ARTICLE_HTML.replace('id="pricing"', 'id="older"')
+    assert (await run(broken, "bad"))["failed"] == 1
+    assert (await run(broken, "bad"))["failed"] == 1
+    assert requests == [None, None]
+
+
+async def test_preview_page_checks_full_extraction_without_recording(client, session, monkeypatch):
+    await _login_user(session, client, "preview@example.com")
+    url = "https://example.com/pricing"
+    html = ARTICLE_HTML.replace("$19/月", ("something " * 130) + "EarLy Bird")
+    fetch = AsyncMock(return_value=FetchedPage(url, 200, html.encode(), "text/html"))
+    monkeypatch.setattr("app.collectors.web_page.fetch_webpage_bytes", fetch)
+    filters = {"alert_when": "appears", "alert_terms": ["Early bird", "Other"]}
+    preview = await client.post("/api/account/web-page/preview", json={
+        "url": url, "web_config": {"selector": "#pricing"}, **filters,
+    })
+    assert preview.status_code == 200 and preview.json()["matched_terms"] == ["Early bird"]
+    assert "EarLy Bird" not in preview.json()["text_preview"]
+    for mode, values in [
+        ("list_watch", filters), ("page_watch", {"alert_when": "oops", "alert_terms": ["xxx"]}),
+        ("page_watch", {"alert_when": "appears", "alert_terms": []}),
+        ("page_watch", {"alert_terms": ["no direction"]}),
+        ("page_watch", {"alert_when": "appears", "alert_terms": [" "] * 11}),
+    ]:
+        invalid = await client.post("/api/account/web-page/preview", json={"url": url, "mode": mode, **values})
+        assert invalid.status_code == 400
+    assert fetch.await_count == 1 and await session.scalar(select(CustomFeed.id)) is None
+
+
+async def test_changed_rule_retries_parse_errors_but_keeps_network_backoff(client, session, monkeypatch):
+    from app.clock import utcnow
+    from app.models import CustomFeedSource
+    from datetime import timedelta
+
+    (item,), run, _, _ = await _watch_fixture(client, session, monkeypatch, selectors=[{"selector": "#missing"}])
+    assert (await run(ARTICLE_HTML))["failed"] == 1
+    source = await session.scalar(select(CustomFeedSource))
+    assert source.next_run_at and source.last_error
+    path = f"/api/account/custom-feeds/{item}"
+    response = await client.patch(path, json={"filters": {"selector": "#pricing"}})
+    assert response.status_code == 200
+    await session.refresh(source)
+    assert source.next_run_at is None
+    assert (await run(ARTICLE_HTML))["new_items"] == 1
+    source.last_error = "network failure"
+    source.next_run_at = utcnow() + timedelta(hours=1)
+    await session.commit()
+    assert (await client.patch(path, json={"filters": {"selector": "#changelog"}})).status_code == 200
+    await session.refresh(source)
+    assert source.next_run_at > utcnow()
+
+
+async def test_page_cursor_advances_only_with_feed_items(client, session, monkeypatch):
+    from app.services import intent_filter
+
+    (item,), run, _, pushed = await _watch_fixture(client, session, monkeypatch, selectors=[
+        {"selector": "#pricing", "intent_prompt": "只看价格和订阅套餐"},
+    ])
+
+    async def allow(*args):
+        return args[-1]
+
+    async def interrupted(db, feed, candidates):
+        await db.commit()  # AI 用量独立提交。
+        raise RuntimeError("interrupted after usage")
+
+    monkeypatch.setattr(intent_filter, "evaluate_custom_feed_intent", allow)
+    await run(ARTICLE_HTML)
+    feed = await session.get(CustomFeed, item)
+    cursor = feed.page_cursor
+    monkeypatch.setattr(intent_filter, "evaluate_custom_feed_intent", interrupted)
+    changed = ARTICLE_HTML.replace("$19/月", "$29/月")
+    await run(changed)
+    await session.refresh(feed)
+    assert cursor == feed.page_cursor and not pushed
+    monkeypatch.setattr(intent_filter, "evaluate_custom_feed_intent", allow)
+    assert (await run(changed))["new_items"] == 1
+    assert pushed == [(item, 1)]
+
+
+async def test_page_notifications_send_only_current_hits_and_keep_manual_history(client, session, monkeypatch):
+    from datetime import timedelta
+    from app.clock import utcnow
+    from app.models import BotTarget, NotificationDelivery
+    from app.services import bot_custom, custom_feeds
+
+    digest = custom_feeds.push_custom_feed_digest
+    (item,), run, _, pushed = await _watch_fixture(client, session, monkeypatch, selectors=[
+        {"selector": "#pricing", "alert_when": "appears", "alert_terms": ["$29/月"]},
+    ])
+    states = ["$19/月", "$29/月", "$19/月", "$29/月", "$39/月"]
+    for i, value in enumerate(states):
+        assert (await run(ARTICLE_HTML.replace("$19/月", value), str(i)))["new_items"] == 1
+    assert pushed == [(item, 1), (item, 1)]
+    target = BotTarget(client_id="legacy", name="监控推送", umo="test", config={"custom_feed_ids": [item]})
+    args = (session, target, [], utcnow() - timedelta(days=1), utcnow() + timedelta(minutes=1))
+    assert len(await bot_custom.candidates(*args, alerts_only=True)) == 2
+    assert len(await bot_custom.candidates(*args)) == 5
+    send = AsyncMock(return_value={"status": "sent"})
+    monkeypatch.setattr("app.services.notifications.send_admin_email", send)
+    feed = await session.get(CustomFeed, item)
+    assert await digest(session, feed, 1)
+    notice = await session.scalar(select(NotificationDelivery))
+    newest = await session.scalar(select(CustomFeedItem.id).where(CustomFeedItem.notify_eligible.is_(True))
+                                  .order_by(CustomFeedItem.id.desc()).limit(1))
+    assert notice.content_ids == [newest]
+    assert "$29/月" in notice.body and "$39/月" not in notice.body
+    assert not await digest(session, feed, 1)
+    send.assert_awaited_once()
+
+
+async def test_admin_web_cache_needs_successful_ingest_and_live_baseline(session, session_factory, monkeypatch):
+    from app.models import CollectTarget
+    from app.services.ingest import PARSERS
+
+    target = CollectTarget(platform="web_page", target_type="page_watch", target_value="https://example.org/pricing")
+    session.add(target)
+    await session.commit()
+    redis = _FakeRedis()
+    monkeypatch.setattr("app.services.collect.SessionLocal", session_factory)
+    etags = []
+
+    async def fetch(url, *, etag=None, **kwargs):
+        etags.append(etag)
+        return FetchedPage(url, 304 if etag else 200, b"" if etag else ARTICLE_HTML.encode(),
+                           "text/html", etag="unchanged", not_modified=bool(etag))
+
+    monkeypatch.setattr("app.collectors.web_page.fetch_webpage_bytes", fetch)
+    with monkeypatch.context() as patch:
+        patch.setitem(PARSERS, "web_page_watch", (lambda raw: {}["missing"], "1"))
+        assert (await run_collection(redis, target.id))["status"] == "failed"
+    assert (await run_collection(redis, target.id))["items_new"] == 1
+    assert (await run_collection(redis, target.id))["items_found"] == 0
+    raw = await session.scalar(select(RawContent).where(RawContent.platform == "web_page"))
+    await session.delete(raw)
+    await session.commit()
+    assert (await run_collection(redis, target.id))["items_new"] == 1
+    assert etags == [None, None, "unchanged", None]
+
+
+async def test_delayed_reader_catches_both_transitions_on_unchanged_shared_webpage(client, session, monkeypatch):
+    from sqlalchemy import delete
+    from app.models import CustomSourceItem
+
+    (fast, slow), run, _, pushed = await _watch_fixture(client, session, monkeypatch, selectors=[
+        {"selector": "#pricing"}, {"selector": "#pricing", "alert_when": "appears", "alert_terms": ["$29/月"]},
+    ])
+    await run(ARTICLE_HTML, "first")
+    slow_feed = await session.get(CustomFeed, slow)
+    slow_feed.enabled = False
+    await session.commit()
+    await run(ARTICLE_HTML.replace("$19/月", "$29/月"), "second")
+    await run(ARTICLE_HTML, "third")
+    assert pushed == [(fast, 1), (fast, 1)]
+    slow_feed.enabled = True
+    await session.commit()
+    counts = await run(ARTICLE_HTML, "third")
+    assert counts["new_items"] == 2 and pushed[-1] == (slow, 1)
+    assert (await session.get(CustomFeed, fast)).page_cursor == slow_feed.page_cursor
+    assert not (await run(ARTICLE_HTML, "third"))["new_items"]
+    # 另一位新读者使用相同提取规则，首轮只保存当前记录，不补推别人的早期变化。
+    await session.execute(delete(CustomFeedItem).where(CustomFeedItem.feed_id == slow))
+    slow_feed.page_cursor = slow_feed.last_collected_at = None
+    await session.commit()
+    assert (await run(ARTICLE_HTML, "third"))["new_items"] == 1
+    mine = await session.scalar(select(CustomFeedItem).where(CustomFeedItem.feed_id == slow))
+    assert not mine.notify_eligible and mine.change_detail["change_label"] == "初始快照"
+    assert slow_feed.page_cursor == (await session.scalar(
+        select(CustomSourceItem.external_id).order_by(CustomSourceItem.id.desc()).limit(1)))
+
+
+async def test_private_filter_failure_does_not_block_other_readers(client, session, monkeypatch):
+    from app.models import CustomFeedSource
+    from app.services import intent_filter
+
+    (bad, good), run, _, pushed = await _watch_fixture(client, session, monkeypatch, selectors=[
+        {"selector": "#pricing", "intent_prompt": "只看订阅价格变化"}, {"selector": "#pricing"},
+    ])
+
+    async def broken(db, feed, candidates):
+        raise RuntimeError("private processing detail")
+
+    monkeypatch.setattr(intent_filter, "evaluate_custom_feed_intent", broken)
+    counts = await run(ARTICLE_HTML)
+    assert counts["new_items"] == 1 and counts["feeds"] == 1 and not pushed
+    source = await session.scalar(select(CustomFeedSource))
+    assert not source.last_error and not source.consecutive_failures
+    assert (await session.get(CustomFeed, good)).page_cursor
+    affected = await session.get(CustomFeed, bad)
+    assert not affected.page_cursor and affected.rule_error and "private" not in affected.rule_error
+
+    async def allow(db, feed, candidates):
+        return candidates
+
+    monkeypatch.setattr(intent_filter, "evaluate_custom_feed_intent", allow)
+    assert (await run(ARTICLE_HTML))["new_items"] == 1
+    await session.refresh(affected)
+    assert not affected.rule_error and affected.page_cursor and not pushed
+
+
+async def test_edit_during_intent_check_keeps_new_rule_and_drops_stale_delivery(
+    client, session, session_factory, monkeypatch,
+):
+    from app.services import intent_filter
+
+    (changed, good), run, _, pushed = await _watch_fixture(client, session, monkeypatch, selectors=[
+        {"selector": "#pricing", "intent_prompt": "只看订阅价格变化"}, {"selector": "#pricing"},
+    ])
+    replacement = {"selector": "#pricing", "alert_when": "appears", "alert_terms": ["报名"]}
+
+    async def edit_during_evaluation(db, feed, candidates):
+        await db.commit()
+        async with session_factory() as editor:
+            updated = await editor.get(CustomFeed, feed.id)
+            updated.filters = replacement
+            updated.enabled = False
+            updated.next_run_at = None
+            await editor.commit()
+        # 模拟慢请求完成后写入编译缓存、单独提交用量。
+        feed.filters = {**feed.filters, "_compiled_prompt": "旧提示"}
+        await db.commit()
+        return candidates
+
+    monkeypatch.setattr(intent_filter, "evaluate_custom_feed_intent", edit_during_evaluation)
+    counts = await run(ARTICLE_HTML)
+    async with session_factory() as reader:
+        paused = await reader.get(CustomFeed, changed)
+        assert not paused.enabled and paused.filters == replacement
+        assert paused.page_cursor is None and paused.next_run_at is None
+        assert not await reader.scalar(select(CustomFeedItem).where(CustomFeedItem.feed_id == changed))
+        assert (await reader.get(CustomFeed, good)).page_cursor
+    assert counts["new_items"] == 1 and counts["feeds"] == 1 and not pushed
+
+
+async def test_shared_list_reuses_enriched_body_and_accepts_corrected_headline(session, monkeypatch):
+    from app.models import CustomFeedSource, CustomSourceItem
+    from app.services.custom_feeds import fetch_custom_items
+
+    source = CustomFeedSource(platform="web_page", kind="list_watch", target_value="https://example.com/news")
+    session.add(source)
+    await session.commit()
+    feed = CustomFeed(filters={"link_pattern": "/blog/"})
+    redis = _FakeRedis()
+    html = LIST_HTML
+    details = []
+
+    async def fetch(url, **kwargs):
+        if url == source.target_value:
+            return FetchedPage(url, 200, html.encode(), "text/html")
+        details.append(url)
+        return FetchedPage(url, 200, ARTICLE_HTML.encode(), "text/html")
+
+    monkeypatch.setattr("app.services.custom_feeds.fetch_webpage_bytes", fetch)
+    monkeypatch.setattr("app.collectors.web_page.fetch_webpage_bytes", fetch)
+    first = await fetch_custom_items(source, redis, session, feeds=[feed])
+    assert len(first) == 2 and all(n.extra["body_extracted"] and n.text for n in first)
+    for n in first:
+        session.add(CustomSourceItem(source_id=source.id, external_id=n.external_id, normalized=n.model_dump(mode="json")))
+    await session.commit()
+    html = html.replace("v2.0 正式发布", "v2.1 正式发布")
+    second = await fetch_custom_items(source, redis, session, feeds=[feed])
+    assert len(details) == 2
+    assert any("v2.1" in n.title for n in second)
+    assert [(n.text, n.media, n.extra["body_extracted"]) for n in second] == [
+        (n.text, n.media, True) for n in first
+    ]
+
+
+@pytest.mark.parametrize("original_selector", ["#pricing", "#not-on-page"])
+async def test_rule_edited_during_fetch_is_not_treated_as_parse_failure(
+    client, session, session_factory, monkeypatch, original_selector,
+):
+    from app.models import CustomFeedSource
+
+    (feed_id,), run, _, pushed = await _watch_fixture(
+        client, session, monkeypatch, selectors=[{"selector": original_selector}],
+    )
+
+    async def change_rule(url, **kwargs):
+        async with session_factory() as editor:
+            feed = await editor.get(CustomFeed, feed_id)
+            feed.filters = {"selector": "main article"}
+            feed.next_run_at = None
+            await editor.commit()
+        return FetchedPage(url, 200, ARTICLE_HTML.encode(), "text/html")
+
+    monkeypatch.setattr("app.services.custom_feeds.fetch_webpage_bytes", change_rule)
+    stats = await sweep_custom_feeds(session, _FakeRedis())
+    async with session_factory() as reader:
+        current = await reader.get(CustomFeed, feed_id)
+        source = await reader.get(CustomFeedSource, current.source_id)
+        assert not current.rule_error and not source.last_error
+        assert current.next_run_at is None and source.next_run_at is None
+        assert current.page_cursor is None and not stats["failed"]
+    assert (await run(ARTICLE_HTML))["new_items"] == 1 and not pushed

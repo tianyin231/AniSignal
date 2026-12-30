@@ -138,6 +138,20 @@ async def test_run_collection_success(session, patched_collect):
     assert target.last_error is None
 
 
+async def test_duplicate_collection_checks_source_without_changing_last_change(session, patched_collect):
+    target = await _make_target(session)
+    await collect_module.run_collection(_FakeRedis(), target.id)
+    await session.refresh(target)
+    first = target.last_change_at
+    assert first and first == target.last_success_at
+    _FakeRedis.store.clear()
+    second = await collect_module.run_collection(_FakeRedis(), target.id)
+    await session.refresh(target)
+    assert second["status"] == "success" and second["items_new"] == 0
+    assert target.last_change_at == first
+    assert target.last_success_at > first
+
+
 async def test_run_collection_applies_explicit_product_binding(session, patched_collect, monkeypatch):
     from app.models import Product
 
@@ -821,3 +835,33 @@ def test_youtube_channel_co_terms_split_multi_game_videos():
         )
         kept, _ = collect_module.filter_relevant([dict(item) for item in items], target)
         assert [item["title"] for item in kept] == [expected]
+
+
+async def test_collection_stat_accumulates_over_other_writes_even_with_loaded_row(session):
+    from sqlalchemy import update
+
+    from app.services.statistics import record_collection_stat
+
+    target = await _make_target(session)
+    now = utcnow()
+    key = (beijing_date(now), target.id, "success")
+    old_run = CollectRun(target_id=target.id, status=RunStatus.SUCCESS, started_at=now,
+                         items_found=1, items_new=1)
+    await record_collection_stat(session, old_run)
+    await session.commit()
+    loaded = await session.get(CollectionDailyStat, key)
+    assert loaded.runs == 1 and loaded.detailed_runs == 0
+
+    # 模拟另一写入者已经推进了相同的日统计，当前会话仍持有旧对象。
+    await session.execute(
+        update(CollectionDailyStat).where(CollectionDailyStat.target_id == target.id)
+        .values(runs=3, items_found=28, items_new=2).execution_options(synchronize_session=False)
+    )
+    await record_collection_stat(session, CollectRun(
+        target_id=target.id, status=RunStatus.SUCCESS, started_at=now, items_found=3, items_new=2,
+        items_fetched=9, items_filtered=6, items_updated=1, community_items=3, parse_failed=0, duration_ms=120,
+    ))
+    await session.commit()
+    await session.refresh(loaded)
+    assert (loaded.runs, loaded.items_found, loaded.items_new) == (4, 31, 4)
+    assert (loaded.detailed_runs, loaded.items_fetched, loaded.items_filtered, loaded.duration_ms) == (1, 9, 6, 120)

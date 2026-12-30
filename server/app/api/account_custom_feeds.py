@@ -17,6 +17,7 @@ from app.db import get_session
 from app.models.custom_feed import CustomFeed, CustomFeedSource
 from app.models.user import User
 from app.services.queue import BaseQueue
+from app.services.custom_feeds import WEB_RULE_ERROR
 from app.services.xiaoheihe import (
     XIAOHEIHE_ACCOUNT_KIND,
     XIAOHEIHE_INTERVAL_MINUTES,
@@ -174,10 +175,16 @@ def _validate_custom_filters(filters, effective_kind: str) -> dict | None:
         allowed_keys = {"include", "exclude", "intent_prompt", "include_prerelease"}
     else:
         allowed_keys = {"include", "exclude", "intent_prompt"}
+    if effective_kind == "page_watch":
+        allowed_keys.update({"alert_when", "alert_terms"})
     if not isinstance(filters, dict) or (set(filters) - allowed_keys):
         raise HTTPException(400, "筛选规则包含不支持的配置项")
     cleaned_filters: dict = {}
-    for kw_key in ("include", "exclude"):
+    if "alert_when" in filters or "alert_terms" in filters:
+        if filters.get("alert_when") not in ("appears", "disappears") or not filters.get("alert_terms"):
+            raise HTTPException(400, "请选择提醒条件并填写关键词")
+        cleaned_filters["alert_when"] = filters["alert_when"]
+    for kw_key in ("include", "exclude", "alert_terms"):
         if kw_key in filters:
             values = filters[kw_key]
             if (
@@ -185,7 +192,7 @@ def _validate_custom_filters(filters, effective_kind: str) -> dict | None:
                 or len(values) > 10
                 or any(not isinstance(term, str) or not 1 <= len(term.strip()) <= 64 for term in values)
             ):
-                raise HTTPException(400, "包含词、排除词各最多 10 个，每个 1 至 64 字")
+                raise HTTPException(400, "每组最多 10 个关键词，每个 1 至 64 字")
             cleaned_filters[kw_key] = list(dict.fromkeys(term.strip() for term in values))
     if "intent_prompt" in filters and filters["intent_prompt"] is not None:
         raw_prompt = filters["intent_prompt"]
@@ -293,7 +300,7 @@ async def my_custom_feeds(
             "item_count": counts.get(f.id, 0),
             "last_collected_at": f.last_collected_at,
             # 只给友好文案，不回显上游 URL 或服务端配置项。
-            "last_error": user_facing_error(f.platform, errors.get(f.source_id)),
+            "last_error": user_facing_error(f.platform, errors.get(f.source_id)) or f.rule_error,
             "interval_minutes": f.interval_minutes,
             "filters": {k: v for k, v in (f.filters or {}).items() if not str(k).startswith("_")},
             "created_at": f.created_at,
@@ -355,7 +362,7 @@ async def create_custom_feed(
         raise HTTPException(status.HTTP_409_CONFLICT, messages.get(payload["kind"], "已创建相同的小黑盒监控"))
     source = await shared_source(session, payload["platform"], payload["kind"], payload["target_value"])
     request_interval(source, interval)
-    if payload["platform"] in {"web_page", "github"} and not source.last_error:
+    if payload["platform"] in {"web_page", "github"} and source.last_error in (None, WEB_RULE_ERROR):
         source.next_run_at = None
     feed = CustomFeed(
         user_id=user.id,
@@ -379,11 +386,13 @@ async def create_custom_feed(
     return {"id": feed.id, "name": feed.name}
 
 
-async def _reset_source_schedule_if_healthy(session: AsyncSession, source_id: int | None) -> None:
+async def _reset_source_schedule_if_healthy(
+    session: AsyncSession, source_id: int | None, *, rule_changed: bool = False,
+) -> None:
     if not source_id:
         return
     source = await session.get(CustomFeedSource, source_id)
-    if source and not source.last_error:
+    if source and (not source.last_error or (rule_changed and source.last_error == WEB_RULE_ERROR)):
         source.next_run_at = None
 
 
@@ -421,6 +430,8 @@ async def update_custom_feed(
         feed.target_value = payload["target_value"]
         feed.source_id = (await shared_source(session, feed.platform, feed.kind, feed.target_value)).id
         feed.last_collected_at = None
+        feed.page_cursor = None
+        feed.rule_error = None
         feed.next_run_at = None
     if payload["min_views"] is not None and payload["min_views"] != feed.min_views:
         feed.min_views = payload["min_views"]
@@ -442,10 +453,18 @@ async def update_custom_feed(
         ):
             next_filters["_compiled_prompt"] = old_filters["_compiled_prompt"]
             next_filters["_compiled_intent"] = old_filters["_compiled_intent"]
+        rule_changed = feed.platform == "web_page" and any(
+            next_filters.get(k) != old_filters.get(k)
+            for k in ("selector", "exclude_selector", "link_pattern", "ignore_patterns")
+        )
+        if rule_changed:
+            feed.page_cursor = None
+            feed.last_collected_at = None
+            feed.rule_error = None
         feed.filters = next_filters
         feed.next_run_at = None
         if feed.platform in {"web_page", "github"}:
-            await _reset_source_schedule_if_healthy(session, feed.source_id)
+            await _reset_source_schedule_if_healthy(session, feed.source_id, rule_changed=rule_changed)
     if payload["interval_minutes"] is not None:
         feed.interval_minutes = payload["interval_minutes"]
         feed.next_run_at = None
@@ -520,6 +539,7 @@ async def preview_web_page_account(
     if mode not in {"page_watch", "list_watch"}:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "仅支持单页变更或列表新增模式")
     url = _validate_custom_target(mode, url)
+    alerts = _validate_custom_filters({key: body[key] for key in ("alert_when", "alert_terms") if key in body}, mode)
     try:
         web_cfg = normalize_web_config(body.get("web_config") if isinstance(body.get("web_config"), dict) else {})
     except WebParseError as exc:
@@ -528,7 +548,8 @@ async def preview_web_page_account(
     collector = WebPageCollector()
 
     async def run():
-        return await preview_webpage(url, mode=mode, web_config=web_cfg, proxy_url=collector.proxy_url)
+        return await preview_webpage(url, mode=mode, web_config=web_cfg, proxy_url=collector.proxy_url,
+                                     alert_terms=alerts.get("alert_terms"))
 
     try:
         return await fetch_with_fallback(collector, session, "web_page", run)

@@ -1,6 +1,6 @@
 """定制化公开 API：公开监控目录与监控详情（跨分区，登录可选）。"""
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -166,6 +166,8 @@ async def _latest_previews(session: AsyncSession, feed_ids: list[int]) -> dict[i
 async def feed_detail(
     feed_id: int,
     request: Request,
+    response: Response,
+    alerts_only: bool = False,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=30, ge=1, le=100),
     session: AsyncSession = Depends(get_session),
@@ -177,6 +179,9 @@ async def feed_detail(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "监控不存在")
     user = await _optional_user(request, session)
     is_owner = user is not None and user.id == feed.user_id
+    response.headers["Cache-Control"] = "private, no-store"
+    if alerts_only and (not is_owner or feed.kind != "page_watch"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "监控不存在")
     if not feed.is_public and not is_owner:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "监控不存在")
     if feed.status != "active" and not is_owner:
@@ -184,14 +189,15 @@ async def feed_detail(
     owner_name = await session.scalar(
         select(User.display_name).where(User.id == feed.user_id)
     )
-    total = await session.scalar(
-        select(func.count(CustomFeedItem.id)).where(CustomFeedItem.feed_id == feed_id)
-    ) or 0
+    conditions = [CustomFeedItem.feed_id == feed_id]
+    if alerts_only:
+        conditions.append(CustomFeedItem.notify_eligible.is_(True))
+    total = await session.scalar(select(func.count(CustomFeedItem.id)).where(*conditions)) or 0
     items = list(
         (
             await session.execute(
                 select(CustomFeedItem)
-                .where(CustomFeedItem.feed_id == feed_id)
+                .where(*conditions)
                 .order_by(CustomFeedItem.published_at.desc(), CustomFeedItem.id.desc())
                 .limit(page_size)
                 .offset((page - 1) * page_size)
@@ -203,9 +209,9 @@ async def feed_detail(
         from app.services.steam import get_steam_app_pulse
 
         steam_pulse = await get_steam_app_pulse(session, int(feed.target_value), hours=168)
-    web_extras: dict[str, dict] = {}
-    if feed.platform == "web_page" and feed.source_id and items:
-        ext_ids = [item.external_id for item in items]
+    web_extras = {item.external_id: item.change_detail for item in items if item.change_detail}
+    ext_ids = [item.external_id for item in items if not item.change_detail]
+    if feed.platform == "web_page" and feed.source_id and ext_ids:
         src_rows = await session.execute(
             select(CustomSourceItem.external_id, CustomSourceItem.normalized).where(
                 CustomSourceItem.source_id == feed.source_id,
@@ -237,6 +243,11 @@ async def feed_detail(
                 "published_at": item.published_at,
                 "change_label": web_extras.get(item.external_id, {}).get("change_label"),
                 "change_lines": web_extras.get(item.external_id, {}).get("change_lines") or [],
+                **({
+                    "notify_eligible": item.notify_eligible,
+                    "alert_when": (item.change_detail or {}).get("alert_when"),
+                    "matched_terms": (item.change_detail or {}).get("matched_terms") or [],
+                } if is_owner and feed.kind == "page_watch" else {}),
             }
             for item in items
         ],
