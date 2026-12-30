@@ -117,7 +117,7 @@ async def refresh_calendar(session, brief: dict, now: datetime, *, channels=None
     entries = [entry for item in brief.get("items", []) for entry in item.get("calendar_entries", [])]
     ids = {sid for entry in entries for sid in entry.get("schedule_ids", [])}
     rows = (await session.execute(select(ContentSchedule, RawContent.url).join(RawContent, RawContent.id == ContentSchedule.raw_content_id)
-                                  .where(ContentSchedule.id.in_(ids), RawContent.hidden.is_(False)))).all() if ids else []
+                                  .where(ContentSchedule.id.in_(ids), RawContent.visible))).all() if ids else []
     current = {schedule.id: (schedule, url) for schedule, url in rows}
     allowed = await allowed_content_ids(session, channels or [], [schedule.raw_content_id for schedule, _ in rows])
     valid = []

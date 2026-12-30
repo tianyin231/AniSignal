@@ -630,6 +630,8 @@ async def test_same_window_video_dynamic_repost_enters_buffer_once(session, monk
 async def test_source_age_is_checked_when_flushing_and_claiming_without_resetting_it(session):
     now = utcnow().replace(hour=4, minute=0, second=0, microsecond=0)
     row = await target(session, now, quiet_start=0, quiet_end=0)
+    session.add_all(RawContent(id=i, platform="youtube", content_type="video", external_id=str(i)) for i in (1, 2, 3))
+    await session.commit()
     old = {'id': 1, 'title': '旧版预告', 'text': '预告已经发布。', 'dedupe': 'old-source',
            'community': 'wuwa', 'published_at': (now - timedelta(hours=25)).isoformat(), 'buffered_at': now.isoformat()}
     fresh = {**old, 'id': 2, 'title': '新版预告', 'dedupe': 'fresh-source', 'published_at': now.isoformat()}
@@ -855,3 +857,79 @@ async def test_merge_buffer_skips_redundant_writes_when_empty_or_congested(sessi
     await bot.run_bot_notifications(session, now + timedelta(minutes=1))
     await bot.run_bot_notifications(session, now + timedelta(minutes=2))
     assert writes == []
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_official_bili_video_and_dynamic_share_delivery_but_keep_new_facts(session, reverse):
+    from app.models import Source
+
+    now = utcnow()
+    group = await target(session, now)
+    author = Source(platform="bilibili", external_id="official-chan", identity="official")
+    session.add(author)
+    await session.flush()
+    posts = []
+    bvid = "BV1xx411c7mD"
+    for kind, external, extra in [("dynamic", "dyn-video", {"video_bvid": bvid}), ("video", bvid, {})]:
+        raw = RawContent(platform="bilibili", content_type=kind, external_id=external, community="wuwa",
+                         source_id=author.id, raw_json=extra, published_at=now)
+        session.add(raw)
+        await session.flush()
+        posts.append(dict(id=raw.id, community="wuwa", identity="official", platform="bilibili", content_type=kind,
+                          title="预告上线" if kind == "dynamic" else "全新预告片", text="活动时间为周五。", published_at=now))
+    if reverse:
+        posts.reverse()
+    first, second = posts
+    await session.commit()
+    single, = await bot._collapse_releases(session, posts)
+    assert set(single["content_ids"]) == {first["id"], second["id"]}
+    # 历史投递没有视频关联键，也应能从源记录恢复。
+    sent = await bot.create_delivery(session, group, "updates", "预告", "preview-video", brief=bot.single_item_brief(first))
+    sent.status, sent.updated_at = "accepted", now
+    await session.commit()
+    known = await bot.known_notification_keys(session, group.id, now)
+    assert await bot.prepare_update_items(session, group.id, [second], now, known) == []
+    changed = {**second, "text": "活动时间为周五。活动延期到下周一。"}
+    followup, = await bot.prepare_update_items(session, group.id, [changed], now, known)
+    assert followup["new_points"] == ["活动延期到下周一。"]
+    other = {**second, "community": "hsr"}
+    assert not (await bot.prepare_update_items(session, group.id, [other], now, known))[0].get("is_followup")
+
+
+@pytest.mark.parametrize("action", ["hidden", "raw_only", "deleted"])
+@pytest.mark.parametrize("kind", ["updates", "manual"])
+async def test_legacy_delivery_rechecks_all_sources_before_send(session, action, kind):
+    """未指定细分频道的旧配置也不能补发已撤回的来源，包括多来源摘要。"""
+    now = utcnow()
+    row = await target(session, now)
+    first = RawContent(platform="youtube", content_type="video", external_id="first", community="wuwa")
+    second = RawContent(platform="youtube", content_type="video", external_id="second", community="wuwa")
+    session.add_all([first, second])
+    await session.flush()
+    brief = bot.single_item_brief({
+        "id": first.id, "content_ids": [first.id, second.id], "title": "合并公告",
+        "published_at": now, "platform": "youtube", "content_type": "video", "community": "wuwa",
+    })
+    queued = await bot.create_delivery(session, row, kind, "含已撤下内容的消息", "visibility", brief=brief)
+    await session.commit()
+    assert await bot.prepare_delivery(session, queued, target=row, now=now)
+    if action == "deleted":
+        await session.delete(second)
+    else:
+        setattr(second, action, True)
+    await session.commit()
+    assert not await bot.prepare_delivery(session, queued, target=row, now=now)
+    assert queued.status == "cancelled"
+
+
+async def test_legacy_code_delivery_without_source_list_checks_withdrawal(session):
+    now = utcnow()
+    row = await target(session, now)
+    raw = RawContent(platform="kuro_cn", content_type="notice", external_id="withdrawn-code", hidden=True)
+    session.add(raw)
+    await session.flush()
+    session.add(RedeemCode(raw_content_id=raw.id, community="wuwa", code="EXAMPLE"))
+    queued = await bot.create_delivery(session, row, "critical", "已撤回的兑换码", "code:wuwa:EXAMPLE",
+                                       brief={"mode": "notice", "code": "EXAMPLE", "items": []})
+    assert not await bot.prepare_delivery(session, queued, target=row, now=now)
+    assert queued.status == "cancelled"

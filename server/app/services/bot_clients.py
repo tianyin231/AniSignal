@@ -7,8 +7,8 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import func, select, update
 
-from app.clock import utcnow
-from app.models import BotClient, BotDelivery, BotTarget, User
+from app.clock import to_naive_utc, utcnow
+from app.models import BotClient, BotDelivery, BotTarget, SiteSetting, User
 from app.services.public_cache import BOT_RUNTIME_PREFIX, get_cache_redis
 from app.services.settings import get_setting, set_setting
 
@@ -87,34 +87,53 @@ async def identity(session, client_id: str) -> dict:
     return {"client_id": client_id, "name": config.get("name", "现有 AstrBot"), "user": None, "legacy": True}
 
 
-async def _load_runtime(session, client_id: str) -> dict:
+async def client_settings(session, name: str, ids) -> dict[str, dict]:
+    keys = {setting_key(name, client_id): client_id for client_id in ids}
+    if not keys:
+        return {}
+    rows = await session.execute(select(SiteSetting.key, SiteSetting.value).where(SiteSetting.key.in_(keys)))
+    return {keys[key]: value for key, value in rows if isinstance(value, dict)}
+
+
+def _seen_at(data: dict):
+    try:
+        return to_naive_utc(datetime.fromisoformat(data.get("last_seen")))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+async def runtimes(session, ids) -> dict[str, dict]:
+    """每次批量读取心跳，缺失或损坏的缓存单独回退数据库。"""
+    ids = list(ids)
+    values = {}
     redis = get_cache_redis()
-    if redis is not None:
+    if ids and redis is not None:
         try:
-            raw = await redis.get(f"{BOT_RUNTIME_PREFIX}{client_id}")
-            if raw:
-                text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
-                parsed = json.loads(text)
-                if isinstance(parsed, dict):
-                    return parsed
-        except Exception:  # noqa: BLE001 - Redis 异常时回退数据库快照
-            pass
-    return await get_setting(session, setting_key("bot_runtime", client_id)) or {}
-
-
-async def user_client_views(session, user_id: int) -> list[dict]:
-    owned = select(BotClient.id).where(BotClient.user_id == user_id)
-    counts = dict((await session.execute(select(BotTarget.client_id, func.count()).where(
-        BotTarget.client_id.in_(owned)).group_by(BotTarget.client_id))).all())
-    result = []
-    for row in await session.scalars(select(BotClient).where(BotClient.user_id == user_id).order_by(BotClient.created_at.desc())):
-        runtime = await _load_runtime(session, row.id)
-        last_seen = runtime.get("last_seen")
-        result.append({"id": row.id, "name": row.name, "enabled": row.enabled, "token_tail": row.token_tail,
-            "created_at": row.created_at, "rotated_at": row.rotated_at, "last_seen": last_seen,
-            "online": bool(row.enabled and last_seen and datetime.fromisoformat(last_seen) > utcnow() - timedelta(minutes=2)),
-            "version": runtime.get("version", ""), "target_count": counts.get(row.id, 0)})
+            replies = await redis.mget([f"{BOT_RUNTIME_PREFIX}{key}" for key in ids])
+        except Exception:  # noqa: BLE001 - 短时故障不影响管理端读取快照
+            replies = []
+        for key, raw in zip(ids, replies):
+            try:
+                data = json.loads(raw) if raw else None
+            except (ValueError, TypeError):
+                continue
+            if isinstance(data, dict) and _seen_at(data) is not None:
+                values[key] = data
+    values.update(await client_settings(session, "bot_runtime", set(ids) - values.keys()))
+    cutoff = utcnow() - timedelta(minutes=2)
+    result = {}
+    for key in ids:
+        data = values.get(key, {})
+        seen = _seen_at(data)
+        result[key] = {"last_seen": seen.isoformat() if seen else None,
+                       "version": data.get("version") or "", "online": bool(seen and seen > cutoff)}
     return result
+
+
+async def user_client_views(session, user_id: int | None) -> list[dict]:
+    if user_id is None:
+        return []
+    return await client_views(session, user_id=user_id)
 
 
 async def issue_key(session, name: str, client_id: str | None = None) -> tuple[str, str]:
@@ -133,21 +152,36 @@ async def issue_key(session, name: str, client_id: str | None = None) -> tuple[s
     return client_id, token
 
 
-async def client_views(session) -> list[dict]:
-    clients = dict(await get_setting(session, "bot_clients") or {})
-    if (await get_setting(session, "bot_bridge") or {}).get("tools_key"):
-        clients.setdefault(LEGACY_CLIENT, {"name": "现有 AstrBot", "enabled": True})
-    rows = []
-    for client_id, config in clients.items():
-        if await session.get(BotClient, client_id):
-            continue
-        runtime = await _load_runtime(session, client_id)
-        last_seen = runtime.get("last_seen")
-        seen_at = datetime.fromisoformat(last_seen) if last_seen else None
-        rows.append({"id": client_id, "name": config["name"], "enabled": config.get("enabled", True),
-                     "version": runtime.get("version", ""), "last_seen": last_seen,
-                     "online": bool(config.get("enabled", True) and seen_at and seen_at > utcnow() - timedelta(minutes=2))})
-    owners = set(await session.scalars(select(BotClient.user_id).distinct()))
-    for user_id in owners:
-        rows.extend({**row, "owner_id": user_id} for row in await user_client_views(session, user_id))
+async def client_views(session, *, user_id: int | None = None) -> list[dict]:
+    """账户页始终先按所有者限定接入，管理页额外合并旧版接入。"""
+    query = select(BotClient.id, BotClient.name, BotClient.user_id, BotClient.enabled, BotClient.token_tail,
+                   BotClient.created_at, BotClient.rotated_at).order_by(BotClient.user_id, BotClient.created_at.desc())
+    legacy = {}
+    if user_id is not None:
+        query = query.where(BotClient.user_id == user_id)
+    else:
+        legacy = dict(await get_setting(session, "bot_clients") or {})
+        if (await get_setting(session, "bot_bridge") or {}).get("tools_key"):
+            legacy.setdefault(LEGACY_CLIENT, {"name": "现有 AstrBot", "enabled": True})
+    owned = (await session.execute(query)).all()
+    ids = [row.id for row in owned]
+    for key in ids:
+        legacy.pop(key, None)
+    counts = dict((await session.execute(
+        select(BotTarget.client_id, func.count()).where(BotTarget.client_id.in_(ids)).group_by(BotTarget.client_id)
+    )).all()) if ids else {}
+    runtime = await runtimes(session, [*legacy, *ids])
+    rows = [
+        {"id": key, "name": config["name"], "enabled": config.get("enabled", True)}
+        for key, config in legacy.items()
+    ]
+    for row in owned:
+        item = {"id": row.id, "name": row.name, "enabled": row.enabled, "token_tail": row.token_tail,
+                "created_at": row.created_at, "rotated_at": row.rotated_at, "target_count": counts.get(row.id, 0)}
+        if user_id is None:
+            item["owner_id"] = row.user_id
+        rows.append(item)
+    for item in rows:
+        item.update(runtime[item["id"]])
+        item["online"] = bool(item["enabled"] and item["online"])
     return rows

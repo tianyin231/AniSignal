@@ -9,7 +9,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,7 @@ from app.clock import BJ_OFFSET, beijing_date, to_naive_utc, utcnow
 from app.db import get_session
 from app.models import BotDelivery, BotReminder, BotTarget, RawContent
 from app.services.bot_policy import reserve_delivery
+from app.services.bot_diagnostics import delivery_counts
 from app.services.bot import (
     SEARCH_LIST_LIMIT,
     SEARCH_PAGE_LIMIT,
@@ -35,7 +36,7 @@ from app.services.bot import (
 from app.services.bot_channels import channel_options
 from app.services.bot_briefs import format_detail, publication_label
 from app.services.settings import get_setting, set_setting
-from app.services.bot_clients import setting_key
+from app.services.bot_clients import LEGACY_CLIENT, runtimes, setting_key
 from app.services.bot_access import actor_error, chat_push_error, target_error
 from app.services.bot_preferences import resolve_target
 from app.services.bot_push import create_delivery
@@ -309,7 +310,7 @@ async def snapshot_accessible(session, target, item):
             return False
     ids = {i for source in sources for i in source.get("content_ids", []) if isinstance(i, int)}
     if ids:
-        visible = set(await session.scalars(select(RawContent.id).where(RawContent.id.in_(ids), RawContent.hidden.is_(False))))
+        visible = set(await session.scalars(select(RawContent.id).where(RawContent.id.in_(ids), RawContent.visible)))
         if visible != ids:
             return False
     return True
@@ -451,7 +452,7 @@ class ReceiptBody(BaseModel):
 @router.post("/outbox/{delivery_id}/complete")
 async def complete(delivery_id: int, body: ReceiptBody, session: AsyncSession = Depends(get_session), client_id: str = Depends(require_tools)):
     row = await session.scalar(select(BotDelivery).join(BotTarget, BotTarget.id == BotDelivery.target_id)
-        .where(BotDelivery.id == delivery_id, BotTarget.client_id == client_id))
+        .where(BotDelivery.id == delivery_id, BotTarget.client_id == client_id).with_for_update())
     if not row or not row.receipt or not secrets.compare_digest(row.receipt, body.receipt):
         raise HTTPException(409, "投递凭据已失效")
     if row.status == body.status:
@@ -466,13 +467,11 @@ async def complete(delivery_id: int, body: ReceiptBody, session: AsyncSession = 
 
 @admin_router.get("/companion")
 async def companion(session: AsyncSession = Depends(get_session)):
-    runtime = await get_setting(session, "bot_runtime") or {}
-    last_seen = datetime.fromisoformat(runtime["last_seen"]) if runtime.get("last_seen") else None
-    counts = dict((await session.execute(select(BotDelivery.status, func.count()).where(
-        BotDelivery.created_at >= utcnow() - timedelta(days=1)).group_by(BotDelivery.status))).all())
+    runtime = (await runtimes(session, [LEGACY_CLIENT]))[LEGACY_CLIENT]
+    counts = await delivery_counts(session, utcnow() - timedelta(days=1))
     rows = (await session.execute(select(BotReminder, BotTarget.name).join(BotTarget, BotTarget.id == BotReminder.target_id)
         .order_by(BotReminder.id.desc()).limit(50))).all()
-    return {"runtime": {**runtime, "online": bool(last_seen and last_seen > utcnow() - timedelta(minutes=2))},
+    return {"runtime": runtime,
             "counts": counts, "reminders": [{**reminder_view(r), "due_at": r.due_at, "name": name} for r, name in rows]}
 
 

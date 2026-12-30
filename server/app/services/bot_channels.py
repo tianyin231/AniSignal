@@ -105,5 +105,5 @@ async def allowed_content_ids(session, channels: list[str], content_ids: list[in
     if not channels:
         return set(content_ids)
     return set(await session.scalars(select(RawContent.id).outerjoin(Source, Source.id == RawContent.source_id).where(
-        RawContent.id.in_(content_ids), RawContent.hidden.is_(False), channel_condition(channels),
+        RawContent.id.in_(content_ids), RawContent.visible, channel_condition(channels),
     )))

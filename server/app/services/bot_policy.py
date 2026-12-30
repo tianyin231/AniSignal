@@ -144,7 +144,7 @@ async def reserve_delivery(session, target, row, *, prepare, now=None, receipt=N
             row.status, row.receipt, row.error, row.updated_at = "cancelled", None, QUOTA_EXHAUSTED, now
             await session.commit()
             return False
-        row.status, row.receipt = "sending", receipt
+        row.status, row.receipt, row.claimed_at = "sending", receipt, now
         row.attempts += 1
         row.updated_at = now
         await session.commit()

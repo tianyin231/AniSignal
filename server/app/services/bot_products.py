@@ -92,7 +92,7 @@ async def revision_item(session, revision):
     if state != verified_fulfillment_state(revision.snapshot):
         return None
     visible = {raw.id for signal, evidence, raw, _ in data[0]
-               if signal.review_status == "verified" and not raw.hidden and evidence.role != "excluded"
+               if signal.review_status == "verified" and raw.visible and evidence.role != "excluded"
                and raw.community == product.community}
     if (any(state[axis]["verified_count"] for axis in AXES) or state["sample_count"] or state["observation_count"]) and not visible:
         return None

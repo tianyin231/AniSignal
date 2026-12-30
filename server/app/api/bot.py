@@ -1,23 +1,24 @@
 """管理员通知面板，以及机器人插件的情报查询接口。"""
 
 import secrets
+from datetime import datetime
 from typing import Literal
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_admin
-from app.clock import utcnow
+from app.clock import to_naive_utc, utcnow
 from app.communities import COMMUNITIES, CommunityOrAllSlug
 from app.custom_presets import CUSTOM_PRESETS, promote_subscriptions
 from app.db import get_session
 from app.models import BotClient, BotDelivery, BotReminder, BotTarget, SiteSetting
 from app.services import bot
-from app.services import bot_clients
+from app.services import bot_clients, bot_diagnostics
 from app.services import bot_preferences
 from app.services.bot_access import actor_error, target_error
 from app.services.bot_channels import channel_options, selected_communities
@@ -194,11 +195,10 @@ async def overview(session: AsyncSession = Depends(get_session)):
     rows = list(await session.scalars(select(BotTarget).order_by(BotTarget.id)))
     clients = await bot_clients.client_views(session)
     client_names = {client["id"]: client["name"] for client in clients}
-    activity = {client_id: await get_setting(session, bot_clients.setting_key("bot_activity", client_id)) or {}
-                for client_id in {row.client_id for row in rows}}
+    activity = await bot_clients.client_settings(session, "bot_activity", {row.client_id for row in rows})
     return {"bridge": {"endpoint": bridge.get("endpoint", ""), "api_key_set": bool(bridge.get("api_key")), "tools_key_set": bool(bridge.get("tools_key"))},
             "targets": [{**target_view(t), "client_name": client_names.get(t.client_id, "旧直发通道"),
-                         "last_activity": activity[t.client_id].get(t.umo)} for t in rows],
+                         "last_activity": activity.get(t.client_id, {}).get(t.umo)} for t in rows],
             "clients": clients, "tools": bot.TOOLS, "channels": channel_options(),
             "activity": activity.get(bot_clients.LEGACY_CLIENT, {})}
 
@@ -346,14 +346,65 @@ async def deliveries(target_id: int | None = None, session: AsyncSession = Depen
              "status": r.status, "error": r.error, "attempts": r.attempts, "created_at": r.created_at} for r, name in rows]
 
 
-@router.post("/deliveries/{delivery_id}/retry")
-async def retry(delivery_id: int, session: AsyncSession = Depends(get_session)):
+@router.get("/delivery-report")
+async def delivery_report(
+    days: int = Query(7, ge=1, le=30),
+    state: Literal["unknown", "failed", "pending", "sending", "accepted", "cancelled", "confirmed"] | None = None,
+    target_id: int | None = Query(None, gt=0),
+    before_id: int | None = Query(None, gt=0),
+    limit: int = Query(30, ge=1, le=100),
+    session: AsyncSession = Depends(get_session),
+):
+    return await bot_diagnostics.delivery_report(
+        session, days=days, target_id=target_id, state=state, before_id=before_id, limit=limit,
+    )
+
+
+@router.get("/deliveries/{delivery_id}")
+async def delivery_detail(delivery_id: int, session: AsyncSession = Depends(get_session)):
     row = await session.get(BotDelivery, delivery_id)
-    if not row or row.status not in ("failed", "unknown"):
-        raise HTTPException(409, "仅失败或结果未知的记录可以重试")
-    row.status, row.attempts, row.receipt = "pending", 0, None
+    if not row:
+        raise HTTPException(404, "投递记录不存在")
+    target = await get_target(row.target_id, session)
+    return {"id": row.id, "body": row.body, "rendered_body": row.rendered_body, "error": row.error,
+            "updated_at": row.updated_at, "confirmed_at": row.confirmed_at, "status": row.status,
+            "retry_blocked": await bot_diagnostics.retry_blocked(session, row, target),
+            "sources": await bot_diagnostics.visible_delivery_sources(session, row)}
+
+
+class DeliveryCheck(BaseModel):
+    updated_at: datetime
+
+
+@router.post("/deliveries/{delivery_id}/confirm")
+async def confirm_delivery(delivery_id: int, body: DeliveryCheck, session: AsyncSession = Depends(get_session)):
+    """仅记录人工核对，不改变插件回执，不触发投递。"""
+    result = await session.execute(update(BotDelivery).where(
+        BotDelivery.id == delivery_id, BotDelivery.status == "unknown", BotDelivery.confirmed_at.is_(None),
+        BotDelivery.updated_at == to_naive_utc(body.updated_at),
+    ).values(confirmed_at=utcnow()))
+    if not result.rowcount:
+        raise HTTPException(409, "记录已更新，请刷新后核对")
     await session.commit()
-    await bot.deliver(session, await get_target(row.target_id, session), row, force=True)
+    return {"ok": True}
+
+
+@router.post("/deliveries/{delivery_id}/retry")
+async def retry(delivery_id: int, body: DeliveryCheck | None = None, session: AsyncSession = Depends(get_session)):
+    row = await session.get(BotDelivery, delivery_id, with_for_update=True, populate_existing=True)
+    if not row or (body and row.updated_at != to_naive_utc(body.updated_at)):
+        raise HTTPException(409, "记录已更新，请刷新后核对")
+    target = await get_target(row.target_id, session)
+    if reason := await bot_diagnostics.retry_blocked(session, row, target):
+        raise HTTPException(409, reason)
+    result = await session.execute(update(BotDelivery).where(
+        BotDelivery.id == delivery_id, BotDelivery.status == row.status, BotDelivery.confirmed_at.is_(None),
+        BotDelivery.updated_at == row.updated_at,
+    ).values(status="pending", attempts=0, receipt=None, error=None, claimed_at=None, updated_at=utcnow()))
+    if not result.rowcount:
+        raise HTTPException(409, "记录已更新，请刷新后核对")
+    await session.commit()
+    await bot.deliver(session, target, row, force=True)
     return {"status": row.status, "error": row.error}
 
 

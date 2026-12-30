@@ -89,6 +89,9 @@ async def test_split_daily_falls_back_to_complete_digest_when_window_is_too_shor
                                "min_push_interval_minutes": gap,
                                "quiet_start": 0, "quiet_end": 0})
     session.add(target)
+    session.add_all(RawContent(id=i, platform="kuro_cn", content_type="notice", external_id=f"morning-{i}",
+                               community="wuwa", published_at=due - timedelta(hours=1))
+                    for i in range(1, item_count + 1))
     await session.commit()
     items = [{"id": index, "title": f"活动公告{index}", "text": f"活动{index}开放领取奖励。",
               "community": "wuwa", "identity": "official", "platform": "kuro_cn",

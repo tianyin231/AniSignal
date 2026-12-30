@@ -218,6 +218,7 @@ async def test_daily_digest_carries_cover_and_claim_returns_images(client, sessi
         config=body.model_dump(exclude={'name', 'umo', 'enabled'}))
     row.created_at = utcnow().replace(hour=0, minute=0) - timedelta(days=1)
     session.add(row)
+    session.add_all(RawContent(id=i, platform="bilibili", content_type="dynamic", external_id=str(i)) for i in range(7, 10))
     await session.commit()
 
     async def fake_query(session, target, tool='digest', query='', now=None, collected_after=None, *, shared_copy=False, notification=None):
@@ -259,6 +260,7 @@ async def test_brief_detail_is_bound_to_original_delivery_and_target(client, ses
 
 async def test_claim_cancels_empty_dynamic_and_rebuilds_mixed_brief(client, session):
     row = await setup(session, updates_enabled=True, quiet_start=0, quiet_end=0, max_images=2)
+    session.add_all(RawContent(id=i, platform="bilibili", content_type="dynamic", external_id=str(i)) for i in (1, 2, 3))
     empty = {'id': 1, 'title': '空动态不应出现', 'summary': '虚有摘要', 'text': '',
              'platform': 'bilibili', 'content_type': 'dynamic', 'url': 'https://t.bilibili.com/1'}
     cancelled = await bot.create_delivery(session, row, 'updates', '旧空动态正文', 'empty-claim',
@@ -276,3 +278,109 @@ async def test_claim_cancels_empty_dynamic_and_rebuilds_mixed_brief(client, sess
     assert [item['id'] for item in claimed['brief']['items']] == [2, 3]
     await session.refresh(cancelled)
     assert cancelled.status == 'cancelled' and cancelled.attempts == 0
+
+
+async def test_delivery_report_exposes_boundaries_without_replaying_or_leaking(client, session, admin_headers):
+    from app.models import ContentReview, ContentVersion
+
+    now = utcnow()
+    target = await setup(session)
+    raw = RawContent(platform="rss", external_id="timing", content_type="article",
+                     published_at=now - timedelta(hours=4), collected_at=now - timedelta(hours=3))
+    hidden = RawContent(platform="rss", external_id="hidden", content_type="article", hidden=True)
+    session.add_all([raw, hidden])
+    await session.flush()
+    session.add(ContentVersion(raw_content_id=raw.id, version=1, title="公告"))
+    session.add(ContentVersion(raw_content_id=hidden.id, version=1, title="已撤回标题"))
+    session.add(ContentReview(raw_content_id=raw.id, model="test", updated_at=now))
+    pending = BotDelivery(target_id=target.id, dedupe_key="unknown", kind="updates", body="内容",
+                          status="unknown", receipt="private", attempts=1, created_at=now - timedelta(hours=1),
+                          updated_at=now - timedelta(minutes=55),
+                          brief={"items": [{"sources": [{"content_ids": [raw.id, raw.id, hidden.id],
+                                                         "text": "私有采集上下文"}]}]})
+    session.add_all([pending, BotDelivery(target_id=target.id, dedupe_key="accepted", kind="manual",
+                      body="成功明细", status="accepted", created_at=now - timedelta(days=3))])
+    await session.commit()
+    base = "/api/admin/bot"
+    url = f"{base}/delivery-report"
+    assert (await client.get(url)).status_code == 401
+    data = (await client.get(url, headers=admin_headers, params={"days": 7, "state": "unknown"})).json()
+    assert data["counts"] == {"accepted": 1, "unknown": 1}
+    assert [row["id"] for row in data["items"]] == [pending.id]
+    assert all(key not in data["items"][0] for key in ("receipt", "brief", "body"))
+    recent = (await client.get(url, headers=admin_headers, params={"days": 1, "target_id": target.id})).json()
+    assert recent["counts"] == {"unknown": 1}
+    one = f"{base}/deliveries/{pending.id}"
+    detail = await client.get(one, headers=admin_headers)
+    assert "private" not in detail.text and "私有采集上下文" not in detail.text and "已撤回标题" not in detail.text
+    sources = detail.json()["sources"]
+    assert len(sources) == 1 and sources[0]["id"] == raw.id and sources[0]["collected_at"]
+    assert sources[0]["reviewed_at"] is None  # 投递后重审，不应冒充当时的耗时。
+    stale = await client.post(f"{one}/confirm", headers=admin_headers, json={"updated_at": now.isoformat()})
+    assert stale.status_code == 409
+    confirmed = await client.post(f"{one}/confirm", headers=admin_headers, json={"updated_at": pending.updated_at.isoformat()})
+    assert confirmed.status_code == 200
+    assert (await client.post(f"{one}/retry", headers=admin_headers)).status_code == 409
+    await session.refresh(pending)
+    assert pending.status == "unknown" and pending.confirmed_at and pending.attempts == 1
+    assert (await client.get(url, headers=admin_headers)).json()["counts"] == {"accepted": 1, "confirmed": 1}
+    assert not (await client.get(f"{base}/companion", headers=admin_headers)).json()["counts"].get("unknown")
+
+
+async def test_delivery_retry_respects_expiry_and_records_claim_time(client, session, admin_headers):
+    target = await setup(session)
+    delivery = await bot.create_delivery(session, target, "manual", "正文", "manual-clock")
+    result = await client.post("/api/bot/outbox/claim", headers=HEADERS, json={})
+    assert result.json()["delivery"]["id"] == delivery.id
+    await session.refresh(delivery)
+    assert delivery.claimed_at and delivery.created_at <= delivery.claimed_at
+    delivery.status, delivery.kind = "unknown", "updates"
+    delivery.created_at = utcnow() - timedelta(hours=13)
+    await session.commit()
+    url = f"/api/admin/bot/deliveries/{delivery.id}"
+    assert (await client.get(url, headers=admin_headers)).json()["retry_blocked"]
+    assert (await client.post(f"{url}/retry", headers=admin_headers)).status_code == 409
+    await session.refresh(delivery)
+    assert delivery.status == "unknown" and delivery.attempts == 1
+
+
+async def test_client_views_batch_runtime_and_keep_user_scope(session, monkeypatch):
+    import json
+    from unittest.mock import AsyncMock
+
+    from app.models import BotClient, User
+    from app.services import bot_clients
+
+    owners = [User(email=f"client{i}@example.org", password_hash="test", is_verified=True) for i in range(2)]
+    session.add_all(owners)
+    await session.flush()
+    stamp = utcnow().replace(tzinfo=timezone.utc).isoformat()
+    for i, owner in enumerate(owners):
+        session.add(BotClient(id=f"watch{i}", user_id=owner.id, enabled=True, name=f"Watch{i}",
+                              token_hash="hidden", token_tail="tail"))
+        session.add(BotTarget(umo=f"test:GroupMessage:{i}", client_id=f"watch{i}", name="test"))
+    await set_setting(session, "bot_clients", {"legacy": {"name": "原接入"}, "watch1": {"name": "旧名称"}})
+    await set_setting(session, "bot_runtime_watch1", {"last_seen": stamp, "version": "db"})
+    await set_setting(session, "bot_runtime", {"last_seen": "broken"})
+    cache = AsyncMock()
+    async def mget(keys):
+        return [json.dumps({"last_seen": stamp, "version": "fresh"}).encode()
+                if key.endswith("watch0") else b"bad-json" for key in keys]
+    cache.mget.side_effect = mget
+    monkeypatch.setattr(bot_clients, "get_cache_redis", lambda: cache)
+    clients = await bot_clients.client_views(session)
+    cache.mget.assert_awaited_once()
+    assert len(clients) == 3
+    rows = {r["id"]: r for r in clients}
+    assert rows["watch0"]["version"] == "fresh" and rows["watch0"]["online"]
+    assert rows["watch1"]["version"] == "db" and rows["watch1"]["online"]
+    assert rows["watch1"]["name"] == "Watch1" and rows["watch1"]["target_count"] == 1
+    assert not rows["legacy"]["online"]
+    assert "hidden" not in str(rows)
+    assert await bot_clients.user_client_views(session, None) == []
+    mine = await bot_clients.user_client_views(session, owners[0].id)
+    assert len(mine) == 1 and "owner_id" not in mine[0] and mine[0]["id"] == "watch0"
+    assert len(cache.mget.await_args.args[0]) == 1
+    cache.mget.side_effect = OSError("temporary")
+    mine = await bot_clients.user_client_views(session, owners[1].id)
+    assert mine[0]["online"] and mine[0]["version"] == "db"

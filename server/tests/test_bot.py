@@ -50,6 +50,9 @@ async def test_admin_crud_and_tool_auth(client, session, admin_headers):
 
 async def test_daily_dedupe_retry_and_disabled(session, monkeypatch):
     row = await target(session)
+    session.add(RawContent(id=1, platform="kuro_cn", content_type="notice", external_id="daily"))
+    await session.commit()
+
     async def daily(*args, **kwargs):
         return {"text": "今日速报", "items": [{"id": 1, "title": "新版本公告", "text": "维护时间已公布。", "identity": "official"}]}
     monkeypatch.setattr(bot, "query_target", daily)
@@ -204,6 +207,7 @@ async def test_direct_delivery_cancels_empty_dynamic_snapshot(session, monkeypat
     row = await target(session, daily_enabled=False, updates_enabled=True)
     item = {'id': 1, 'platform': 'bilibili', 'content_type': 'dynamic', 'title': '活动公告',
             'text': '', 'summary': '有事件摘要也不能推送', 'url': 'https://t.bilibili.com/1'}
+    session.add(RawContent(id=1, platform="bilibili", content_type="dynamic", external_id="empty"))
     delivery = await bot.create_delivery(session, row, 'updates', '旧占位消息', 'empty-direct',
                                          brief=bot.single_item_brief(item))
     async def reject_send(*args):
