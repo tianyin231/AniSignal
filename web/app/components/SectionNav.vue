@@ -18,11 +18,21 @@ function revealActive() {
   const el = nav.value
   const active = el?.querySelector<HTMLElement>('[aria-current="page"]')
   if (!el || !active) return
-  const right = active.getBoundingClientRect().right - el.getBoundingClientRect().right
-  if (right > -36) el.scrollLeft += right + 36
+  const rail = el.getBoundingClientRect()
+  const tab = active.getBoundingClientRect()
+  if (tab.right > rail.right - 36) el.scrollLeft += tab.right - rail.right + 36
+  else if (tab.left < rail.left + 20) el.scrollLeft += tab.left - rail.left - 20
 }
-onMounted(revealActive)
-watch(scope, revealActive, { flush: 'post' })
+
+// 壁纸切换会改变导航内边距，屏幕旋转也会改变可视范围。
+let observer: ResizeObserver | undefined
+onMounted(() => {
+  observer = new ResizeObserver(revealActive)
+  if (nav.value) observer.observe(nav.value)
+  revealActive()
+})
+onBeforeUnmount(() => observer?.disconnect())
+watch([scope, () => route.path], revealActive, { flush: 'post' })
 
 const homeTo = computed(() => communityHomeTo(scope.value))
 const isTopic = computed(() => communityMeta(scope.value)?.domain === 'feed')
