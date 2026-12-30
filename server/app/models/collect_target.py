@@ -44,6 +44,7 @@ class CollectTarget(Base):
 
     # 来源健康："没抓到"必须可见，不能静默（设计文档 §16）
     last_success_at: Mapped[datetime | None] = mapped_column(DateTime)
+    last_change_at: Mapped[datetime | None] = mapped_column(DateTime)
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
     last_error: Mapped[str | None] = mapped_column(Text)
 

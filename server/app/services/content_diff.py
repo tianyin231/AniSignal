@@ -442,6 +442,10 @@ def collapse_substantive_versions(
         prev = kept[-1]
         if curr.signature == prev.signature:
             continue
+        if platform == "web_page":
+            # 已成功提取的网页即使只是移除一行再补回，也有独立的业务意义。
+            kept.append(curr)
+            continue
         if len(kept) == 1 and _is_backfill_transition(prev, curr, platform=platform):
             degraded_signatures.add(prev.signature)
             kept[0] = curr
@@ -734,7 +738,11 @@ async def load_version_inputs(
     unique_ids = list(dict.fromkeys(content_ids))
     if not unique_ids:
         return {}
-    rows = await session.execute(
+    return group_version_inputs(await session.execute(version_inputs_query(unique_ids)))
+
+
+def version_inputs_query(content_ids):
+    return (
         select(
             ContentVersion.raw_content_id,
             ContentVersion.version,
@@ -745,9 +753,12 @@ async def load_version_inputs(
             ContentVersion.normalized_json["media"].label("media_json"),
             ContentVersion.normalized_json["extra"]["truncated"].label("truncated_json"),
         )
-        .where(ContentVersion.raw_content_id.in_(unique_ids))
+        .where(ContentVersion.raw_content_id.in_(content_ids))
         .order_by(ContentVersion.raw_content_id.asc(), ContentVersion.version.asc())
     )
+
+
+def group_version_inputs(rows) -> dict[int, list[VersionInput]]:
     grouped: dict[int, list[VersionInput]] = defaultdict(list)
     for raw_id, version, parsed_at, parser_version, title, text, media_json, truncated_json in rows.all():
         decoded_media = _decode_json_field(media_json)

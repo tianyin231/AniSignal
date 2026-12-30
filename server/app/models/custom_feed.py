@@ -56,6 +56,9 @@ class CustomFeed(Base):
     interval_minutes: Mapped[int] = mapped_column(Integer, default=30)
     next_run_at: Mapped[datetime | None] = mapped_column(DateTime)
     last_collected_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # 单页监控按共享快照推进，筛选掉的变化也应作为下次比对的基线。
+    page_cursor: Mapped[str | None] = mapped_column(String(64))
+    rule_error: Mapped[str | None] = mapped_column(String(160))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -81,6 +84,8 @@ class CustomFeedItem(Base):
     author_name: Mapped[str | None] = mapped_column(String(64))
     view: Mapped[int] = mapped_column(Integer, default=0)
     published_at: Mapped[datetime | None] = mapped_column(DateTime)
+    notify_eligible: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
+    change_detail: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     collected_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 

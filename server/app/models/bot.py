@@ -43,6 +43,7 @@ class BotTarget(Base):
 class BotDelivery(Base):
     __tablename__ = "bot_deliveries"
     __table_args__ = (
+        Index("ix_bot_deliveries_created_at", "created_at"),
         Index("ix_bot_deliveries_status_updated", "status", "updated_at", "id"),
         Index("ix_bot_deliveries_target_status_kind_created", "target_id", "status", "kind", "created_at"),
         Index("ix_bot_deliveries_target_status_updated", "target_id", "status", "updated_at", "id"),
@@ -62,6 +63,9 @@ class BotDelivery(Base):
     attempts: Mapped[int] = mapped_column(default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # 记录最近一次真实领取。人工确认独立于插件回执，不能改写原始结果或推迟发送间隔。
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class BotReminder(Base):

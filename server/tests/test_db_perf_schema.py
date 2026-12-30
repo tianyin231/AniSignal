@@ -60,6 +60,13 @@ async def test_latest_version_id_synced_across_lifecycle(session):
     await session.flush()
     assert raw.latest_version_id == v2.id
 
+    v2.category = "chat"
+    await session.flush()
+    assert raw.latest_category == "chat"
+    v1.category = "official_announce"
+    await session.flush()
+    assert raw.latest_category == "chat"
+
     # 插入旧版本号不能回退 latest_version_id
     v0 = ContentVersion(raw_content_id=raw.id, version=0, title="标题 v0", text="正文 v0")
     session.add(v0)
@@ -70,6 +77,8 @@ async def test_latest_version_id_synced_across_lifecycle(session):
     await session.delete(v2)
     await session.flush()
     assert raw.latest_version_id == v1.id
+
+    assert raw.latest_category == "official_announce"
 
     # 删除全部版本后回退为 None
     await session.delete(v1)

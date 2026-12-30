@@ -18,9 +18,10 @@ from sqlalchemy import (
     select,
     update,
 )
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 from sqlalchemy.orm.attributes import set_committed_value
-from sqlalchemy.dialects.mysql import MEDIUMTEXT
+from sqlalchemy.dialects.mysql import MEDIUMTEXT, VARCHAR
 
 from app.clock import utcnow
 from app.models.base import Base, DEFAULT_COMMUNITY
@@ -33,6 +34,7 @@ class RawContent(Base):
     __table_args__ = (
         UniqueConstraint("platform", "external_id", name="uq_raw_content"),
         Index("ix_raw_contents_collected_at", "collected_at"),
+        Index("ix_raw_contents_feed_filter", "community", "hidden", "raw_only", "collected_at", "latest_category", "latest_version_id"),
         Index("ix_raw_contents_published_at", "published_at"),
         Index("ix_raw_contents_comm_hidden_pub", "community", "hidden", "published_at", "id"),
         Index("ix_raw_contents_hidden_pub", "hidden", "published_at", "id"),
@@ -64,11 +66,29 @@ class RawContent(Base):
     matched_keywords: Mapped[list] = mapped_column(JSON, default=list)
     # 内容审核下架：AI 判定违规/不相关自动置位，管理端可随时切换
     hidden: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 结构化资讯尚未审核时可在原文模式阅读，不能混入已审核内容。hidden 始终表示不可公开。
+    raw_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # None 交给自动审核。管理员的决定独立于当前可见性，不能被在途审核冲掉。
+    manual_hidden: Mapped[bool | None] = mapped_column(Boolean)
+    # 按正文 Diff 规则在写入版本时同步。历史版本始终为事实源。
+    revision_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    has_source_revision: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    last_revision_at: Mapped[datetime | None] = mapped_column(DateTime, index=True)
     # 官方内容实体抽取（日程/兑换码）完成时间；NULL = 待抽取
     extracted_at: Mapped[datetime | None] = mapped_column(DateTime)
     # 指向最新 ContentVersion.id 的冗余指针（不建反向外键，避免级联删除循环依赖）；
     # 由 ORM after_flush 事件自动同步，消除全表 MAX(version) GROUP BY 衍生表。
     latest_version_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
+    latest_category: Mapped[str | None] = mapped_column(String(32))
+
+    @hybrid_property
+    def visible(self) -> bool:
+        return not self.hidden and not self.raw_only
+
+    @visible.inplace.expression
+    @classmethod
+    def _visible_sql(cls):
+        return cls.hidden.is_(False) & cls.raw_only.is_(False)
 
     versions: Mapped[list["ContentVersion"]] = relationship(
         back_populates="raw_content",
@@ -97,6 +117,8 @@ class ContentVersion(Base):
     title: Mapped[str | None] = mapped_column(Text)
     text: Mapped[str | None] = mapped_column(Text().with_variant(MEDIUMTEXT(), "mysql"))
     normalized_json: Mapped[dict | None] = mapped_column(JSON)
+    # 首版原始响应在 raw_contents；后续变更的重放输入只供显式重解析读取。
+    source_json: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), deferred=True, deferred_raiseload=True)
     parser_version: Mapped[str] = mapped_column(String(16), default="1")
     # 规则分类结果（None = 未分类），随版本重算
     category: Mapped[str | None] = mapped_column(String(32))
@@ -338,6 +360,22 @@ class SubtitleCache(Base):
     fetched_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class ContentTopic(Base):
+    """当前版本的原生话题与解读标签去重索引，展示名仍取自原内容。"""
+
+    __tablename__ = "content_topics"
+    __table_args__ = (Index("ix_content_topics_raw", "raw_content_id"),)
+
+    # 输入最长 64 字符，Unicode casefold 最多扩展到三倍。精确匹配保留重音差别。
+    topic_key: Mapped[str] = mapped_column(
+        String(192).with_variant(VARCHAR(192, charset="utf8mb4", collation="utf8mb4_bin"), "mysql"),
+        primary_key=True,
+    )
+    raw_content_id: Mapped[int] = mapped_column(
+        ForeignKey("raw_contents.id", name="fk_content_topics_raw", ondelete="CASCADE"), primary_key=True,
+    )
+
+
 class ContentBrief(Base):
     """主题流 / 开源项目的 AI 结构化中文解读（可重算，绑定内容指纹与版本号）。"""
 
@@ -397,61 +435,44 @@ def _sync_snapshot_view_count(_mapper, _connection, target: MetricSnapshot) -> N
 
 @event.listens_for(Session, "after_flush")
 def _sync_raw_content_latest_version_id(session: Session, _flush_context) -> None:
-    """ContentVersion 写入或删除后，在同一事务内原子同步 raw_contents.latest_version_id。"""
-    new_raw_map = {obj.id: obj for obj in session.new if isinstance(obj, RawContent) and obj.id is not None}
-    deleted_raw_ids = {obj.id for obj in session.deleted if isinstance(obj, RawContent) and obj.id is not None}
-
-    added_by_raw: dict[int, tuple[int, int]] = {}
-    for obj in session.new:
-        if isinstance(obj, ContentVersion) and obj.raw_content_id is not None and obj.id is not None:
-            rid = obj.raw_content_id
-            if rid in deleted_raw_ids:
-                continue
-            rank = (int(obj.version or 0), int(obj.id))
-            prev = added_by_raw.get(rid)
-            if prev is None or rank > prev:
-                added_by_raw[rid] = rank
-
-    deleted_version_raw_ids = {
-        obj.raw_content_id
-        for obj in session.deleted
-        if isinstance(obj, ContentVersion)
-        and obj.raw_content_id is not None
-        and obj.raw_content_id not in deleted_raw_ids
+    """指针和分类始终取同一版本，翻页计数无需为每条候选回表读取正文。"""
+    changed = {
+        item.raw_content_id for objects in (session.new, session.deleted, session.dirty)
+        for item in objects if isinstance(item, ContentVersion) and item.raw_content_id is not None
     }
-
-    if not added_by_raw and not deleted_version_raw_ids:
+    if not changed:
         return
-
+    changed.difference_update(item.id for item in session.deleted if isinstance(item, RawContent))
+    new_raw = {r.id: r for r in session.new if isinstance(r, RawContent)}
+    inserted = {
+        v.raw_content_id: v for v in session.new if isinstance(v, ContentVersion)
+    }
     conn = session.connection()
-    raw_table = RawContent.__table__
-    cv_table = ContentVersion.__table__
-
-    # 同批新建的 RawContent 直接写入本批最高版本 id，避免多余子查询。
-    direct_updates: dict[int, int] = {}
-    recompute_raw_ids: set[int] = set(deleted_version_raw_ids)
-    for rid, (_ver, vid) in added_by_raw.items():
-        if rid in new_raw_map and rid not in deleted_version_raw_ids:
-            direct_updates[rid] = vid
-        else:
-            recompute_raw_ids.add(rid)
-
-    updated_values: dict[int, int | None] = {}
-    for rid, vid in direct_updates.items():
-        conn.execute(update(raw_table).where(raw_table.c.id == rid).values(latest_version_id=vid))
-        updated_values[rid] = vid
-
-    for rid in recompute_raw_ids:
-        latest_id = conn.execute(
-            select(cv_table.c.id)
-            .where(cv_table.c.raw_content_id == rid)
-            .order_by(cv_table.c.version.desc(), cv_table.c.id.desc())
-            .limit(1)
-        ).scalar()
-        conn.execute(update(raw_table).where(raw_table.c.id == rid).values(latest_version_id=latest_id))
-        updated_values[rid] = latest_id
-
-    for rid, latest_id in updated_values.items():
-        obj = new_raw_map.get(rid) or session.identity_map.get((RawContent, (rid,), None))
+    for rid in sorted(changed):
+        vid, category = _write_latest_version(conn, rid, inserted.get(rid))
+        obj = new_raw.get(rid) or session.identity_map.get((RawContent, (rid,), None))
         if obj is not None:
-            set_committed_value(obj, "latest_version_id", latest_id)
+            set_committed_value(obj, "latest_version_id", vid)
+            set_committed_value(obj, "latest_category", category)
+
+
+def _write_latest_version(conn, rid: int, inserted: ContentVersion | None):
+    raw, versions = RawContent.__table__, ContentVersion.__table__
+    write = update(raw).where(raw.c.id == rid).values(last_seen_at=raw.c.last_seen_at)
+    by_content = versions.c.raw_content_id == rid
+    if inserted is not None:
+        # 正常追加时 ID 和分类已知。用同一条 UPDATE 确认没有更高版本，兼容乱序回填。
+        newer = select(versions.c.id).where(by_content, versions.c.version > inserted.version).exists()
+        result = conn.execute(write.where(~newer).values(
+            latest_version_id=inserted.id, latest_category=inserted.category,
+        ))
+        if result.rowcount == 1:
+            return inserted.id, inserted.category
+
+    latest = conn.execute(
+        select(versions.c.id, versions.c.category).where(by_content)
+        .order_by(versions.c.version.desc(), versions.c.id.desc()).limit(1)
+    ).first()
+    vid, category = latest or (None, None)
+    conn.execute(write.values(latest_version_id=vid, latest_category=category))
+    return vid, category

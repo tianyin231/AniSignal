@@ -262,7 +262,13 @@ class CollectTargetOut(BaseModel):
         return v or []
     last_run_at: datetime | None
     last_success_at: datetime | None
+    last_change_at: datetime | None = None
     total_items_new: int | None = None
+    weekly_runs: int = 0
+    weekly_fetched: int | None = None
+    weekly_new: int = 0
+    weekly_updated: int | None = None
+    weekly_unchanged: bool = False
     product_monitor: bool = False
     weekly_filtered_all: int | None = None
     weekly_slow_seconds: int | None = None
@@ -311,6 +317,8 @@ class ContentItemOut(BaseModel):
     version: int | None = None
     latest_metrics: dict | None = None
     hidden: bool = False
+    manual_hidden: bool | None = None
+    raw_only: bool = False
     tier: str = "none"
     matched_keywords: list[str] = []
     review: dict | None = None
@@ -363,6 +371,7 @@ class PublicContentItem(BaseModel):
 
 class ContentFeedStatus(BaseModel):
     automatic: bool
+    checked_at: datetime | None = None
     updated_at: datetime | None
     stale: bool = False
 
@@ -492,8 +501,16 @@ class PublicSource(BaseModel):
     target_type: str
     enabled: bool
     last_success_at: datetime | None
+    last_change_at: datetime | None = None
     consecutive_failures: int
     community: str = _DEFAULT_COMMUNITY
+
+
+class PublicSourceHealth(BaseModel):
+    enabled_total: int
+    total: int
+    failed: int
+    pending: int
 
 
 class PublicSourceList(BaseModel):
@@ -943,6 +960,14 @@ class EventUpdate(BaseModel):
     confidence: str | None = Field(default=None, pattern="^(high|medium|low)$")
     status_label: str | None = Field(default=None, max_length=64)
     is_active: bool | None = None
+
+    @field_validator("title", "category", "confidence", "importance", "is_active")
+    @classmethod
+    def require_supplied_event_fields(cls, value):
+        # PATCH 语义。可以省略必填列，但显式置空会违反数据库约束。
+        if value is None or (isinstance(value, str) and not value.strip()):
+            raise ValueError("该字段不能为空")
+        return value
 
 
 class EventMergeRequest(BaseModel):

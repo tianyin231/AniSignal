@@ -5,6 +5,7 @@ from app.models.collect_target import CollectTarget
 from app.models.content import (
     AiUsage,
     ContentBrief,
+    ContentTopic,
     ContentMatch,
     ContentReview,
     ContentSchedule,
@@ -36,7 +37,7 @@ from app.models.product_candidate import MerchScan, ProductCandidate
 from app.models.run import CollectRun
 from app.models.setting import SiteSetting
 from app.models.source import Source
-from app.models.statistics import CollectionDailyStat, ContentDailyStat
+from app.models.statistics import AiDailyStat, CollectionDailyStat, ContentDailyStat
 from app.models.steam import SteamAppSnapshot
 from app.models.git_trending import GitTrendingEdition
 from app.models.intent import UserIntent, UserIntentMatch
@@ -68,6 +69,7 @@ __all__ = [
     "Source",
     "ContentDailyStat",
     "CollectionDailyStat",
+    "AiDailyStat",
     "SteamAppSnapshot",
     "GitTrendingEdition",
     "PeriodicReport",
@@ -79,6 +81,7 @@ __all__ = [
     "RedeemCode",
     "ContentTranslation",
     "ContentBrief",
+    "ContentTopic",
     "SubtitleCache",
     "AiUsage",
     "ContentMatch",
