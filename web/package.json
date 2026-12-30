@@ -28,6 +28,9 @@
     "typescript": "^5.9.2"
   },
   "overrides": {
+    "@vercel/nft": {
+      "@mapbox/node-pre-gyp": "https://codeload.github.com/mapbox/node-pre-gyp/tar.gz/3134dbcf11ad8e0b1cee751694ee45d275544237"
+    },
     "readdir-glob": {
       "minimatch": "^11.0.9"
     }

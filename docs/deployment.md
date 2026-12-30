@@ -93,7 +93,7 @@ docker compose logs --tail=80 api web collector
 
 ## 5. 国内网络与代理排障
 
-1. **构建阶段 npm 镜像源**：`Dockerfile` 默认使用官方源（`--replace-registry-host=always`）。国内机器构建缓慢时可传入构建参数：
+1. **构建阶段 npm 镜像源**：`Dockerfile` 默认把锁文件中的 npm 镜像地址切换到官方源。前端构建工具还需从 `codeload.github.com` 下载 [node-pre-gyp v3.0.0](https://github.com/mapbox/node-pre-gyp/releases/tag/v3.0.0) 的源码包。该包按提交和 SHA-512 锁定，支持 tar 8。使用预构建镜像部署无需访问它。国内机器构建缓慢时可传入构建参数：
    ```bash
    docker compose build --build-arg NPM_REGISTRY=https://registry.npmmirror.com
    docker compose up -d

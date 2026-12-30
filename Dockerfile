@@ -6,7 +6,7 @@ FROM --platform=$BUILDPLATFORM node:22-slim AS webbuild
 ARG NPM_REGISTRY=https://registry.npmjs.org
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
-RUN npm ci --replace-registry-host=always --registry=${NPM_REGISTRY}
+RUN npm ci --replace-registry-host=registry.npmmirror.com --registry=${NPM_REGISTRY}
 COPY web/ ./
 RUN npm run build
 
