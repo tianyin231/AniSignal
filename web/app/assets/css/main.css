@@ -565,9 +565,24 @@ html.dark[data-wallpaper] {
 .wallpaper-veil {
   background: var(--sd-wall-veil);
 }
+.sd-wallpaper-fade-enter-active,
+.sd-wallpaper-fade-leave-active {
+  transition: opacity 0.35s ease;
+}
+.sd-wallpaper-fade-enter-from,
+.sd-wallpaper-fade-leave-to {
+  opacity: 0;
+}
 html[data-wallpaper] :is(.panel, .glass, .wall-surface, .sd-hero) {
   -webkit-backdrop-filter: blur(20px) saturate(1.1);
   backdrop-filter: blur(20px) saturate(1.1);
+}
+@media (max-width: 767px) {
+  /* 移动端长列表滚动降低高斯模糊半径，减轻合成层掉帧与耗电 */
+  html[data-wallpaper] :is(.panel, .glass, .wall-surface, .sd-hero) {
+    -webkit-backdrop-filter: blur(12px) saturate(1.08);
+    backdrop-filter: blur(12px) saturate(1.08);
+  }
 }
 html[data-wallpaper] :is(.panel, .sd-hero) {
   background: var(--sd-wall-card);

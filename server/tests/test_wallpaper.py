@@ -15,6 +15,10 @@ from app.services.wallpaper_art import landscape
 def source(monkeypatch):
     pool = wallpaper._Wallpapers()
     monkeypatch.setattr(wallpaper, "_source", pool)
+    monkeypatch.setattr(wallpaper, "_mobile_source", None)
+    monkeypatch.setattr(wallpaper, "DEFAULT_WALLPAPER_ORIGINS", (wallpaper.WALLPAPER_API,))
+    wallpaper._failed_origins.clear()
+    wallpaper._download_hits.clear()
     return pool
 
 
@@ -208,3 +212,67 @@ async def test_wallpaper_download_rejects_unsupported_responses(client, monkeypa
     _, visited = origin(respond)
     reply = await client.get("/api/wallpaper/download", params={"url": url})
     assert reply.status_code == 502 and 1 <= len(visited) <= 5
+
+
+async def test_wallpaper_failover_across_multiple_origins_and_local_mode(client, monkeypatch, origin):
+    primary = "https://one.example/pc"
+    backup = "https://two.example/pc"
+    img = "https://cdn.two.example/pic.webp"
+    pool = wallpaper._Wallpapers(origins=(primary, backup))
+    monkeypatch.setattr(wallpaper, "_source", pool)
+    wallpaper._failed_origins.clear()
+    wallpaper._download_hits.clear()
+
+    def respond(req):
+        if str(req.url) == primary:
+            return httpx.Response(522)
+        if str(req.url) == backup:
+            return httpx.Response(302, headers={"location": img})
+        return httpx.Response(200, headers={"content-type": "image/webp"}, content=b"x" * (wallpaper._PREFLIGHT_BYTES + 4096))
+
+    _, visited = origin(respond)
+    res = await client.get("/api/wallpaper", params={"theme": "light"})
+    await pool.pending
+    body = res.json()
+    assert body["url"] == img
+    # 浅色主题的站内回退图应来自 50..99 日景编号
+    key = int(body["fallback_url"].rsplit("/", 1)[-1].removesuffix(".svg"))
+    assert 50 <= key <= 99
+    assert primary in visited and backup in visited
+
+    # 使用带 HMAC 签名的 download_url，即使清空内存白名单（模拟容器重启）仍可流式下载大图
+    pool.issued.clear()
+    dl = await client.get(body["download_url"])
+    assert dl.status_code == 200
+    assert len(dl.content) == wallpaper._PREFLIGHT_BYTES + 4096
+
+    # local_only=1 直接返回站内风景图不访问外网
+    before = len(visited)
+    local_res = await client.get("/api/wallpaper", params={"theme": "dark", "local_only": "1", "exclude": "/api/wallpaper/local/0.svg"})
+    assert local_res.status_code == 200
+    local_key = int(local_res.json()["url"].rsplit("/", 1)[-1].removesuffix(".svg"))
+    assert 0 <= local_key <= 49 and len(visited) == before
+
+
+async def test_wallpaper_fresh_swap_and_download_rate_limit(client, monkeypatch, source, origin):
+    urls = iter(["https://cdn.example/1.webp", "https://cdn.example/2.webp", "https://cdn.example/3.webp"])
+
+    def respond(req):
+        if str(req.url) == wallpaper.WALLPAPER_API:
+            return httpx.Response(302, headers={"location": next(urls)})
+        return httpx.Response(200, headers={"content-type": "image/webp"}, content=b"img")
+
+    origin(respond)
+    first = (await client.get("/api/wallpaper")).json()["url"]
+    await source.pending
+    # 常规请求在 _MIN_INTERVAL 内复用，fresh=1 立即换一张
+    assert (await client.get("/api/wallpaper")).json()["url"] == first
+    second = (await client.get("/api/wallpaper", params={"fresh": "1", "exclude": first})).json()["url"]
+    await source.pending
+    assert second != first
+
+    # 超过单 IP 限流返回 429
+    monkeypatch.setattr(wallpaper, "_DOWNLOAD_RATE_LIMIT", 2)
+    assert (await client.get("/api/wallpaper/download", params={"url": second})).status_code == 200
+    assert (await client.get("/api/wallpaper/download", params={"url": second})).status_code == 200
+    assert (await client.get("/api/wallpaper/download", params={"url": second})).status_code == 429

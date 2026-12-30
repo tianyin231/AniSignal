@@ -104,6 +104,13 @@ docker compose logs --tail=80 api web collector
    ```
    然后执行 `docker compose up -d` 重建容器即可。
 3. **采集出口代理池**：若部分境外信源（YouTube / X / 海外 RSS）需要走 HTTP/SOCKS 代理，可在后台 `/admin/proxies` 按平台配置代理池，无需重启容器。
+4. **自定义随机壁纸源**：默认按序自动切换多个公开 HTTPS 302 壁纸源并在故障时降级到站内风景图。如需接入自建图源或完全关闭外链壁纸，可在 `.env` 配置：
+   ```dotenv
+   # 逗号分隔多个公开 HTTPS 302 图源；填 local 则仅使用站内生成的日/夜风景壁纸
+   ANISIGNAL_WALLPAPER_URLS=https://your-cdn.example/random
+   # 可选：为手机竖屏单独配置竖图源
+   ANISIGNAL_WALLPAPER_MOBILE_URLS=https://your-cdn.example/mobile
+   ```
 
 ---
 

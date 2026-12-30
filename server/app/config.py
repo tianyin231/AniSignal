@@ -60,6 +60,26 @@ class Settings(BaseSettings):
     xiaoheihe_bridge_url: str = ""
     xiaoheihe_bridge_token: str = ""
 
+    # 随机壁纸源（逗号分隔公开 HTTPS 302 图源，按序故障切换；留空沿用内置默认多源，填 local/off 仅用站内风景图）
+    wallpaper_urls: str = ""
+    wallpaper_mobile_urls: str = ""
+
+    @property
+    def resolved_wallpaper_urls(self) -> tuple[str, ...] | None:
+        raw = self.wallpaper_urls.strip()
+        if not raw:
+            return None
+        if raw.lower() in {"local", "none", "off", "false", "0"}:
+            return ()
+        return tuple(item.strip() for item in raw.split(",") if item.strip())
+
+    @property
+    def resolved_wallpaper_mobile_urls(self) -> tuple[str, ...]:
+        raw = self.wallpaper_mobile_urls.strip()
+        if not raw or raw.lower() in {"local", "none", "off", "false", "0"}:
+            return ()
+        return tuple(item.strip() for item in raw.split(",") if item.strip())
+
     # 允许的跨域来源（逗号分隔；web 部署地址变化时在此追加）
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
