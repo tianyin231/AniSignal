@@ -1,4 +1,4 @@
-"""由 CI 在临时 MySQL 完成迁移后单独运行，覆盖 SQLite 无法模拟的行锁和一致性读。"""
+"""由 CI 在临时 MySQL 完成迁移后单独运行，覆盖 SQLite 无法模拟的全文索引、行锁和一致性读。"""
 
 import asyncio
 from uuid import uuid4
@@ -20,11 +20,69 @@ async def _collect(rows):
         return result
 
 
-async def test_concurrent_targets_preserve_keywords_and_versions(monkeypatch):
+def _ci_url():
     url = engine.url
     if url.get_backend_name() != "mysql" or url.host != "127.0.0.1" or url.database != "anisignal_ci":
         raise RuntimeError("仅允许在本机临时 MySQL anisignal_ci 测试库执行")
+    return url
 
+
+def test_0079_recovers_ngram_after_interruption():
+    import runpy
+    from pathlib import Path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine, event, inspect
+
+    upgrade = runpy.run_path(str(Path(__file__).parents[1] / "alembic/versions/0079_revision_input.py"))["upgrade"]
+    database = f"anisignal_ci_0079_{uuid4().hex}"
+    sync = create_engine(_ci_url().set(drivername="mysql+pymysql"))
+
+    class Interrupted(Exception):
+        pass
+
+    def interrupt(_conn, _cursor, statement, *_):
+        if statement.startswith("ALTER TABLE"):
+            raise Interrupted
+
+    try:
+        with sync.connect() as conn:
+            run = conn.exec_driver_sql
+            run(f"CREATE DATABASE {database} CHARACTER SET utf8mb4")
+            try:
+                run(f"USE {database}")
+                run("CREATE TABLE content_versions (id INT PRIMARY KEY, title TEXT, text MEDIUMTEXT, "
+                    "FULLTEXT INDEX ft_content_versions_title_text (title, text) WITH PARSER ngram) ENGINE=InnoDB")
+                run("INSERT INTO content_versions VALUES (1, '网页监测', '采集记录')")
+                conn.commit()
+                with Operations.context(MigrationContext.configure(conn)):
+                    event.listen(conn, "after_cursor_execute", interrupt)
+                    try:
+                        upgrade()
+                    except Interrupted:
+                        pass
+                    else:
+                        raise AssertionError("首次 ALTER TABLE 后应模拟中断")
+                    finally:
+                        event.remove(conn, "after_cursor_execute", interrupt)
+                    assert not inspect(conn).get_indexes("content_versions")
+                    assert "source_json" not in {col["name"] for col in inspect(conn).get_columns("content_versions")}
+                    upgrade()
+                    upgrade()
+                assert run("SELECT id, source_json FROM content_versions WHERE "
+                           "MATCH(title,text) AGAINST ('网页' IN BOOLEAN MODE)").all() == [(1, None)]
+                index, = inspect(conn).get_indexes("content_versions")
+                assert index["dialect_options"]["mysql_with_parser"] == "ngram"
+                assert index["name"] == "ft_content_versions_title_text"
+            finally:
+                run(f"DROP DATABASE {database}")
+    finally:
+        sync.dispose()
+
+
+async def test_concurrent_targets_preserve_keywords_and_versions(monkeypatch):
+    _ci_url()
     prefix = uuid4().hex[:12]
     keys = [f"{prefix}-{i}" for i in range(3)]
     rows = [
