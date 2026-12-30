@@ -187,7 +187,7 @@ export function mountProductExperience(root: HTMLElement): () => void {
       filterResults(true)
     })
   })
-  keyword.addEventListener('input', filterResults, { signal })
+  keyword.addEventListener('input', () => filterResults(), { signal })
   get<HTMLButtonElement>('[data-clear-keyword]').addEventListener('click', () => { keyword.value = ''; filterResults(); keyword.focus() }, { signal })
   presets.forEach(button => button.addEventListener('click', () => { keyword.value = button.dataset.keyword || ''; filterResults(true) }, { signal }))
   filterResults()

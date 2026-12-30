@@ -164,7 +164,7 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
 
   return {
     aria: { enabled: true, description: `${app.name} 近 ${rangeLabel.value} Steam 在线人数趋势` },
-    color: [accent],
+    color: accent ? [accent] : undefined,
     tooltip: {
       trigger: 'axis',
       confine: true,
@@ -331,7 +331,7 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
             <StatisticsChart
               :option="buildChartOption(app)"
               height="9.5rem"
-              :aria-label="`${app.name} 近 ${rangeLabel} Steam 在线人数趋势`"
+              :ariaLabel="`${app.name} 近 ${rangeLabel} Steam 在线人数趋势`"
             />
           </div>
 
@@ -431,7 +431,7 @@ function buildChartOption(app: SteamPulseApp): EChartsCoreOption {
           <StatisticsChart
             :option="buildChartOption(activeApp)"
             height="16rem"
-            :aria-label="`${activeApp.name} 近 ${rangeLabel} Steam 在线人数趋势`"
+            :ariaLabel="`${activeApp.name} 近 ${rangeLabel} Steam 在线人数趋势`"
           />
         </div>
         <p v-else class="py-10 text-center text-sm text-muted">

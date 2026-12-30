@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ChevronDown, RefreshCw } from 'lucide-vue-next'
 import { communityHomeTo, communityMeta } from '~/composables/useGameSection'
-import type { ApiEventBrief, ApiEventList, PublicContentList, PublicContentItem, CalendarDto, CodesDto, HomeChanges, PublicSource } from '~/composables/usePublicApi'
+import type { ApiEventBrief, ApiEventList, PublicContentList, PublicContentItem, CalendarDto, CodesDto, HomeChanges, PublicSourceHealth } from '~/composables/usePublicApi'
 import { toRawItem, utcTimestamp } from '~/utils/public-utils'
 import { ongoingActivities, upNextItems } from '~/utils/schedule'
 
@@ -145,15 +145,7 @@ const pulseRequest = useLazyAsyncData(
 )
 const sourcesRequest = useLazyAsyncData(
   () => `home-sources-${homeCommunity.value}`,
-  async (_app, { signal }) => {
-    const res = await api<{ items: PublicSource[] }>('/api/sources', { query: { community: homeCommunity.value }, signal })
-    // 首页只统计启用中的来源健康度
-    return {
-      items: res.items
-        .filter(s => s.enabled && s.target_type !== 'keyword_search')
-        .map(({ name, community, platform, target_type, enabled, consecutive_failures }) => ({ name, community, platform, target_type, enabled, consecutive_failures })),
-    }
-  },
+  (_app, { signal }) => api<PublicSourceHealth>('/api/sources/health', { query: { community: homeCommunity.value }, signal }),
   { watch: [homeCommunity] },
 )
 
@@ -215,8 +207,6 @@ const feedTotal = computed(() => feedData.value?.total ?? 0)
 const newCount = computed(() => pulseData.value?.total ?? null)
 const ongoingCount = computed(() => ongoingActivities(calendarData.value?.ongoing ?? [], referenceTime.value).length)
 const upcomingCount = computed(() => upNextItems(calendarData.value, codesData.value?.items, referenceTime.value, 99).length)
-const enabledSources = computed(() => (sourcesData.value?.items ?? []).filter(s => s.enabled))
-const sourcesOk = computed(() => enabledSources.value.filter(s => s.consecutive_failures === 0).length)
 // 频道头图优先取精选 4 卡之外的官方封面，避免与下方首排精选直接撞图
 const heroCover = computed(() => {
   const items = featuredHighlights.value
@@ -383,8 +373,7 @@ onBeforeUnmount(() => {
         :now="referenceTime"
         :new-count="newCount"
         :ongoing="ongoingCount"
-        :sources-ok="sourcesOk"
-        :sources-total="enabledSources.length"
+        :sources="sourcesData"
       />
     </Transition>
 
@@ -431,7 +420,7 @@ onBeforeUnmount(() => {
             再看 {{ feedItems.length - PHONE_ROWS }} 条<ChevronDown :size="17" aria-hidden="true" />
           </button>
           <div v-if="!feedItems.length" class="col-span-full px-4 py-16 text-center text-sm text-muted">
-            <template v-if="!enabledSources.length && sourcesRequest.status.value !== 'pending'">
+            <template v-if="sourcesData?.enabled_total === 0 && sourcesRequest.status.value === 'success'">
               <p>当前尚未启用采集信源。</p>
               <NuxtLink to="/admin/targets" class="mt-2 inline-block font-medium text-brand-ink hover:underline">
                 前往管理后台添加信源或一键导入预设 →

@@ -32,7 +32,13 @@ export interface CollectTarget {
   next_run_at: string | null
   last_run_at: string | null
   last_success_at: string | null
+  last_change_at?: string | null
   total_items_new: number | null
+  weekly_runs?: number
+  weekly_fetched?: number | null
+  weekly_new?: number
+  weekly_updated?: number | null
+  weekly_unchanged?: boolean
   product_monitor?: boolean
   weekly_filtered_all?: number | null
   weekly_slow_seconds?: number | null
@@ -118,6 +124,8 @@ export interface ContentItem {
   version: number | null
   latest_metrics: Record<string, number> | null
   hidden: boolean
+  manual_hidden?: boolean | null
+  raw_only?: boolean
   tier: 'core' | 'general' | 'none'
   matched_keywords: string[]
   review: {

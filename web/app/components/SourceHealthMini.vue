@@ -12,6 +12,7 @@ interface SimpleSource {
   target_type?: string
   enabled?: boolean
   last_success_at: string | null
+  last_change_at?: string | null
   consecutive_failures: number
 }
 
@@ -40,7 +41,7 @@ const shown = computed(() => {
   const list = props.sources ?? (data.value?.items ?? []).filter(s => s.enabled)
   return list.filter(s => s.target_type !== 'keyword_search').slice(0, props.limit).map(s => ({
     ...s,
-    ok: s.consecutive_failures === 0,
+    state: s.consecutive_failures ? 'bg-warn' : s.last_success_at ? 'bg-ok' : 'bg-faint',
   }))
 })
 </script>
@@ -53,12 +54,14 @@ const shown = computed(() => {
       <span v-else class="num text-[13px] text-faint">{{ shown.length }} 源</span>
     </div>
     <ul class="mt-3 space-y-2">
-      <li v-for="s in shown" :key="`${s.platform || ''}-${s.name}`" class="flex items-center justify-between gap-2 text-[13px]">
+      <li v-for="(s, index) in shown" :key="`${s.platform || ''}-${s.name}-${index}`" class="flex items-center justify-between gap-2 text-[13px]">
         <span class="flex min-w-0 items-center gap-2">
-          <span class="size-1.5 shrink-0 rounded-full" :class="s.ok ? 'bg-ok' : 'bg-warn'" aria-hidden="true" />
+          <span class="size-1.5 shrink-0 rounded-full" :class="s.state" aria-hidden="true" />
           <span class="truncate text-ink-2">{{ s.name }}</span>
         </span>
-        <span class="mono shrink-0 text-xs text-faint">{{ s.last_success_at ? fmtTime(s.last_success_at).slice(5, 16) : '待同步' }}</span>
+        <span class="mono shrink-0 text-xs" :class="s.consecutive_failures ? 'text-warn' : 'text-faint'" :title="s.last_change_at ? `最近变化 ${fmtTime(s.last_change_at)}` : undefined">
+          {{ s.consecutive_failures ? `失败 ${s.consecutive_failures} 次` : s.last_success_at ? fmtTime(s.last_success_at).slice(5, 16) : '待采集' }}
+        </span>
       </li>
     </ul>
   </section>

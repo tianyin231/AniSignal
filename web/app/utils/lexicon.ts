@@ -275,6 +275,23 @@ export const CUSTOM_KIND_LABELS: Record<string, string> = {
 }
 
 /** 将网页解析引擎内部标识映射为用户可读语义 */
+export const BOT_DELIVERY_KINDS: Record<string, string> = {
+  daily: '每日早报', updates: '重要动态', critical: '关键动态', revisions: '官方修订', intent: '语义意图',
+  manual: '手动发送', reminder: '定时提醒', calendar: '日历提醒', chat_push: '群聊主动推送',
+}
+export const BOT_DELIVERY_STATES = {
+  unknown: '待核对', failed: '发送失败', pending: '待发送', sending: '发送中',
+  accepted: '已接收', cancelled: '已取消', confirmed: '人工确认',
+} as const
+export type BotDeliveryState = keyof typeof BOT_DELIVERY_STATES
+
+export const PAGE_ALERT_LABELS = {
+  any: '所有变更',
+  appears: '关键词出现',
+  disappears: '关键词消失',
+} as const
+export type PageAlertWhen = keyof typeof PAGE_ALERT_LABELS
+
 export function webExtractorLabel(extractor: string): string {
   const key = (extractor || '').toLowerCase()
   if (key.includes('selector') || key.includes('xpath') || key.includes('css')) return '指定区域'
@@ -465,4 +482,41 @@ export function newsChannelCopy(community: string, fallbackLabel = '资讯'): Ne
     sourcesIntro: 'RSS 与多平台采集共同提供资料，每篇报道保留原文链接。',
     defaultTopics: [],
   }
+}
+
+
+export const AI_TASK_LABELS: Record<string, string> = {
+  review_content: '内容初审',
+  intent_filter: '语义意图过滤',
+  brief_content: '内容解读',
+  periodic_report: '周期报告',
+  summarize_event: '事件摘要',
+  translate_content: '内容翻译',
+  assess_product: '商品履约判断',
+  discover_products: '周边自动发现',
+  product_images: '周边图片匹配',
+  extract_entities: '日程 / 官方码抽取',
+  extract_community_codes: '社区前瞻码抽取',
+  match_official_content: '跨平台语义匹配',
+  bot_brief: 'Bot 简报整理',
+  bot_news_dedupe: 'Bot 资讯去重',
+  test: '连通测试',
+  news_group: '资讯事件归组',
+  news_score: '资讯价值评分',
+}
+
+const AI_CALL_STATUS: Record<string, { label: string, tone: string }> = {
+  ok: { label: '成功', tone: 'bg-brand-soft text-brand-ink' },
+  pending: { label: '处理中', tone: 'bg-chip text-muted' },
+  deferred: { label: '已暂缓', tone: 'bg-chip text-muted' },
+  partial: { label: '部分通过', tone: 'bg-warn/10 text-warn' },
+  fallback: { label: '校验回退', tone: 'bg-warn/10 text-warn' },
+  unknown: { label: '结果待核对', tone: 'bg-warn/10 text-warn' },
+  invalid: { label: '校验未通过', tone: 'bg-hot/10 text-hot' },
+  failed: { label: '失败', tone: 'bg-hot/10 text-hot' },
+  error: { label: '失败', tone: 'bg-hot/10 text-hot' },
+}
+
+export function aiCallStatus(status: string) {
+  return AI_CALL_STATUS[status] ?? { label: '状态未知', tone: 'bg-chip text-muted' }
 }

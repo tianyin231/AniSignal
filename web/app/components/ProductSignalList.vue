@@ -23,7 +23,7 @@ interface SignalGroup {
 // 同一条内容可能同时是开箱与质量反馈：按内容合并成一个条目、轴徽章并排，
 // 不再同标题同链接出现两张卡。摘要里的 HTML 实体一并还原。
 const groups = computed<SignalGroup[]>(() => {
-  const buckets = new Map<string, ApiProductSignal[]>()
+  const buckets = new Map<string, [ApiProductSignal, ...ApiProductSignal[]]>()
   for (const item of props.items) {
     const key = item.content_id ? `c${item.content_id}` : `s${item.id}`
     const bucket = buckets.get(key)

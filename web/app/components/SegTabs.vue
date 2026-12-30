@@ -10,7 +10,7 @@ import { SPRING_PILL } from '~/utils/motion'
  */
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{
-  options: { key: T, label: string, icon?: Component, class?: string }[]
+  options: readonly { key: T, label: string, icon?: Component, class?: string }[]
   label: string
   /** 手机端撑满整行，每项等宽 */
   block?: boolean

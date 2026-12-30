@@ -1,6 +1,7 @@
 /** 公开站共享工具：平台→区域、类目元数据、API→UI 适配 */
 
 import { fmtTime } from '~/utils/admin-types'
+import { COLUMN_TOPICS } from '~/utils/lexicon'
 import { cleanPlatformText, cleanPlatformTitle } from '~/utils/text'
 import { type Identity, type Platform, type RawItem, type Region, type AppEvent, type SourceRef } from '~/utils/data'
 import type { ApiEvent, ApiProduct, PublicContentItem } from '~/composables/usePublicApi'
@@ -16,6 +17,7 @@ export const regionOf = (platform: string): Region =>
 export const categoryMeta: Record<string, { label: string }> = {
   ai_news: { label: 'AI 快讯' },
   official_announce: { label: '公告' },
+  activity: { label: COLUMN_TOPICS.activity },
   version_update: { label: '版本' },
   presale: { label: '预售' },
   balance: { label: '尾款' },
@@ -50,8 +52,8 @@ export function toAppEvent(e: ApiEvent): AppEvent {
         region: s.region as Region,
         publishedAt: fmtTime(s.published_at),
         foundAt: '',
-        url: s.url ?? undefined,
-        contentId: (s as any).content_id ?? null,
+        url: s.url ?? '',
+        contentId: s.content_id ?? null,
       }),
     ),
     evidenceCount: e.evidence_count,

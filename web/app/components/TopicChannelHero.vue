@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { ArrowUpRight, BookOpen, Layers, Plus, Sparkles } from 'lucide-vue-next'
 import type { FeedOverview } from '~/composables/usePublicApi'
-import type { SiteCommunityItem } from '~/composables/useSiteConfig'
-import { communityClasses } from '~/composables/useGameSection'
+import { communityClasses, type GameCommunity } from '~/composables/useGameSection'
 import { colorToHex } from '~/utils/community-palette'
 import { fmtTime } from '~/utils/admin-types'
 import { cleanPlatformText, cleanPlatformTitle } from '~/utils/text'
@@ -13,7 +12,7 @@ import { formatCompactStars, periodGainLabel, type TrendingEditionsResponse } fr
  * 复用统一 SignalHero 基座，仅填充主题流业务指标、视图切换与开源榜首快览卡。
  */
 const props = defineProps<{
-  topic: SiteCommunityItem
+  topic: GameCommunity
   overview?: FeedOverview | null
   gitTrending?: TrendingEditionsResponse | null
   hasGitEditions?: boolean
@@ -51,7 +50,7 @@ const leadSummary = computed(() => {
   return leadItem.value.brief?.tagline || (leadItem.value.excerpt ? cleanPlatformText(leadItem.value.excerpt) : '')
 })
 
-const sourcesOk = computed(() => (props.overview?.sources ?? []).filter(s => s.consecutive_failures === 0).length)
+const sourcesOk = computed(() => (props.overview?.sources ?? []).filter(s => s.last_success_at && s.consecutive_failures === 0).length)
 const sourcesTotal = computed(() => (props.overview?.sources ?? []).length)
 const updatedLabel = computed(() => {
   const ts = props.gitTrending?.current?.captured_at || props.overview?.updated_at
@@ -63,7 +62,7 @@ const hasTopAside = computed(() => Boolean(props.hasGitEditions && topTrending.v
 
 <template>
   <SignalHero
-    :aria-label="`${topic.label}频道`"
+    :ariaLabel="`${topic.label}频道`"
     :cover="heroCover"
     :accent-hex="accentHex"
     :has-aside="hasTopAside"
@@ -90,7 +89,7 @@ const hasTopAside = computed(() => Boolean(props.hasGitEditions && topTrending.v
         <h1 class="text-[32px] font-extrabold leading-none tracking-tight text-ink sm:text-[42px]">
           {{ topic.label }}
         </h1>
-        <time v-if="updatedLabel" class="mono text-xs text-faint">更新于 {{ updatedLabel }}</time>
+        <time v-if="updatedLabel" class="mono text-xs text-faint" :title="overview?.checked_at ? `最近检查 ${fmtTime(overview.checked_at)}` : undefined">更新于 {{ updatedLabel }}</time>
       </div>
 
       <NuxtLink v-if="leadHeadline && leadLink" :to="leadLink" class="group block" :class="{ 'lg:hidden': hasTopAside, 'max-w-2xl': heroCover, 'lg:col-start-2 lg:row-start-1 lg:row-span-4 lg:rounded-2xl lg:border lg:border-line lg:bg-canvas/70 lg:p-5 lg:transition-colors lg:hover:border-accent/45 dark:lg:bg-white/[0.04]': separateLead }">
@@ -114,7 +113,7 @@ const hasTopAside = computed(() => Boolean(props.hasGitEditions && topTrending.v
         <template v-else>
           <p><span class="num text-2xl font-bold sm:text-[28px]" :class="accent.text">{{ overview?.total_count ?? '—' }}</span><span class="ml-1.5 text-xs text-muted">篇 · 已收录</span></p>
           <p v-if="overview?.topics?.length"><span class="num text-2xl font-bold text-ink sm:text-[28px]">{{ overview.topics.length }}</span><span class="ml-1.5 text-xs text-muted">个 · 活跃话题</span></p>
-          <p v-if="sourcesTotal > 0"><span class="num text-2xl font-bold text-ok sm:text-[28px]">{{ sourcesOk }}<span class="text-faint">/{{ sourcesTotal }}</span></span><span class="ml-1.5 text-xs text-muted">来源正常</span></p>
+          <p v-if="sourcesTotal > 0"><span class="num text-2xl font-bold sm:text-[28px]" :class="sourcesOk === sourcesTotal ? 'text-ok' : 'text-ink'">{{ sourcesOk }}<span class="text-faint">/{{ sourcesTotal }}</span></span><span class="ml-1.5 text-xs text-muted">来源正常</span></p>
         </template>
       </div>
 

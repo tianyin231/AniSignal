@@ -300,7 +300,7 @@ onBeforeUnmount(() => {
       class="mb-3 md:mb-5"
       :theme-class="heroTheme"
       :cover="leadCover"
-      :aria-label="lead?.headline || copy.title"
+      :ariaLabel="lead?.headline || copy.title"
     >
       <div class="flex min-w-0 flex-col gap-2.5 sm:min-h-[244px] sm:justify-center sm:gap-3">
         <p class="mono text-[11px] tracking-wide text-faint sm:text-xs">{{ dateLine }}</p>

@@ -122,7 +122,7 @@ const gallery = computed(() => {
 })
 
 const previewLabel = computed(() => ({ full: '正文可预览', partial: '图片可预览', external_only: '仅平台原文可读' })[d.value.preview_mode])
-const metricLabelMap = computed<Record<string, string>>(() => {
+const metricLabelMap = computed<Partial<Record<string, string>>>(() => {
   if (isGitRepo.value) return { view: '本期新增星标', like: '总星标', fork: 'Fork', reply: '评论' }
   if (isGithub.value) return { like: '回应', reply: '评论', view: '互动', fork: 'Fork' }
   if (isXiaoheihe.value) return { view: '阅读', like: '点赞', reply: '评论', favorite: '收藏', share: '分享' }

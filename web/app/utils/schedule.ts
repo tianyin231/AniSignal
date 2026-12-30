@@ -272,3 +272,13 @@ export function compactTime(value: string, now: number): string {
   if (date === day(now - DAY)) return `昨天 ${match[3]}`
   return match[1] === String(beijingParts(now).year) ? `${match[2]} ${match[3]}` : value
 }
+
+
+export function elapsedTime(start?: string | null, end?: string | null): string {
+  const seconds = Math.floor((toTimestamp(end) - toTimestamp(start)) / 1000)
+  if (!Number.isFinite(seconds) || seconds < 0) return ''
+  if (seconds < 60) return seconds === 0 ? '不足 1 秒' : `${seconds} 秒`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes} 分钟`
+  return `${Math.floor(minutes / 60)} 小时${minutes % 60 ? ` ${minutes % 60} 分` : ''}`
+}

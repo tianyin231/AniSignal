@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { beijingParts, compactTime, fmtRemaining, homeChanges, ongoingActivities, relativeDay, relativeTime, toTimestamp, upNextItems, weekAgenda } from '../app/utils/schedule.ts'
+import { beijingParts, compactTime, elapsedTime, fmtRemaining, homeChanges, ongoingActivities, relativeDay, relativeTime, toTimestamp, upNextItems, weekAgenda } from '../app/utils/schedule.ts'
 import type { CalendarEntry } from '../app/composables/usePublicApi'
 
 function entry(id: number, start_at: string | null, end_at: string | null, extra: Partial<CalendarEntry> = {}): CalendarEntry {
@@ -112,4 +112,15 @@ test('紧凑时间只省略可由当天推断的部分', () => {
   assert.equal(compactTime('2029/12/30 08:00', now), '2029/12/30 08:00')
   assert.equal(compactTime('2030/01/20 08:00', now), '01/20 08:00')
   assert.equal(compactTime('发布时间未知', now), '发布时间未知')
+})
+
+
+test('投递诊断不推算缺失或倒置的耗时', () => {
+  const start = new Date()
+  const after = (seconds: number) => new Date(start.getTime() + seconds * 1000).toISOString().slice(0, -1)
+  assert.equal(elapsedTime(after(0), null), '')
+  assert.equal(elapsedTime(after(2), after(1)), '')
+  assert.equal(elapsedTime(after(0), after(7)), '7 秒')
+  assert.equal(elapsedTime(after(0), after(120)), '2 分钟')
+  assert.equal(elapsedTime(after(0), after(4100)), '1 小时 8 分')
 })

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { parseCommitTitle, plainNotes, selectProjectCommits, type ProjectCommit } from '../app/utils/project.ts'
-import { sourceHealth } from '../app/utils/source-health.ts'
+import { matchesTargetFilter, sourceHealth } from '../app/utils/source-health.ts'
 import type { PublicSource } from '../app/composables/usePublicApi'
 
 const source = (name: string, extra: Partial<PublicSource> = {}): PublicSource => ({
@@ -46,14 +46,32 @@ test('来源健康：异常按失败次数排前，停用的不算异常也不�
     source('甲', { last_success_at: at(30) }),
     source('乙', { consecutive_failures: 2, last_success_at: at(5) }),
     source('丙', { consecutive_failures: 9, community: 'hsr' }),
-    source('丁', { enabled: false, consecutive_failures: 4 }),
+    source('丁', { enabled: false, consecutive_failures: 4, last_success_at: at(1) }),
+    source('己'),
     source('戊', { last_success_at: at(10) }),
   ])
   assert.deepEqual(health.failing.map(item => item.name), ['丙', '乙'])
-  assert.deepEqual(health.groups.map(group => [group.key, group.items.map(item => item.name)]), [['wuwa', ['甲', '戊', '丁']]])
+  assert.deepEqual(health.groups.map(group => [group.key, group.items.map(item => item.name)]), [['wuwa', ['甲', '己', '戊', '丁']]])
   assert.equal(health.healthy, 2)
-  assert.equal(health.total, 5)
+  assert.equal(health.pending, 1)
+  assert.equal(health.disabled, 1)
+  assert.equal(health.total, 6)
   assert.equal(health.latest, at(5))
   assert.equal(health.groups[0]!.latest, at(10))
-  assert.deepEqual(sourceHealth([]), { failing: [], groups: [], healthy: 0, total: 0, latest: null })
+  assert.deepEqual(sourceHealth([]), { failing: [], groups: [], healthy: 0, pending: 0, disabled: 0, total: 0, latest: null })
+})
+
+
+test('信源诊断仅展示启用目标，待首次、异常和停用不会混入无变化', () => {
+  const active = { enabled: true, consecutive_failures: 0, last_error: null, last_success_at: new Date().toISOString(),
+    weekly_unchanged: true, weekly_filtered_all: 20, weekly_slow_seconds: 32 }
+  for (const filter of ['all', 'unchanged', 'filtered', 'slow'] as const) assert.ok(matchesTargetFilter(active, filter))
+  const pending = { ...active, last_success_at: null }
+  const partial = { ...active, last_error: '部分条目解析失败' }
+  const paused = { ...active, enabled: false }
+  for (const row of [pending, partial, paused]) assert.equal(matchesTargetFilter(row, 'unchanged'), false)
+  assert.ok(matchesTargetFilter(pending, 'pending'))
+  assert.ok(matchesTargetFilter(partial, 'issues'))
+  assert.ok(matchesTargetFilter(paused, 'paused'))
+  assert.equal(matchesTargetFilter(paused, 'filtered'), false)
 })

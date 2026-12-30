@@ -28,7 +28,7 @@ const quickLinks = computed(() => links.value.slice(0, 6))
   <SignalHero
     v-if="meta"
     class="mb-4 md:mb-5"
-    :aria-label="`${meta.label}频道`"
+    :ariaLabel="`${meta.label}频道`"
     :cover="cover"
     cover-width="wide"
     :theme-class="channelThemeClass(communityKey)"

@@ -148,7 +148,14 @@ const modeOptions = computed(() => [{ key: 'latest', label: '最新' }, { key: '
 const modeModel = computed({ get: () => (isHotMode.value ? 'hot' : 'latest'), set: v => selectMode(v === 'hot') })
 const platformOptions = computed(() => [{ key: '', label: '全部平台' }, ...visiblePlatformTabs.value.map(key => ({ key: key as string, label: platformMeta[key as Platform]?.label ?? key }))])
 const platformModel = computed({ get: () => platform.value as string, set: v => applyQuery({ platform: v || undefined }) })
-const topicOptions = computed(() => [{ key: '', label: '全部话题' }, ...overviewTopics.value.slice(0, 10).map(t => ({ key: t.name, label: t.name, count: t.count }))])
+// 概览按全分区可见历史计数，关键词、平台和热门时间窗会进一步收窄结果。
+const showTopicCounts = computed(() => !platform.value && !q.value && !isHotMode.value)
+const topicOptions = computed(() => [
+  { key: '', label: '全部话题' },
+  ...overviewTopics.value.slice(0, 10).map(t => ({
+    key: t.name, label: t.name, count: showTopicCounts.value ? t.count : undefined,
+  })),
+])
 const topicModel = computed({ get: () => activeTopic.value as string, set: v => applyQuery({ ...(hasGitEditions.value ? { view: 'feed' } : {}), topic: v || undefined }) })
 
 function switchFeedView(view: 'editions' | 'feed') {
@@ -368,7 +375,7 @@ const customCreateTo = computed(() =>
         </section>
 
         <BarDistributionCard
-          title="热门话题"
+          :title="showTopicCounts ? '热门话题' : '全分区热门话题'"
           :items="overviewTopics"
           :active="activeTopic"
           :limit="8"
@@ -439,7 +446,7 @@ const customCreateTo = computed(() =>
               @click="toggleTopic(t.name)"
             >
               <span>{{ t.name }}</span>
-              <span class="num text-[11px] opacity-70">{{ t.count }}</span>
+              <span v-if="showTopicCounts" class="num text-[11px] opacity-70">{{ t.count }}</span>
             </button>
           </div>
         </section>

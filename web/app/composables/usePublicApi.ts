@@ -57,6 +57,7 @@ export interface FeedOverview {
   brief_count: number
   ai_summary: boolean
   updated_at: string | null
+  checked_at?: string | null
   stale: boolean
   lead: FeedOverviewItem | null
   hot_items: FeedOverviewItem[]
@@ -66,6 +67,7 @@ export interface FeedOverview {
     platform: string
     target_type: string
     last_success_at: string | null
+    last_change_at?: string | null
     consecutive_failures: number
   }[]
 }
@@ -99,7 +101,7 @@ export interface PublicContentList {
   total: number
   /** 账号中心关注流附加：近 24 小时新采集的命中条数 */
   new_today?: number | null
-  feed_status?: { automatic: boolean, updated_at: string | null, stale: boolean } | null
+  feed_status?: { automatic: boolean, updated_at: string | null, checked_at?: string | null, stale: boolean } | null
 }
 
 export interface HomeChanges {
@@ -146,12 +148,20 @@ export interface CodesDto {
   total: number
 }
 
+export interface PublicSourceHealth {
+  enabled_total: number
+  total: number
+  failed: number
+  pending: number
+}
+
 export interface PublicSource {
   name: string
   platform: string
   target_type: string
   enabled: boolean
   last_success_at: string | null
+  last_change_at?: string | null
   consecutive_failures: number
   community?: string
 }

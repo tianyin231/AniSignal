@@ -272,7 +272,7 @@ useSeoMeta({ title: '数据统计', description: '采集量、事件与商品追
 
     <UiSkeleton v-if="status === 'pending' && !data" variant="stats" label="正在汇总统计…" />
     <section v-else-if="error" class="panel px-5 py-16 text-center text-sm text-hot">
-      统计加载失败。<button type="button" class="ml-1 underline" @click="refresh">重新加载</button>
+      统计加载失败。<button type="button" class="ml-1 underline" @click="refresh(true)">重新加载</button>
     </section>
 
     <template v-else-if="data">
@@ -343,7 +343,7 @@ useSeoMeta({ title: '数据统计', description: '采集量、事件与商品追
         </dl>
         <div v-if="aiTotals.calls" class="mt-4 grid min-w-0 grid-cols-1 items-center gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
           <ClientOnly>
-            <StatisticsChart class="min-w-0" :option="aiOption" aria-label="AI 每日用量趋势" />
+            <StatisticsChart class="min-w-0" :option="aiOption" ariaLabel="AI 每日用量趋势" />
             <template #fallback><div class="h-72" aria-hidden="true" /></template>
           </ClientOnly>
           <div class="space-y-2 text-xs">
@@ -361,42 +361,42 @@ useSeoMeta({ title: '数据统计', description: '采集量、事件与商品追
         <article class="panel min-w-0 p-4">
           <h2 class="text-base font-bold text-ink">新入库趋势</h2>
           <ClientOnly>
-            <StatisticsChart :option="trendOption" aria-label="官方与社区新入库趋势图" />
+            <StatisticsChart :option="trendOption" ariaLabel="官方与社区新入库趋势图" />
             <template #fallback><div class="h-72" aria-hidden="true" /></template>
           </ClientOnly>
         </article>
         <article class="panel min-w-0 p-4">
           <h2 class="text-base font-bold text-ink">平台对比</h2>
           <ClientOnly>
-            <StatisticsChart :option="platformOption" aria-label="各平台官方与社区入库对比图" />
+            <StatisticsChart :option="platformOption" ariaLabel="各平台官方与社区入库对比图" />
             <template #fallback><div class="h-72" aria-hidden="true" /></template>
           </ClientOnly>
         </article>
         <article class="panel min-w-0 p-4">
           <h2 class="text-base font-bold text-ink">平台占比</h2>
           <ClientOnly>
-            <StatisticsChart :option="shareOption" aria-label="各平台入库占比图" />
+            <StatisticsChart :option="shareOption" ariaLabel="各平台入库占比图" />
             <template #fallback><div class="h-72" aria-hidden="true" /></template>
           </ClientOnly>
         </article>
         <article class="panel min-w-0 p-4">
           <h2 class="text-base font-bold text-ink">采集效率</h2>
           <ClientOnly>
-            <StatisticsChart :option="collectionOption" aria-label="采集命中与新入库趋势图" />
+            <StatisticsChart :option="collectionOption" ariaLabel="采集命中与新入库趋势图" />
             <template #fallback><div class="h-72" aria-hidden="true" /></template>
           </ClientOnly>
         </article>
         <article class="panel min-w-0 p-4">
           <h2 class="text-base font-bold text-ink">采集目标</h2>
           <ClientOnly>
-            <StatisticsChart :option="targetOption" aria-label="采集目标命中与新增对比图" />
+            <StatisticsChart :option="targetOption" ariaLabel="采集目标命中与新增对比图" />
             <template #fallback><div class="h-72" aria-hidden="true" /></template>
           </ClientOnly>
         </article>
         <article class="panel min-w-0 p-4">
           <h2 class="text-base font-bold text-ink">内容关键词</h2>
           <ClientOnly v-if="data.keywords.length">
-            <StatisticsChart :option="keywordOption" aria-label="内容关键词入库排行图" />
+            <StatisticsChart :option="keywordOption" ariaLabel="内容关键词入库排行图" />
             <template #fallback><div class="h-72" aria-hidden="true" /></template>
           </ClientOnly>
           <div v-else class="grid h-72 place-items-center text-sm text-faint">本期暂无关键词记录</div>

@@ -207,7 +207,7 @@ const chartAriaLabel = computed(() => {
     </div>
 
     <div v-if="activeApp.series.length >= 2" class="mt-3 border-t border-line-soft pt-2.5">
-      <StatisticsChart :option="chartOption" height="7.5rem" :aria-label="chartAriaLabel" />
+      <StatisticsChart :option="chartOption" height="7.5rem" :ariaLabel="chartAriaLabel" />
     </div>
 
     <footer class="mt-2.5 flex items-center justify-between gap-2 border-t border-line-soft pt-2 text-[11px] text-faint">

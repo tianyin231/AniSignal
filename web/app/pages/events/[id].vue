@@ -124,7 +124,7 @@ useSeoMeta({
             <EvidenceList class="-mb-2 mt-1" :sources="detail.conflicts" conflict />
           </section>
 
-          <section v-if="event.corrections.length" class="mt-8" aria-labelledby="corrections-title">
+          <section v-if="event.corrections?.length" class="mt-8" aria-labelledby="corrections-title">
             <h2 id="corrections-title" class="sd-detail-h2">更新记录</h2>
             <ol class="mt-2 divide-y divide-line-soft">
               <li v-for="(item, index) in event.corrections" :key="index" class="py-3 sm:grid sm:grid-cols-[140px_minmax(0,1fr)] sm:gap-4">
