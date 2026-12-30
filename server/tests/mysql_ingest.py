@@ -1,9 +1,15 @@
 """由 CI 在临时 MySQL 完成迁移后单独运行，覆盖 SQLite 无法模拟的全文索引、行锁和一致性读。"""
 
 import asyncio
+import runpy
+from contextlib import contextmanager
+from pathlib import Path
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+import pytest
+from sqlalchemy import create_engine, event, func, inspect, select
 
 from app.db import SessionLocal, engine
 from app.models import ContentDailyStat, ContentVersion, MetricSnapshot, RawContent
@@ -27,18 +33,26 @@ def _ci_url():
     return url
 
 
-def test_0079_recovers_ngram_after_interruption():
-    import runpy
-    from pathlib import Path
-
-    from alembic.migration import MigrationContext
-    from alembic.operations import Operations
-    from sqlalchemy import create_engine, event, inspect
-
-    upgrade = runpy.run_path(str(Path(__file__).parents[1] / "alembic/versions/0079_revision_input.py"))["upgrade"]
-    database = f"anisignal_ci_0079_{uuid4().hex}"
+@contextmanager
+def _isolated_migration(name):
+    upgrade = runpy.run_path(str(Path(__file__).parents[1] / f"alembic/versions/{name}.py"))["upgrade"]
+    database = f"anisignal_ci_{uuid4().hex}"
     sync = create_engine(_ci_url().set(drivername="mysql+pymysql"))
+    try:
+        with sync.connect() as conn:
+            run = conn.exec_driver_sql
+            run(f"CREATE DATABASE {database} CHARACTER SET utf8mb4")
+            try:
+                run(f"USE {database}")
+                with Operations.context(MigrationContext.configure(conn)):
+                    yield conn, upgrade
+            finally:
+                run(f"DROP DATABASE {database}")
+    finally:
+        sync.dispose()
 
+
+def _interrupt_after_alter(conn, upgrade):
     class Interrupted(Exception):
         pass
 
@@ -46,39 +60,80 @@ def test_0079_recovers_ngram_after_interruption():
         if statement.startswith("ALTER TABLE"):
             raise Interrupted
 
+    event.listen(conn, "after_cursor_execute", interrupt)
     try:
-        with sync.connect() as conn:
-            run = conn.exec_driver_sql
-            run(f"CREATE DATABASE {database} CHARACTER SET utf8mb4")
-            try:
-                run(f"USE {database}")
-                run("CREATE TABLE content_versions (id INT PRIMARY KEY, title TEXT, text MEDIUMTEXT, "
-                    "FULLTEXT INDEX ft_content_versions_title_text (title, text) WITH PARSER ngram) ENGINE=InnoDB")
-                run("INSERT INTO content_versions VALUES (1, '网页监测', '采集记录')")
-                conn.commit()
-                with Operations.context(MigrationContext.configure(conn)):
-                    event.listen(conn, "after_cursor_execute", interrupt)
-                    try:
-                        upgrade()
-                    except Interrupted:
-                        pass
-                    else:
-                        raise AssertionError("首次 ALTER TABLE 后应模拟中断")
-                    finally:
-                        event.remove(conn, "after_cursor_execute", interrupt)
-                    assert not inspect(conn).get_indexes("content_versions")
-                    assert "source_json" not in {col["name"] for col in inspect(conn).get_columns("content_versions")}
-                    upgrade()
-                    upgrade()
-                assert run("SELECT id, source_json FROM content_versions WHERE "
-                           "MATCH(title,text) AGAINST ('网页' IN BOOLEAN MODE)").all() == [(1, None)]
-                index, = inspect(conn).get_indexes("content_versions")
-                assert index["dialect_options"]["mysql_with_parser"] == "ngram"
-                assert index["name"] == "ft_content_versions_title_text"
-            finally:
-                run(f"DROP DATABASE {database}")
+        with pytest.raises(Interrupted):
+            upgrade()
     finally:
-        sync.dispose()
+        event.remove(conn, "after_cursor_execute", interrupt)
+
+
+def test_0079_recovers_ngram_after_interruption():
+    with _isolated_migration("0079_revision_input") as (conn, upgrade):
+        run = conn.exec_driver_sql
+        run("CREATE TABLE content_versions (id INT PRIMARY KEY, title TEXT, text MEDIUMTEXT, "
+            "FULLTEXT INDEX ft_content_versions_title_text (title, text) WITH PARSER ngram) ENGINE=InnoDB")
+        run("INSERT INTO content_versions VALUES (1, '网页监测', '采集记录')")
+        conn.commit()
+        _interrupt_after_alter(conn, upgrade)
+        assert not inspect(conn).get_indexes("content_versions")
+        assert "source_json" not in {col["name"] for col in inspect(conn).get_columns("content_versions")}
+        upgrade()
+        upgrade()
+        assert run("SELECT id, source_json FROM content_versions WHERE "
+                   "MATCH(title,text) AGAINST ('网页' IN BOOLEAN MODE)").all() == [(1, None)]
+        index, = inspect(conn).get_indexes("content_versions")
+        assert index["dialect_options"]["mysql_with_parser"] == "ngram"
+        assert index["name"] == "ft_content_versions_title_text"
+
+
+def test_0082_repairs_only_legacy_columns_and_resumes_ngram():
+    with _isolated_migration("0082_legacy_mysql") as (conn, upgrade):
+        run = conn.exec_driver_sql
+        run("CREATE TABLE content_translations (raw_content_id INT PRIMARY KEY, text TEXT, updated_at DATETIME, "
+            "FULLTEXT INDEX ft_content_translations_text (text) WITH PARSER ngram) ENGINE=InnoDB")
+        run("CREATE TABLE content_versions (id INT PRIMARY KEY, parsed_at DATETIME NOT NULL)")
+        run("CREATE TABLE events (id INT PRIMARY KEY, regions JSON, last_updated_at DATETIME)")
+        run("CREATE TABLE merch_scans (id INT PRIMARY KEY, result JSON)")
+        run("CREATE TABLE raw_contents (id INT PRIMARY KEY, matched_keywords JSON, note TEXT)")
+        run("CREATE TABLE custom_feed_items (id INT PRIMARY KEY, feed_id INT)")
+        run("CREATE TABLE product_signal_evidences (id INT PRIMARY KEY, raw_content_id INT, "
+            "INDEX ix_signal_evidences_raw_content_id (raw_content_id))")
+        run("CREATE TABLE product_signal_revisions (id INT PRIMARY KEY, signal_id INT, "
+            "INDEX ix_signal_revisions_signal_id (signal_id))")
+        run("INSERT INTO content_translations VALUES (1, '网页监测', UTC_TIMESTAMP())")
+        run("INSERT INTO events VALUES (1, NULL, NULL)")
+        run("INSERT INTO merch_scans VALUES (1, NULL)")
+        run("INSERT INTO raw_contents VALUES (1, NULL, NULL), (2, JSON_ARRAY('保留'), '原文')")
+        conn.commit()
+        original = run("SELECT updated_at FROM content_translations").scalar_one()
+        with pytest.raises(RuntimeError, match=r"events\.last_updated_at"):
+            upgrade()
+        assert run("SELECT matched_keywords FROM raw_contents WHERE id=1").scalar_one() is None
+        assert inspect(conn).get_indexes("content_translations")[0]["type"] == "FULLTEXT"
+        run("UPDATE events SET last_updated_at = UTC_TIMESTAMP()")
+        conn.commit()
+        _interrupt_after_alter(conn, upgrade)
+        assert inspect(conn).get_indexes("content_translations")[0]["name"] == "_restore_0082_ngram"
+        upgrade()
+        upgrade()
+        assert run("SELECT updated_at FROM content_translations WHERE "
+                   "MATCH(text) AGAINST ('网页' IN BOOLEAN MODE)").scalar_one() == original
+        inspector = inspect(conn)
+        index, = inspector.get_indexes("content_translations")
+        assert index["dialect_options"]["mysql_with_parser"] == "ngram"
+        assert not inspector.get_indexes("events")
+        assert run("SELECT regions FROM events").scalar_one() == "[]"
+        assert run("SELECT result FROM merch_scans").scalar_one() == "{}"
+        assert run("SELECT matched_keywords, note FROM raw_contents ORDER BY id").all() == [
+            ("[]", None), ('["保留"]', "原文"),
+        ]
+        columns = {c["name"]: c["nullable"] for c in inspector.get_columns("raw_contents")}
+        assert not columns["matched_keywords"] and columns["note"]
+        for table, col in (("custom_feed_items", "feed_id"), ("product_signal_evidences", "raw_content_id"),
+                           ("product_signal_revisions", "signal_id")):
+            index, = inspector.get_indexes(table)
+            assert index["name"] == f"ix_{table}_{col}" and index["column_names"] == [col]
 
 
 async def test_concurrent_targets_preserve_keywords_and_versions(monkeypatch):
