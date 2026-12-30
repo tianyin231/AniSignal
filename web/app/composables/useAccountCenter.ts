@@ -172,6 +172,8 @@ export interface CustomFeedRow {
     exclude_selector?: string
     link_pattern?: string
     ignore_patterns?: string[]
+    alert_when?: 'appears' | 'disappears'
+    alert_terms?: string[]
     include_prerelease?: boolean
   }
 }

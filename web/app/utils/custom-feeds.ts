@@ -1,4 +1,4 @@
-import { CUSTOM_KIND_LABELS, PLATFORM_META, type PlatformKey } from './lexicon.ts'
+import { CUSTOM_KIND_LABELS, PLATFORM_META, type PageAlertWhen, type PlatformKey } from './lexicon.ts'
 
 export const XIAOHEIHE_MONITOR = {
   kind: 'hot_posts', platform: 'xiaoheihe', target: 'hot', name: '小黑盒热帖',
@@ -35,4 +35,24 @@ export function customPlatformBadge(platform: string, contentType: string) {
 export function customFeedBadge(platform: string): { short: string, badge: string, label: string } {
   const meta = PLATFORM_META[platform as PlatformKey]
   return meta ? { short: meta.short, badge: meta.badge, label: meta.label } : { short: '监', badge: 'bg-brand', label: '定制监控' }
+}
+
+
+interface PageAlertDraft {
+  alertWhen: PageAlertWhen
+  alertText: string
+}
+
+export function pageAlertFilters(kind: string, draft: PageAlertDraft) {
+  if (kind !== WEB_PAGE_MONITOR.kind || draft.alertWhen === 'any') return {}
+  const terms = [...new Set(draft.alertText.split(/[,，\n]/).map(v => v.trim()).filter(Boolean))]
+  return { alert_when: draft.alertWhen, alert_terms: terms }
+}
+
+export function pageAlertError(kind: string, draft: PageAlertDraft) {
+  const terms = pageAlertFilters(kind, draft).alert_terms
+  if (!terms) return ''
+  if (!terms.length) return '请填写提醒关键词'
+  if (terms.length > 10 || terms.some(term => Array.from(term).length > 64)) return '最多 10 个提醒关键词，每个不超过 64 字'
+  return ''
 }

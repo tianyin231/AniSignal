@@ -26,6 +26,8 @@ import type { CustomFeedRow } from '~/composables/useAccountCenter'
 import { apiErrorDetail } from '~/utils/api-errors'
 import {
   customKindLabel,
+  pageAlertFilters,
+  pageAlertError,
   GH_RELEASES_MONITOR,
   STEAM_MONITOR,
   WEB_LIST_MONITOR,
@@ -34,7 +36,7 @@ import {
   XIAOHEIHE_KEYWORD_MONITOR,
   XIAOHEIHE_MONITOR,
 } from '~/utils/custom-feeds'
-import { MONITOR_SCENARIOS, MONITOR_GROUPS, MONITOR_KINDS, webExtractorLabel, type MonitorKindMeta } from '~/utils/lexicon'
+import { MONITOR_SCENARIOS, MONITOR_GROUPS, MONITOR_KINDS, PAGE_ALERT_LABELS, webExtractorLabel, type MonitorKindMeta, type PageAlertWhen } from '~/utils/lexicon'
 import { relativeTime, toTimestamp } from '~/utils/schedule'
 
 // 我的监控：按媒介分组选源 + 主路径与高级选项两层表单 + 卡片高频操作与溢出菜单。
@@ -55,6 +57,7 @@ interface WebPreviewResult {
   extractor: string
   text_length: number
   text_preview: string
+  matched_terms?: string[]
   media_count: number
   detected_feeds: { url: string; title: string; type: string }[]
   spa_warning: boolean
@@ -76,6 +79,7 @@ const groupedKinds = computed(() =>
 const blank = () => ({
   name: '', kind: 'feed' as MonitorKind, target_value: '', min_views: 0, interval_minutes: 60,
   includeText: '', excludeText: '', intentPrompt: '', selector: '', excludeSelector: '', linkPattern: '', ignoreText: '',
+  alertWhen: 'any' as PageAlertWhen, alertText: '',
   includePrerelease: true,
   push_enabled: false, is_public: false,
 })
@@ -84,6 +88,7 @@ const editing = ref<number | null>(null)
 const draft = reactive({
   name: '', target_value: '', min_views: 0, interval_minutes: 30,
   includeText: '', excludeText: '', intentPrompt: '', selector: '', excludeSelector: '', linkPattern: '', ignoreText: '',
+  alertWhen: 'any' as PageAlertWhen, alertText: '',
   includePrerelease: true,
 })
 const webPreview = ref<WebPreviewResult | null>(null)
@@ -115,6 +120,7 @@ const advancedConfiguredCount = computed(() => {
     if (form.excludeSelector.trim()) count++
     if (form.kind === WEB_LIST_MONITOR.kind && form.linkPattern.trim()) count++
     if (form.kind === WEB_PAGE_MONITOR.kind && form.ignoreText.trim()) count++
+    if (form.kind === WEB_PAGE_MONITOR.kind && form.alertWhen !== 'any') count++
   }
   if (isGitReleaseKind(form.kind) && !form.includePrerelease) count++
   return count
@@ -143,7 +149,7 @@ watch(() => route.query.template, (key) => {
   }
 }, { immediate: true })
 
-function buildFilters(kind: string, src: { includeText: string, excludeText: string, intentPrompt: string, selector: string, excludeSelector: string, linkPattern: string, ignoreText: string, includePrerelease: boolean }) {
+function buildFilters(kind: string, src: typeof draft) {
   const filters: Record<string, unknown> = { include: words(src.includeText), exclude: words(src.excludeText) }
   if (src.intentPrompt.trim()) {
     filters.intent_prompt = src.intentPrompt.trim()
@@ -157,32 +163,56 @@ function buildFilters(kind: string, src: { includeText: string, excludeText: str
   if (isGitReleaseKind(kind) && !src.includePrerelease) {
     filters.include_prerelease = false
   }
-  return filters
+  return { ...filters, ...pageAlertFilters(kind, src) }
 }
-async function previewWeb() {
-  if (!isWebKind(form.kind) || !form.target_value.trim() || webPreviewing.value) return
-  webPreviewing.value = true
+const previewScope = ref<'new' | 'edit'>('new')
+let previewSeq = 0
+watch(() => {
+  const src = previewScope.value === 'new' ? form : draft
+  return [editing.value, creating.value, form.kind, src.target_value, src.selector, src.excludeSelector,
+    src.linkPattern, src.ignoreText, src.alertWhen, src.alertText]
+}, () => {
+  previewSeq++
+  webPreview.value = null
   webPreviewError.value = ''
+  webPreviewing.value = false
+}, { flush: 'sync' })
+
+async function previewWeb(scope: 'new' | 'edit' = 'new') {
+  const src = scope === 'new' ? form : draft
+  const kind = scope === 'new' ? form.kind : WEB_PAGE_MONITOR.kind
+  if (!isWebKind(kind) || !src.target_value.trim() || webPreviewing.value) return
+  previewScope.value = scope
+  const seq = ++previewSeq
+  webPreview.value = null
+  webPreviewError.value = pageAlertError(kind, src)
+  if (webPreviewError.value) {
+    if (scope === 'new') advancedOpen.value = true
+    return
+  }
+  webPreviewing.value = true
   try {
-    webPreview.value = await $fetch<WebPreviewResult>('/api/account/web-page/preview', {
+    const result = await $fetch<WebPreviewResult>('/api/account/web-page/preview', {
       method: 'POST',
       body: {
-        url: form.target_value.trim(),
-        mode: form.kind,
+        url: src.target_value.trim(),
+        mode: kind,
+        ...pageAlertFilters(kind, src),
         web_config: {
-          selector: form.selector.trim(),
-          exclude_selector: form.excludeSelector.trim(),
-          link_pattern: form.kind === WEB_LIST_MONITOR.kind ? form.linkPattern.trim() : '',
-          ignore_patterns: form.kind === WEB_PAGE_MONITOR.kind ? words(form.ignoreText) : [],
+          selector: src.selector.trim(),
+          exclude_selector: src.excludeSelector.trim(),
+          link_pattern: kind === WEB_LIST_MONITOR.kind ? src.linkPattern.trim() : '',
+          ignore_patterns: kind === WEB_PAGE_MONITOR.kind ? words(src.ignoreText) : [],
         },
       },
     })
-    if (!form.name.trim() && webPreview.value?.title) form.name = webPreview.value.title.slice(0, 64)
+    if (seq !== previewSeq) return
+    webPreview.value = result
+    if (scope === 'new' && !form.name.trim() && result.title) form.name = result.title.slice(0, 64)
   } catch (exc) {
-    webPreview.value = null
-    webPreviewError.value = apiErrorDetail(exc, '网页解析失败，请检查地址后重试')
+    if (seq === previewSeq) webPreviewError.value = apiErrorDetail(exc, '网页解析失败，请检查地址后重试')
   } finally {
-    webPreviewing.value = false
+    if (seq === previewSeq) webPreviewing.value = false
   }
 }
 function switchToDetectedFeed(feedUrl: string, feedTitle: string) {
@@ -201,15 +231,21 @@ watch(() => [customQuota.value.xiaoheihe_hot_enabled, customQuota.value.xiaoheih
 }, { immediate: true })
 
 async function create() {
-  const { includeText, excludeText, intentPrompt, selector, excludeSelector, linkPattern, ignoreText, includePrerelease, ...rest } = form
+  customError.value = pageAlertError(form.kind, form)
+  if (customError.value) {
+    advancedOpen.value = true
+    return
+  }
   const ok = await center.createCustom({
-    ...rest,
+    kind: form.kind,
+    push_enabled: form.push_enabled,
+    is_public: form.is_public,
     platform: activeKindMeta.value.platform,
-    name: rest.name.trim(),
-    target_value: isHotPosts.value ? XIAOHEIHE_MONITOR.target : rest.target_value.trim(),
-    interval_minutes: isHotPosts.value ? undefined : rest.interval_minutes,
-    min_views: isKeywordKind(rest.kind) ? Number(rest.min_views) || 0 : 0,
-    filters: isHotPosts.value ? {} : buildFilters(rest.kind, { includeText, excludeText, intentPrompt, selector, excludeSelector, linkPattern, ignoreText, includePrerelease }),
+    name: form.name.trim(),
+    target_value: isHotPosts.value ? XIAOHEIHE_MONITOR.target : form.target_value.trim(),
+    interval_minutes: isHotPosts.value ? undefined : form.interval_minutes,
+    min_views: isKeywordKind(form.kind) ? Number(form.min_views) || 0 : 0,
+    filters: isHotPosts.value ? {} : buildFilters(form.kind, form),
   })
   if (ok) {
     Object.assign(form, blank(), { interval_minutes: customQuota.value.min_interval_minutes })
@@ -229,6 +265,8 @@ function startEdit(row: CustomFeedRow) {
     excludeSelector: row.filters?.exclude_selector ?? '',
     linkPattern: row.filters?.link_pattern ?? '',
     ignoreText: (row.filters?.ignore_patterns ?? []).join('，'),
+    alertWhen: row.filters?.alert_when ?? 'any',
+    alertText: (row.filters?.alert_terms ?? []).join('，'),
     includePrerelease: row.filters?.include_prerelease !== false,
   })
   editAdvancedOpen.value = Boolean(
@@ -240,18 +278,23 @@ function startEdit(row: CustomFeedRow) {
     || row.filters?.exclude_selector
     || row.filters?.link_pattern
     || row.filters?.ignore_patterns?.length
+    || row.filters?.alert_when
     || row.filters?.include_prerelease === false,
   )
   customError.value = customMessage.value = ''
 }
 async function saveEdit(row: CustomFeedRow) {
-  const { includeText, excludeText, intentPrompt, selector, excludeSelector, linkPattern, ignoreText, includePrerelease, ...rest } = draft
-  const changes: Record<string, unknown> = { name: rest.name.trim() }
+  customError.value = pageAlertError(row.kind, draft)
+  if (customError.value) {
+    editAdvancedOpen.value = true
+    return
+  }
+  const changes: Record<string, unknown> = { name: draft.name.trim() }
   if (row.kind !== XIAOHEIHE_MONITOR.kind) {
-    changes.target_value = rest.target_value.trim()
-    changes.interval_minutes = rest.interval_minutes
-    changes.min_views = isKeywordKind(row.kind) ? rest.min_views : 0
-    changes.filters = buildFilters(row.kind, { includeText, excludeText, intentPrompt, selector, excludeSelector, linkPattern, ignoreText, includePrerelease })
+    changes.target_value = draft.target_value.trim()
+    changes.interval_minutes = draft.interval_minutes
+    changes.min_views = isKeywordKind(row.kind) ? draft.min_views : 0
+    changes.filters = buildFilters(row.kind, draft)
   }
   const ok = await center.patchCustom(row, changes, '监控配置已保存')
   if (ok) editing.value = null
@@ -353,7 +396,7 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
                 type="button"
                 class="h-10 shrink-0 rounded-[10px] border border-line bg-card px-3.5 text-xs font-medium text-brand-ink transition-colors hover:bg-chip disabled:opacity-50"
                 :disabled="webPreviewing || !form.target_value.trim()"
-                @click="previewWeb"
+                @click="previewWeb()"
               >
                 {{ webPreviewing ? '解析中…' : '测试解析' }}
               </button>
@@ -366,7 +409,7 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
         </div>
 
         <!-- 网页测试解析结果 -->
-        <template v-if="isWebKind(form.kind)">
+        <template v-if="isWebKind(form.kind) && previewScope === 'new'">
           <p v-if="webPreviewError" class="text-xs text-hot">{{ webPreviewError }}</p>
           <div v-if="webPreview" class="space-y-2 rounded-xl border border-line bg-card p-3 text-xs">
             <div class="flex flex-wrap items-center gap-2">
@@ -419,10 +462,10 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
             <label v-if="isKeywordKind(form.kind)" class="text-xs font-medium text-ink-2">{{ form.kind === XIAOHEIHE_KEYWORD_MONITOR.kind ? '最低阅读量' : '最低播放量' }}
               <input v-model.number="form.min_views" type="number" min="0" max="10000000" step="1" class="input mt-1.5 h-9 w-full font-normal">
             </label>
-            <label class="text-xs font-medium text-ink-2">标题包含词
+            <label class="text-xs font-medium text-ink-2">内容包含词
               <input v-model="form.includeText" placeholder="逗号分隔，命中任一即收录" class="input mt-1.5 h-9 w-full font-normal">
             </label>
-            <label class="text-xs font-medium text-ink-2">标题排除词
+            <label class="text-xs font-medium text-ink-2">内容排除词
               <input v-model="form.excludeText" placeholder="逗号分隔，命中任一即过滤" class="input mt-1.5 h-9 w-full font-normal">
             </label>
             <label class="text-xs font-medium text-ink-2 sm:col-span-2">语义过滤（选填，自然语言）
@@ -441,6 +484,12 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
               <label v-if="form.kind === WEB_PAGE_MONITOR.kind" class="text-xs font-medium text-ink-2 sm:col-span-2">忽略内容
                 <input v-model="form.ignoreText" placeholder="逗号分隔，如 在线人数, 浏览量" class="input mono mt-1.5 h-9 w-full text-xs font-normal">
               </label>
+              <AccountPageAlertRule
+                v-if="form.kind === WEB_PAGE_MONITOR.kind" v-model:when="form.alertWhen" v-model:terms="form.alertText"
+                :ready="Boolean(form.target_value.trim())" :busy="webPreviewing"
+                :present="previewScope === 'new' ? webPreview?.matched_terms : undefined"
+                @preview="previewWeb()"
+              />
             </template>
             <label v-if="isGitReleaseKind(form.kind)" class="flex cursor-pointer items-center gap-2 text-xs text-ink-2 sm:col-span-2">
               <input v-model="form.includePrerelease" type="checkbox" class="checkbox">
@@ -493,7 +542,8 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
             <span>· {{ lastCollected(row) }}</span>
           </p>
           <p v-if="row.enabled && row.last_error" class="mt-1 text-xs text-hot">上次采集异常：{{ row.last_error }}</p>
-          <p v-if="row.min_views || row.filters?.include?.length || row.filters?.exclude?.length || row.filters?.intent_prompt || row.filters?.selector || row.filters?.link_pattern || row.filters?.include_prerelease === false" class="mt-1 text-xs text-faint">
+          <p v-if="row.min_views || row.filters?.include?.length || row.filters?.exclude?.length || row.filters?.intent_prompt || row.filters?.selector || row.filters?.link_pattern || row.filters?.alert_when || row.filters?.include_prerelease === false" class="mt-1 break-words text-xs text-faint">
+            <template v-if="row.filters?.alert_when">{{ PAGE_ALERT_LABELS[row.filters.alert_when] }} · {{ row.filters.alert_terms?.join('、') }}　</template>
             <template v-if="row.min_views">{{ row.kind === XIAOHEIHE_KEYWORD_MONITOR.kind ? '阅读' : '播放' }} ≥ {{ row.min_views.toLocaleString('zh-CN') }}　</template>
             <template v-if="row.filters?.include_prerelease === false">仅正式版　</template>
             <template v-if="row.filters?.selector">内容区域：{{ row.filters.selector }}　</template>
@@ -595,14 +645,21 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
                   <label class="text-xs font-medium text-ink-2">采集间隔（分钟）<input v-model.number="draft.interval_minutes" type="number" required :min="Math.min(row.interval_minutes, customQuota.min_interval_minutes)" max="1440" class="input mt-1.5 h-9 w-full font-normal"></label>
                   <label v-if="isKeywordKind(row.kind)" class="text-xs font-medium text-ink-2">{{ row.kind === XIAOHEIHE_KEYWORD_MONITOR.kind ? '最低阅读量' : '最低播放量' }}<input v-model.number="draft.min_views" type="number" required min="0" max="10000000" class="input mt-1.5 h-9 w-full font-normal"></label>
                 </div>
-                <label class="text-xs font-medium text-ink-2">标题包含词<input v-model="draft.includeText" placeholder="逗号分隔" class="input mt-1.5 h-9 w-full font-normal"></label>
-                <label class="text-xs font-medium text-ink-2">标题排除词<input v-model="draft.excludeText" placeholder="逗号分隔" class="input mt-1.5 h-9 w-full font-normal"></label>
+                <label class="text-xs font-medium text-ink-2">内容包含词<input v-model="draft.includeText" placeholder="逗号分隔" class="input mt-1.5 h-9 w-full font-normal"></label>
+                <label class="text-xs font-medium text-ink-2">内容排除词<input v-model="draft.excludeText" placeholder="逗号分隔" class="input mt-1.5 h-9 w-full font-normal"></label>
                 <label class="text-xs font-medium text-ink-2">语义过滤（选填）<input v-model="draft.intentPrompt" maxlength="300" placeholder="自然语言描述，留空不启用" class="input mt-1.5 h-9 w-full font-normal"></label>
                 <template v-if="isWebKind(row.kind)">
                   <label class="text-xs font-medium text-ink-2">内容区域<input v-model="draft.selector" maxlength="200" placeholder="CSS / XPath，留空自动提取" class="input mono mt-1.5 h-9 w-full text-xs font-normal"></label>
                   <label class="text-xs font-medium text-ink-2">排除区域<input v-model="draft.excludeSelector" maxlength="200" placeholder="如 .ads, footer" class="input mono mt-1.5 h-9 w-full text-xs font-normal"></label>
                   <label v-if="row.kind === WEB_LIST_MONITOR.kind" class="text-xs font-medium text-ink-2">链接规则<input v-model="draft.linkPattern" maxlength="200" placeholder="/blog/ 或 regex:..." class="input mono mt-1.5 h-9 w-full text-xs font-normal"></label>
                   <label v-if="row.kind === WEB_PAGE_MONITOR.kind" class="text-xs font-medium text-ink-2">忽略内容<input v-model="draft.ignoreText" placeholder="逗号分隔" class="input mono mt-1.5 h-9 w-full text-xs font-normal"></label>
+                  <AccountPageAlertRule
+                    v-if="row.kind === WEB_PAGE_MONITOR.kind" v-model:when="draft.alertWhen" v-model:terms="draft.alertText"
+                    :ready="Boolean(draft.target_value.trim())" :busy="webPreviewing"
+                    :present="previewScope === 'edit' ? webPreview?.matched_terms : undefined"
+                    :error="previewScope === 'edit' ? webPreviewError : ''" @preview="previewWeb('edit')"
+                  />
+                  <pre v-if="previewScope === 'edit' && webPreview" class="max-h-36 overflow-auto whitespace-pre-wrap break-words rounded bg-chip p-2 font-sans text-xs leading-relaxed text-ink-2">{{ webPreview.text_preview }}</pre>
                 </template>
                 <label v-if="isGitReleaseKind(row.kind)" class="flex cursor-pointer items-center gap-2 text-xs text-ink-2">
                   <input v-model="draft.includePrerelease" type="checkbox" class="checkbox">

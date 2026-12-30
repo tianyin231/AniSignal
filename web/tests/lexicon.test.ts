@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   ADMIN_NAV_GROUPS,
+  aiCallStatus,
   ADMIN_PLATFORM_LABELS,
   CUSTOM_KIND_LABELS,
   INTENT_PRESETS,
@@ -19,7 +20,7 @@ import {
   tierLabel,
   webExtractorLabel,
 } from '../app/utils/lexicon.ts'
-import { customFeedBadge, customKindLabel } from '../app/utils/custom-feeds.ts'
+import { customFeedBadge, customKindLabel, pageAlertFilters, pageAlertError } from '../app/utils/custom-feeds.ts'
 
 test('核心平台与目标类型遵循统一书面规范', () => {
   assert.equal(platformLabel('bilibili'), 'B 站')
@@ -84,4 +85,27 @@ test('周期报告、语义意图与 Webhook 术语映射完整', () => {
   for (const preset of INTENT_PRESETS) {
     assert.ok(preset.title.length > 0 && preset.prompt.length >= 10)
   }
+})
+
+
+test('单页变更的提醒词只随单页提交，去空去重后校验长度', () => {
+  const rule = { alertWhen: 'appears' as const, alertText: '  开放报名, 售票，开放报名\n' }
+  assert.deepEqual(pageAlertFilters('page_watch', rule), { alert_when: 'appears', alert_terms: ['开放报名', '售票'] })
+  assert.deepEqual(pageAlertFilters('list_watch', rule), {})
+  assert.deepEqual(pageAlertFilters('page_watch', { ...rule, alertWhen: 'any' }), {})
+  assert.ok(pageAlertError('page_watch', { ...rule, alertText: '，' }))
+  assert.ok(pageAlertError('page_watch', { ...rule, alertText: '字'.repeat(65) }))
+  assert.equal(pageAlertError('page_watch', rule), '')
+  assert.equal(pageAlertError('feed', { ...rule, alertText: '' }), '')
+})
+
+
+test('调用等待、结果待核对与校验失败单独标记', () => {
+  assert.equal(aiCallStatus('ok').label, '成功')
+  assert.equal(aiCallStatus('deferred').label, '已暂缓')
+  assert.equal(aiCallStatus('pending').label, '处理中')
+  assert.equal(aiCallStatus('unknown').label, '结果待核对')
+  assert.equal(aiCallStatus('invalid').label, '校验未通过')
+  assert.equal(aiCallStatus('failed').label, '失败')
+  assert.equal(aiCallStatus('new_status').label, '状态未知')
 })

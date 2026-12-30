@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ExternalLink, RefreshCw, Settings2 } from 'lucide-vue-next'
+import { Bell, ExternalLink, RefreshCw, Settings2 } from 'lucide-vue-next'
 import type { SteamPulseApp } from '~/composables/usePublicApi'
 import { apiErrorDetail } from '~/utils/api-errors'
-import { customFeedBadge, customKindLabel, STEAM_MONITOR, XIAOHEIHE_ACCOUNT_MONITOR, XIAOHEIHE_MONITOR } from '~/utils/custom-feeds'
-import { platformLabel } from '~/utils/lexicon'
+import { customFeedBadge, customKindLabel, STEAM_MONITOR, WEB_PAGE_MONITOR, XIAOHEIHE_ACCOUNT_MONITOR, XIAOHEIHE_MONITOR } from '~/utils/custom-feeds'
+import { PAGE_ALERT_LABELS, platformLabel, type PageAlertWhen } from '~/utils/lexicon'
 import { imageSrcset, imageUrl } from '~/utils/image'
 import { fmtShort, relativeTime, toTimestamp } from '~/utils/schedule'
 import { hangClass } from '~/utils/text'
@@ -20,6 +20,9 @@ interface CustomItem {
   published_at: string | null
   change_label?: string | null
   change_lines?: string[]
+  notify_eligible?: boolean
+  matched_terms?: string[]
+  alert_when?: PageAlertWhen
 }
 interface CustomFeedDetail {
   id: number
@@ -49,16 +52,20 @@ const route = useRoute()
 const router = useRouter()
 const feedId = computed(() => Number(route.params.id))
 const page = computed(() => Math.max(1, Number(route.query.page) || 1))
+const alertsOnly = computed(() => route.query.alerts === '1')
+function showAlerts(enabled: boolean) {
+  router.replace({ query: { ...route.query, alerts: enabled ? '1' : undefined, page: undefined } })
+}
 const pageSize = 30
 const now = useState('custom-reference-time', () => Date.now())
 const { api } = usePublicApi()
 const forwardedHeaders = useRequestHeaders(['cookie'])
 const { error, data, status, refresh } = await useLazyAsyncData(
-  () => `custom-feed-${feedId.value}-${page.value}`,
+  () => `custom-feed-${feedId.value}-${page.value}-${alertsOnly.value}`,
   async (_app, { signal }) => {
     try {
       return await api<CustomFeedDetail>(`/api/custom/feeds/${feedId.value}`, {
-        headers: forwardedHeaders, signal, query: { page: page.value, page_size: pageSize },
+        headers: forwardedHeaders, signal, query: { page: page.value, page_size: pageSize, alerts_only: alertsOnly.value },
       })
     } catch (exc: any) {
       if (exc?.status === 404) return null
@@ -119,6 +126,7 @@ const emptyText = computed(() => {
   const d = data.value
   if (!d) return ''
   if (d.total) return '这一页没有内容，请返回上一页。'
+  if (alertsOnly.value) return '暂无符合提醒条件的变化'
   if (d.status !== 'active') return '该监控已被管理员停用。'
   return d.enabled ? '还没有抓到内容，监控会在后台持续抓取。' : '监控已暂停，恢复后会继续抓取。'
 })
@@ -182,6 +190,12 @@ const emptyText = computed(() => {
 
       <div class="sd-detail">
         <section class="panel min-w-0 overflow-clip" aria-label="监控内容">
+          <div v-if="data.is_owner && data.kind === WEB_PAGE_MONITOR.kind" role="group" aria-label="变更记录" class="flex gap-4 border-b border-line-soft px-4 text-sm font-medium sm:px-5">
+            <button type="button" :aria-pressed="!alertsOnly" class="border-b-2 py-3" :class="alertsOnly ? 'border-transparent text-muted' : 'border-brand text-brand-ink'" @click="showAlerts(false)">全部记录</button>
+            <button type="button" :aria-pressed="alertsOnly" class="inline-flex items-center gap-1 border-b-2 py-3" :class="alertsOnly ? 'border-brand text-brand-ink' : 'border-transparent text-muted'" @click="showAlerts(true)">
+              <Bell :size="14" />符合条件
+            </button>
+          </div>
           <div class="sd-rows-2">
             <article v-for="item in rows" :key="item.id" class="sd-feed-row group flex gap-3.5 border-b border-line-soft px-4 py-4 transition-colors last:border-0 hover:bg-line-soft/70 sm:gap-6 sm:px-5 sm:py-[18px]">
               <div class="min-w-0 flex-1">
@@ -195,6 +209,9 @@ const emptyText = computed(() => {
                 </a>
                 <p v-else class="mt-1 line-clamp-2 text-pretty text-[17px] font-semibold leading-[1.4] text-ink" :class="hangClass(item.title)">{{ item.title }}</p>
                 <p v-if="item.views" class="mt-1.5 text-[13px] text-muted">{{ item.views }}</p>
+                <p v-if="item.alert_when && item.notify_eligible && item.matched_terms?.length" class="mt-2 flex items-start gap-1.5 break-words text-xs font-medium text-brand-ink">
+                  <Bell :size="13" class="mt-px shrink-0" /><span class="min-w-0">{{ PAGE_ALERT_LABELS[item.alert_when] }} · {{ item.matched_terms.join('、') }}</span>
+                </p>
                 <ul v-if="item.change_lines?.length" class="mt-2 space-y-1 rounded-xl bg-chip/70 px-3 py-2 text-xs leading-relaxed text-ink-2">
                   <li v-for="(line, idx) in item.change_lines" :key="idx" class="break-words">{{ line }}</li>
                 </ul>
