@@ -16,7 +16,7 @@ from app.clock import utcnow
 from app.communities import COMMUNITY_OPTIONAL_QUERY_DEP, COMMUNITY_SYNC_DEP, DEFAULT_COMMUNITY, get_community
 from app.db import get_session
 from app.models.collect_target import CollectTarget
-from app.models.content import ContentReview, ContentVersion, MetricSnapshot, RawContent, SubtitleCache
+from app.models.content import ContentReview, ContentVersion, RawContent, SubtitleCache
 from app.models.event import Event, EventRevision, Evidence
 from app.models.news_archive import NewsArchive
 from app.models.source import Source
@@ -30,6 +30,7 @@ from app.schemas.api import (
     EventUpdate,
     XiaoheiheShareCreate,
 )
+from app.services.content_preview import latest_metrics
 from app.services.public_cache import invalidate_official_links_cache
 from app.services.subtitle_cache import save_subtitles, subtitle_times
 from app.services.views import events_to_out
@@ -191,18 +192,13 @@ async def list_contents(
         reviews = {row.raw_content_id: row for row in review_rows.scalars()}
 
     latest_versions: dict[int, ContentVersion] = {}
-    latest_metrics: dict[int, dict] = {}
     if content_ids:
         version_ids = [raw.latest_version_id for raw, _, _ in page_items if raw.latest_version_id]
         latest_versions = {row.raw_content_id: row for row in await session.scalars(
             select(ContentVersion).options(defer(ContentVersion.text), defer(ContentVersion.normalized_json))
             .where(ContentVersion.id.in_(version_ids))
         )}
-        last_snapshots = (select(func.max(MetricSnapshot.id)).where(MetricSnapshot.raw_content_id.in_(content_ids))
-                          .group_by(MetricSnapshot.raw_content_id))
-        latest_metrics = dict((await session.execute(
-            select(MetricSnapshot.raw_content_id, MetricSnapshot.metrics).where(MetricSnapshot.id.in_(last_snapshots))
-        )).all())
+    metrics_by_id = await latest_metrics(session, content_ids)
 
     matched_keyword_map = {raw.id: (raw.matched_keywords or [])[:8] for raw, _, _ in page_items}
     fetched = await subtitle_times(session, [
@@ -222,7 +218,7 @@ async def list_contents(
             source_name=name,
             title=latest_versions[raw.id].title if raw.id in latest_versions else None,
             version=latest_versions[raw.id].version if raw.id in latest_versions else None,
-            latest_metrics=latest_metrics.get(raw.id),
+            latest_metrics=metrics_by_id.get(raw.id),
             hidden=raw.hidden,
             manual_hidden=raw.manual_hidden,
             raw_only=raw.raw_only,

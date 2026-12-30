@@ -156,6 +156,33 @@ async def test_contents_listing_after_ingest(client, admin_headers, session):
     assert item["latest_metrics"]["view"] == 680
 
 
+async def test_content_metrics_keep_latest_snapshot_on_each_page(client, admin_headers, session):
+    from datetime import timedelta
+
+    from app.clock import utcnow
+    from app.models import MetricSnapshot, RawContent
+
+    now = utcnow()
+    rows = [RawContent(platform="bilibili", content_type="video", external_id=f"metrics-{i}",
+                       collected_at=now - timedelta(minutes=i)) for i in range(3)]
+    session.add_all(rows)
+    await session.flush()
+    session.add_all([
+        MetricSnapshot(raw_content_id=rows[0].id, metrics={"view": 50}, captured_at=now),
+        MetricSnapshot(raw_content_id=rows[2].id, metrics={"view": 90}, captured_at=now),
+        MetricSnapshot(raw_content_id=rows[0].id, metrics={"view": 49, "like": 3}, captured_at=now),
+    ])
+    await session.commit()
+
+    for offset, expected in [(0, [{"view": 49, "like": 3}, None]), (2, [{"view": 90}]), (4, [])]:
+        response = await client.get("/api/admin/contents", headers=admin_headers,
+                                    params={"limit": 2, "offset": offset})
+        assert response.status_code == 200
+        page = response.json()
+        assert page["total"] == 3
+        assert [item["latest_metrics"] for item in page["items"]] == expected
+
+
 async def test_content_moderation_flow(client, admin_headers, session):
     """管理端内容治理：下架/恢复、公开侧过滤、修订产生新版本、删除、重审入队。"""
     from sqlalchemy import select
