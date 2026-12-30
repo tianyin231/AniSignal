@@ -625,6 +625,8 @@ async def merge_events(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "只能合并同一分区的事件")
     if (source.category == "ai_news") != (target.category == "ai_news"):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "资讯事件只能与资讯事件合并")
+    if source.product_id != target.product_id:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "商品事件只能与同一商品的事件合并")
     if not source.is_active or not target.is_active:
         raise HTTPException(status.HTTP_409_CONFLICT, "事件已停用，请刷新后重试")
 
@@ -635,7 +637,11 @@ async def merge_events(
     )
     moved = 0
     for evidence in list(
-        (await session.execute(select(Evidence).where(Evidence.event_id == source.id))).scalars()
+        (
+            await session.execute(
+                select(Evidence).where(Evidence.event_id == source.id, Evidence.role != "excluded")
+            )
+        ).scalars()
     ):
         if evidence.raw_content_id in existing:
             await session.delete(evidence)
@@ -659,6 +665,10 @@ async def merge_events(
             note=f"合并事件 #{source.id}（迁入 {moved} 条证据）",
         )
     )
+    if target.product_id:
+        from app.services.fulfillment import sync_product_signals
+
+        await sync_product_signals(session, target.product_id)
     await session.commit()
     return {"merged": True, "moved_evidences": moved, "deactivated": source.id}
 

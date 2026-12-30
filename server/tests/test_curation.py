@@ -526,3 +526,36 @@ async def test_manual_visibility_survives_inflight_review(
     # 缺失字段或字符串不能意外恢复/下架。
     for invalid in ({}, {"hidden": "false"}):
         assert (await client.patch(path, headers=admin_headers, json=invalid)).status_code == 422
+
+
+async def test_review_cooldown_records_deferred_without_exhausting_retry_cap(session, monkeypatch):
+    from app.models import AiUsage
+    from app.services.ai import AiPoolCoolingDown, retry_allowed
+
+    await set_setting(
+        session,
+        "ai",
+        {"base_url": "https://api.example.com/v1", "model": "review-model", "api_key": "x"},
+    )
+    await ingest_items(session, "bilibili_search", [dict(VIDEO_RAW, bvid="BVcool")])
+    raw = await session.scalar(select(RawContent))
+
+    async def cooling(*args, **kwargs):
+        raise AiPoolCoolingDown("all keys cooling")
+
+    monkeypatch.setattr(curation, "_cover_data_url", lambda url: None)
+    monkeypatch.setattr(curation, "chat", cooling)
+
+    for _ in range(4):
+        stats = await curation.review_contents(session, [raw.id])
+        assert stats.reviewed == 0 and stats.failed_batches == 1
+
+    statuses = list(await session.scalars(select(AiUsage.status).where(AiUsage.task == "review_content")))
+    assert statuses == ["deferred"] * 4
+    allowed_id = await session.scalar(
+        select(RawContent.id).where(
+            RawContent.id == raw.id,
+            retry_allowed("review_content", utcnow() - timedelta(hours=1)),
+        )
+    )
+    assert allowed_id == raw.id

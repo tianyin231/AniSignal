@@ -538,3 +538,49 @@ async def test_admin_events_can_locate_older_entries_with_stable_pages(client, s
     assert (await find(q=f"#{events[0].id}"))["total"] == 1
     assert (await find(q="%"))["total"] == 1
     assert (await find(q="特别公告", community="nikke"))["total"] == 0
+
+
+async def test_merge_rejects_mismatched_product_and_skips_excluded_evidence(client, session, admin_headers):
+    from app.models import ContentVersion, Product
+    from app.services.events import exclude_evidence
+
+    p1 = Product(slug="p1", name="周边一", community="wuwa")
+    p2 = Product(slug="p2", name="周边二", community="wuwa")
+    session.add_all([p1, p2])
+    await session.flush()
+    e1 = Event(community="wuwa", title="商品一事件", category="presale", product_id=p1.id)
+    e2 = Event(community="wuwa", title="商品二事件", category="presale", product_id=p2.id)
+    e1_dup = Event(community="wuwa", title="商品一重复事件", category="presale", product_id=p1.id)
+    raw_ok = RawContent(platform="rss", content_type="rss_item", community="wuwa", external_id="m-ok")
+    raw_excl = RawContent(platform="rss", content_type="rss_item", community="wuwa", external_id="m-excl")
+    raw_hidden = RawContent(platform="rss", content_type="rss_item", community="wuwa", external_id="m-hid", hidden=True)
+    session.add_all([e1, e2, e1_dup, raw_ok, raw_excl, raw_hidden])
+    await session.flush()
+    session.add_all([
+        ContentVersion(raw_content_id=raw_ok.id, version=1, title="正常证据"),
+        ContentVersion(raw_content_id=raw_excl.id, version=1, title="已排除证据"),
+        ContentVersion(raw_content_id=raw_hidden.id, version=1, title="隐藏证据"),
+        Evidence(event_id=e1_dup.id, raw_content_id=raw_ok.id, role="support"),
+        Evidence(event_id=e1_dup.id, raw_content_id=raw_excl.id, role="excluded"),
+        Evidence(event_id=e2.id, raw_content_id=raw_ok.id, role="support"),
+        Evidence(event_id=e2.id, raw_content_id=raw_hidden.id, role="support"),
+    ])
+    await session.commit()
+
+    # 不同商品的事件不能合并
+    bad = await client.post("/api/admin/events/merge", headers=admin_headers,
+                            json={"source_id": e1_dup.id, "target_id": e2.id})
+    assert bad.status_code == 400
+
+    # 合并同商品事件时跳过 excluded 证据
+    ok = await client.post("/api/admin/events/merge", headers=admin_headers,
+                           json={"source_id": e1_dup.id, "target_id": e1.id})
+    assert ok.status_code == 200 and ok.json()["moved_evidences"] == 1
+    target_evidences = list(await session.scalars(select(Evidence.raw_content_id).where(Evidence.event_id == e1.id)))
+    assert target_evidences == [raw_ok.id]
+
+    # 排除最后一条可见证据后，仅剩隐藏证据时事件停用且返回 deactivated=True
+    remaining, deactivated = await exclude_evidence(session, e2.id, raw_ok.id)
+    assert remaining == 0 and deactivated is True
+    await session.refresh(e2)
+    assert e2.is_active is False

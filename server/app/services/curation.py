@@ -242,6 +242,14 @@ async def review_contents(
             candidate, (decision, usage, failed, duration_ms) = await outcome
             content_id = candidate["id"]
             is_news = get_community(candidate.get("community")).domain == "news"
+            if failed == "deferred":
+                stats.failed_batches += 1
+                await record_usage(
+                    session, task="review_content", config=config, usage=usage,
+                    duration_ms=duration_ms, ref_id=content_id, status="deferred",
+                )
+                await session.commit()
+                continue
             if failed or decision is None or (is_news and decision.get("news") is None):
                 stats.failed_batches += 1
                 await record_usage(
@@ -392,6 +400,9 @@ async def _review_one(
         async with asyncio.timeout(REVIEW_TIMEOUT_SECONDS):
             decision, usage = await attempt_with_text_fallback()
             return decision, usage, False, int((time.monotonic() - started) * 1000)
+    except AiPoolCoolingDown as exc:
+        logger.info("content review deferred for %s: %s", candidate.get("id"), exc)
+        return None, usage, "deferred", int((time.monotonic() - started) * 1000)
     except Exception as exc:  # noqa: BLE001 - 单条失败不阻断其余内容
         logger.warning("content review failed for %s: %r", candidate.get("id"), exc)
         return None, usage, True, int((time.monotonic() - started) * 1000)

@@ -41,7 +41,12 @@ async def status(session):
     reviewed = await session.scalar(select(func.count(ContentReview.raw_content_id)).join(RawContent, RawContent.id == ContentReview.raw_content_id)
         .where(RawContent.community == "ai")) or 0
     grouped = await session.scalar(select(func.count(NewsGrouping.raw_content_id))) or 0
-    calls = await session.scalar(select(func.count(AiUsage.id)).where(AiUsage.created_at >= utcnow() - timedelta(days=1))) or 0
+    calls = await session.scalar(
+        select(func.count(AiUsage.id)).where(
+            AiUsage.created_at >= utcnow() - timedelta(days=1),
+            AiUsage.status != "deferred",
+        )
+    ) or 0
     return {"enabled": True, "read_enabled": True, "engine": "anisignal", "sources": {
         "rows": [source_view(row) for row in rows], "totals": {"total": len(rows),
             "enabled": sum(row.enabled for row in rows), "failing": sum(bool(row.consecutive_failures) for row in rows)}},

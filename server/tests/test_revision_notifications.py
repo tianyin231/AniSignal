@@ -572,3 +572,59 @@ async def test_revision_search_walks_equal_timestamps_until_enough_matches(sessi
         matches=lambda item: item["title"] in {"预约变更 0", "预约变更 1"},
     )
     assert [item["title"] for item in rows] == ["预约变更 1", "预约变更 0"]
+
+
+async def test_source_revision_survives_trailing_noise_and_admin_edit(client, session):
+    from app.services.revision_notifications import load_official_revision_events
+
+    now = utcnow()
+    # 1) v1 -> v2(实质修订) -> v3(同文本退化/无变化重抓)
+    _, noisy, v1_noisy = await _seed_official_notice(
+        session, external_id="trailing-noise", title_v1="维护公告", text_v1="补偿 300",
+        parsed_at_v1=now - timedelta(hours=2),
+    )
+    v2_noisy = await _add_version(
+        session, noisy, 2, title="维护公告", text="补偿 600", parsed_at=now - timedelta(minutes=20),
+    )
+    v3_noisy = await _add_version(
+        session, noisy, 3, title="维护公告", text="补偿 600", parsed_at=now - timedelta(minutes=10),
+    )
+    # 2) v1 -> v2(实质修订) -> v3(+admin 站内修正)
+    _, edited, _ = await _seed_official_notice(
+        session, external_id="trailing-admin", title_v1="活动公告", text_v1="结束时间 11:00",
+        parsed_at_v1=now - timedelta(hours=2),
+    )
+    v2_edited = await _add_version(
+        session, edited, 2, title="活动公告", text="结束时间 13:00", parsed_at=now - timedelta(minutes=15),
+    )
+    v3_admin = ContentVersion(
+        raw_content_id=edited.id, version=3, title="活动公告（已校对）", text="结束时间 13:00",
+        parsed_at=now - timedelta(minutes=5), parser_version="2+admin",
+        normalized_json={"media": [], "extra": {}},
+    )
+    session.add(v3_admin)
+    await session.commit()
+
+    # 全量窗口：两条真实源站修订都不能因为后续噪声版或人工修订而消失
+    recent, _ = await load_official_revision_events(session, limit=10)
+    assert {item["version_id"] for item in recent} == {v2_noisy.id, v2_edited.id}
+
+    # 增量游标：同批扫到 v2+v3 时只发出一次真实源站修订，游标推到最后一条
+    inc, cursor = await load_official_revision_events(session, after_version_id=v1_noisy.id, limit=20)
+    assert {item["version_id"] for item in inc} == {v2_noisy.id, v2_edited.id}
+    assert cursor == v3_admin.id
+
+    # 下一批只扫到后续噪声/人工修订时，不能重复推送历史 v2
+    replay, cursor2 = await load_official_revision_events(session, after_version_id=v2_noisy.id, limit=20)
+    assert [item["version_id"] for item in replay] == [v2_edited.id]
+    assert cursor2 == v3_admin.id
+    none_again, cursor3 = await load_official_revision_events(session, after_version_id=v2_edited.id, limit=20)
+    assert none_again == [] and cursor3 == v3_admin.id and v3_noisy.id < v3_admin.id
+
+    # 个人 RSS mode=revisions 屏蔽 game:kuro 应同时拦截 kuro_cn
+    user = await _register_and_login(client, session, email="rssblock@t.com")
+    user.feed_preferences = {"hidden_platforms": ["game:kuro"]}
+    await session.commit()
+    tok = (await client.get("/api/account/feed-token")).json()["revisions_path"]
+    root = ET.fromstring((await client.get(tok)).text)
+    assert root.findall("./channel/item") == []

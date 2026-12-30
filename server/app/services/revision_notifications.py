@@ -117,7 +117,7 @@ async def load_official_revision_events(
         if since_parsed_at is not None:
             stmt = stmt.where(ContentVersion.parsed_at > since_parsed_at)
         rows = (await session.execute(stmt)).all()
-        items = await _revision_events(session, rows, exclude_keywords, matches)
+        items = await _revision_events(session, rows, exclude_keywords, matches, incremental=True)
         return sorted(items, key=lambda it: it["version_id"]), rows[-1][0] if rows else after_version_id
 
     # 每篇只取最近的源站版本，避免同一篇多次变化占满窗口。最终仍由 Diff 判定是否可推送。
@@ -154,28 +154,43 @@ async def load_official_revision_events(
     return events[:limit], scanned
 
 
-async def _revision_events(session, rows, exclude_keywords, matches):
-    # 同一条内容在同批出现多个新版本时，只按该批中最新的一版比对，避免连发重复提醒。
-    latest_by_content: dict[int, tuple[int, int, datetime, RawContent, str | None]] = {}
-    for ver_id, ver_no, parsed_at, raw, source_name in rows:
-        prev = latest_by_content.get(raw.id)
-        if prev is None or ver_no > prev[1]:
-            latest_by_content[raw.id] = (ver_id, ver_no, parsed_at, raw, source_name)
+async def _revision_events(session, rows, exclude_keywords, matches, *, incremental: bool = False):
+    # 同一条内容在同批出现多个新版本时保留全部版本号，避免后续退化抓取或人工编辑掩盖本批的真实源站修订。
+    by_content: dict[int, tuple[RawContent, str | None, dict[int, int]]] = {}
+    for ver_id, ver_no, _parsed_at, raw, source_name in rows:
+        entry = by_content.get(raw.id)
+        if entry is None:
+            by_content[raw.id] = (raw, source_name, {ver_no: ver_id})
+        else:
+            entry[2][ver_no] = ver_id
 
-    grouped = await load_version_inputs(session, list(latest_by_content))
+    grouped = await load_version_inputs(session, list(by_content))
     base = get_settings().public_base_url.rstrip("/")
     events: list[dict] = []
 
-    for content_id, (ver_id, ver_no, _parsed_at, raw, source_name) in latest_by_content.items():
+    for content_id, (raw, source_name, batch_versions) in by_content.items():
         vlist = grouped.get(content_id) or []
         kept = collapse_substantive_versions(vlist, platform=raw.platform)
         if len(kept) < 2:
             continue
-        target_ver = kept[-1]
-        # 只有当前新入库的版本本身就是有效源站修订才推送，避免风控退化版或历史旧版被误推。
-        if target_ver.origin != "source" or target_ver.version != ver_no:
+        target_idx = next(
+            (
+                idx
+                for idx in range(len(kept) - 1, 0, -1)
+                if kept[idx].origin == "source"
+                and (not incremental or kept[idx].version in batch_versions)
+            ),
+            None,
+        )
+        if target_idx is None:
             continue
-        base_ver = kept[-2]
+        target_ver = kept[target_idx]
+        base_ver = kept[target_idx - 1]
+        event_ver_id = (
+            batch_versions[target_ver.version]
+            if target_ver.version in batch_versions
+            else (target_ver.version_id or max(batch_versions.values()))
+        )
         diff = compute_version_diff(base_ver, target_ver)
         stats = diff.get("stats") or {}
         if not (
@@ -191,7 +206,7 @@ async def _revision_events(session, rows, exclude_keywords, matches):
         item = {
             "content_id": raw.id,
             "id": raw.id,
-            "version_id": ver_id,
+            "version_id": event_ver_id,
             "from_version": base_ver.version,
             "to_version": target_ver.version,
             "parsed_at": target_ver.parsed_at,

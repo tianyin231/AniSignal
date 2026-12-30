@@ -61,6 +61,7 @@ class VersionInput:
     text: str | None
     media: list[Any]
     truncated: bool = False
+    version_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,7 @@ class SubstantiveVersion:
     media_keys: tuple[str, ...]
     truncated: bool
     parser_version: str = ""
+    version_id: int | None = None
 
     @property
     def signature(self) -> tuple[str, str, tuple[str, ...]]:
@@ -172,6 +174,7 @@ def _coerce_input(row: ContentVersion | VersionInput) -> VersionInput:
         text=raw_text,
         media=raw_media,
         truncated=bool(extra.get("truncated")),
+        version_id=row.id,
     )
 
 
@@ -187,6 +190,7 @@ def _to_substantive(item: VersionInput) -> SubstantiveVersion:
         media_keys=media_keys,
         truncated=item.truncated,
         parser_version=(item.parser_version or "").strip(),
+        version_id=item.version_id,
     )
 
 
@@ -745,6 +749,7 @@ def version_inputs_query(content_ids):
     return (
         select(
             ContentVersion.raw_content_id,
+            ContentVersion.id,
             ContentVersion.version,
             ContentVersion.parsed_at,
             ContentVersion.parser_version,
@@ -760,7 +765,7 @@ def version_inputs_query(content_ids):
 
 def group_version_inputs(rows) -> dict[int, list[VersionInput]]:
     grouped: dict[int, list[VersionInput]] = defaultdict(list)
-    for raw_id, version, parsed_at, parser_version, title, text, media_json, truncated_json in rows.all():
+    for raw_id, version_id, version, parsed_at, parser_version, title, text, media_json, truncated_json in rows.all():
         decoded_media = _decode_json_field(media_json)
         decoded_trunc = _decode_json_field(truncated_json)
         grouped[raw_id].append(
@@ -772,6 +777,7 @@ def group_version_inputs(rows) -> dict[int, list[VersionInput]]:
                 text=text,
                 media=decoded_media if isinstance(decoded_media, list) else [],
                 truncated=bool(decoded_trunc) if not isinstance(decoded_trunc, str) else decoded_trunc.lower() == "true",
+                version_id=version_id,
             )
         )
     return grouped

@@ -1108,7 +1108,10 @@ async def split_event(
         raise ValueError("cannot_split_all_evidences")
 
     content_by_id = {
-        row.raw_id: row for row in await load_classified_contents(session)
+        row.raw_id: row
+        for row in await load_classified_contents(
+            session, only_raw_ids={e.raw_content_id for e in evidences}
+        )
     }
     if any(evidence.raw_content_id not in content_by_id for evidence in selected):
         raise ValueError("evidence_not_found")
@@ -1201,9 +1204,13 @@ async def exclude_evidence(
     event.summary_updated_at = None
     event.last_updated_at = utcnow()
 
+    remaining_rows = []
     if other_evidences:
         content_by_id = {
-            row.raw_id: row for row in await load_classified_contents(session)
+            row.raw_id: row
+            for row in await load_classified_contents(
+                session, only_raw_ids={item.raw_content_id for item in other_evidences}
+            )
         }
         remaining_rows = [content_by_id[item.raw_content_id] for item in other_evidences if item.raw_content_id in content_by_id]
         product = await session.get(Product, event.product_id) if event.product_id else None
@@ -1224,7 +1231,7 @@ async def exclude_evidence(
         )
     )
     await refresh_content_fulfillment(session, snapshots)
-    return len(other_evidences), not other_evidences
+    return len(remaining_rows), not event.is_active
 
 
 async def refresh_content_fulfillment(
