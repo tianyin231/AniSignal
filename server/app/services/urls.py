@@ -16,6 +16,17 @@ from app.schemas.validators import (  # noqa: F401 - 保持外部历史导入兼
 )
 
 
+def public_target_name(display_name: str | None, target_value: str) -> str:
+    """公开来源仅展示名称或站点，地址中的路径和查询参数留在管理端。"""
+    value = (display_name or "").strip() or target_value.strip()
+    if "://" not in value and not value.startswith("//"):
+        return value
+    try:
+        return urlsplit(value).hostname or "网页来源"
+    except ValueError:
+        return "网页来源"
+
+
 def is_permitted_egress_ip(raw_ip: str, allow_networks: tuple[ipaddress._BaseNetwork, ...]) -> bool:
     """判定 DNS 解析出的目标 IP 是否允许出站访问（始终拒绝回环/链路本地/未指定/组播）。"""
     ip = ipaddress.ip_address(raw_ip)

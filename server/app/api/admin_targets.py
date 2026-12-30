@@ -3,7 +3,7 @@
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.admin import (
@@ -18,7 +18,7 @@ from app.communities import COMMUNITY_OPTIONAL_QUERY_DEP, COMMUNITY_SYNC_DEP, ge
 from app.db import get_session
 from app.models.collect_target import CollectTarget, supports_view_threshold
 from app.models.product import Product
-from app.models.run import CollectRun
+from app.services.target_health import target_health
 from app.schemas.api import (
     CollectTargetCreate,
     CollectTargetOut,
@@ -159,36 +159,13 @@ async def list_targets(
     if not targets:
         return []
     target_ids = [t.id for t in targets]
-    totals = dict(
-        (
-            await session.execute(
-                select(CollectRun.target_id, func.coalesce(func.sum(CollectRun.items_new), 0))
-                .where(CollectRun.target_id.in_(target_ids))
-                .group_by(CollectRun.target_id)
-            )
-        ).all()
-    )
-    recent = await session.execute(
-        select(CollectRun.target_id, func.count(), func.sum(CollectRun.items_fetched),
-               func.sum(CollectRun.items_filtered), func.avg(CollectRun.duration_ms))
-        .where(CollectRun.target_id.in_(target_ids),
-               CollectRun.started_at >= utcnow() - timedelta(days=7), CollectRun.status == "success")
-        .group_by(CollectRun.target_id)
-    )
+    diagnostics = await target_health(session, target_ids)
     product_targets = set(await session.scalars(
         select(Product.monitor_target_id).where(Product.monitor_target_id.in_(target_ids))
     ))
-    diagnostics = {
-        target_id: {
-            "weekly_filtered_all": int(fetched) if fetched and fetched == filtered else None,
-            "weekly_slow_seconds": round(duration / 1000) if duration and duration >= 20000 else None,
-        }
-        for target_id, runs, fetched, filtered, duration in recent if runs >= 3
-    }
     return [
         CollectTargetOut.model_validate(t).model_copy(
-            update={"total_items_new": int(totals[t.id]) if t.id in totals else None,
-                    "product_monitor": t.id in product_targets, **diagnostics.get(t.id, {})}
+            update={"product_monitor": t.id in product_targets, **diagnostics.get(t.id, {})}
         )
         for t in targets
     ]
@@ -407,6 +384,7 @@ async def update_target(
     if value_changed:
         target.target_value = next_value
         target.last_success_at, target.last_error, target.consecutive_failures = None, None, 0
+        target.last_change_at = None
         if target.platform in ("web_page", "github"):
             next_cfg = dict(target.config or {})
             next_cfg.pop("_http_cache", None)

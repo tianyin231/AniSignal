@@ -3,7 +3,7 @@
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import case, func, select, text
+from sqlalchemy import case, func, select, text, union_all
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,6 +12,7 @@ from app.clock import BJ_OFFSET, beijing_date, utcnow
 from app.communities import COMMUNITIES
 from app.models import (
     AiUsage,
+    AiDailyStat,
     ContentReview,
     RawContent,
     CollectRun,
@@ -20,6 +21,7 @@ from app.models import (
     ContentDailyStat,
 )
 from app.models.enums import RunStatus
+from app.services.urls import public_target_name
 from app.schemas.api import (
     AiDay,
     AiStatistics,
@@ -74,42 +76,33 @@ async def record_collection_stat(session: AsyncSession, run: CollectRun) -> None
     finished = run.finished_at or run.started_at
     day = beijing_date(finished)
     status = str(run.status)
-    row = await session.get(
-        CollectionDailyStat,
-        {"stat_date": day, "target_id": run.target_id, "status": status},
-    )
-    if row is None:
-        row = CollectionDailyStat(
-            stat_date=day,
-            target_id=run.target_id,
-            status=status,
-            runs=0,
-            detailed_runs=0,
-            items_fetched=0,
-            items_filtered=0,
-            items_found=0,
-            items_new=0,
-            items_updated=0,
-            parse_failed=0,
-            official_items=0,
-            community_items=0,
-            duration_ms=0,
-            updated_at=utcnow(),
-        )
-        session.add(row)
-    row.runs += 1
-    row.items_found += run.items_found
-    row.items_new += run.items_new
+    increments = {
+        "runs": 1,
+        "items_found": run.items_found or 0,
+        "items_new": run.items_new or 0,
+    }
     if run.items_fetched is not None:
-        row.detailed_runs += 1
-        row.items_fetched += run.items_fetched
-        row.items_filtered += run.items_filtered or 0
-        row.items_updated += run.items_updated or 0
-        row.parse_failed += run.parse_failed or 0
-        row.official_items += run.official_items or 0
-        row.community_items += run.community_items or 0
-        row.duration_ms += run.duration_ms or 0
-    row.updated_at = utcnow()
+        increments["detailed_runs"] = 1
+        for field in (
+            "items_fetched", "items_filtered", "items_updated", "parse_failed",
+            "official_items", "community_items", "duration_ms",
+        ):
+            increments[field] = getattr(run, field) or 0
+    now = utcnow()
+    values = dict(stat_date=day, target_id=run.target_id, status=status, updated_at=now, **increments)
+    # 多个任务同时完成时以数据库当前计数为准，不能覆盖另一任务刚写入的增量。
+    updates = {key: getattr(CollectionDailyStat, key) + count for key, count in increments.items()}
+    updates["updated_at"] = now
+    if session.get_bind().dialect.name == "sqlite":
+        statement = sqlite_insert(CollectionDailyStat).values(values).on_conflict_do_update(
+            index_elements=["stat_date", "target_id", "status"], set_=updates,
+        )
+    else:
+        statement = mysql_insert(CollectionDailyStat).values(values).on_duplicate_key_update(**updates)
+    await session.execute(statement)
+    key = session.identity_key(CollectionDailyStat, (day, run.target_id, status))
+    if (loaded := session.identity_map.get(key)) is not None:
+        session.expire(loaded)
 
 
 def _rate(part: int, total: int) -> float:
@@ -129,17 +122,23 @@ _AI_GROUPS = {
 async def _ai_statistics(session: AsyncSession, start: date, today: date) -> AiStatistics:
     since = datetime.combine(start, datetime.min.time()) - BJ_OFFSET
     until = datetime.combine(today + timedelta(days=1), datetime.min.time()) - BJ_OFFSET
+    archived_task = AiDailyStat.task
     if session.get_bind().dialect.name == "sqlite":
         day = func.date(AiUsage.created_at, "+8 hours")
     else:
         day = func.date(func.date_add(AiUsage.created_at, text("INTERVAL 8 HOUR")))
-    rows = await session.execute(
+        # 旧表与新建数据库可能分别使用 unicode_ci 和 0900_ai_ci。
+        archived_task = archived_task.collate("utf8mb4_unicode_ci")
+    rows = await session.execute(union_all(
         select(day, AiUsage.task, func.count(), func.sum(AiUsage.prompt_tokens),
                func.sum(AiUsage.completion_tokens), func.sum(AiUsage.total_tokens),
                func.sum(case((AiUsage.status == "ok", 1), else_=0)))
         .where(AiUsage.created_at >= since, AiUsage.created_at < until, AiUsage.status != "deferred")
-        .group_by(day, AiUsage.task)
-    )
+        .group_by(day, AiUsage.task),
+        select(AiDailyStat.stat_date, archived_task, AiDailyStat.calls, AiDailyStat.prompt_tokens,
+               AiDailyStat.completion_tokens, AiDailyStat.total_tokens, AiDailyStat.succeeded)
+        .where(AiDailyStat.stat_date.between(start, today)),
+    ))
     series = {start + timedelta(days=i): AiDay(date=start + timedelta(days=i))
               for i in range((today - start).days + 1)}
     tasks = defaultdict(int)
@@ -157,9 +156,12 @@ async def _ai_statistics(session: AsyncSession, start: date, today: date) -> AiS
         select(func.count(RawContent.id), func.count(ContentReview.raw_content_id))
         .outerjoin(ContentReview, ContentReview.raw_content_id == RawContent.id)
         .where(RawContent.collected_at >= since, RawContent.collected_at < until,
-               RawContent.hidden.is_(False), RawContent.community.in_(domains))
+               RawContent.visible, RawContent.community.in_(domains))
     )).one()
-    lifetime = await session.scalar(select(func.count(AiUsage.id)).where(AiUsage.status != "deferred"))
+    lifetime = await session.scalar(select(
+        select(func.count(AiUsage.id)).where(AiUsage.status != "deferred").scalar_subquery()
+        + select(func.coalesce(func.sum(AiDailyStat.calls), 0)).scalar_subquery()
+    ))
     calls = sum(tasks.values())
     return AiStatistics(days=list(series.values()), lifetime_calls=lifetime,
                         success_rate=_rate(successes, calls) if calls else None,
@@ -300,7 +302,7 @@ async def build_statistics(session: AsyncSession, days: int) -> StatisticsOvervi
             row.target_id,
             {
                 "target_id": row.target_id,
-                "label": display_name or target_value,
+                "label": public_target_name(display_name, target_value),
                 "platform": platform,
                 "target_type": target_type,
                 "runs": 0,
@@ -348,7 +350,7 @@ async def build_statistics(session: AsyncSession, days: int) -> StatisticsOvervi
     recent_runs = [
         StatisticsRecentRun(
             id=run.id,
-            target=display_name or target_value,
+            target=public_target_name(display_name, target_value),
             platform=platform,
             status=str(run.status),
             started_at=run.started_at,

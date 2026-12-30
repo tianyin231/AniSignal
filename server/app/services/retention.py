@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import utcnow
 from app.models import (
-    AiUsage,
     BotDelivery,
     CollectRun,
     ContentVersion,
@@ -20,15 +19,19 @@ from app.models import (
     MetricSnapshot,
     NewsGrouping,
     NotificationDelivery,
+    RawContent,
     RunStatus,
 )
+from app.services.ai_usage_stats import archive_usage
+from app.services.content_diff import version_origin
 from app.services.fingerprint import content_body
+from app.services.revision_index import refresh_revision_index
 
 # 少于这个版本数的内容不可能有可折叠的版本：首版、最新版和最新正文的上一次出现都要留。
 MIN_VERSIONS_TO_COMPACT = 4
 # 热度窗口最长 7 天，详情页只展示最近 10 个点。30 天内保留全部快照，更早的每天留一条。
 METRIC_FULL_DAYS = 30
-# 运维流水表保留期：采集流水 30 天（日统计表长期保留），AI 用量与投递流水 90 天（覆盖最大 90 天统计窗）。
+# 采集流水 30 天，AI 用量和投递流水 90 天。采集和 AI 的日统计长期保留。
 COLLECT_RUN_RETENTION_DAYS = 30
 AI_USAGE_RETENTION_DAYS = 90
 DELIVERY_RETENTION_DAYS = 90
@@ -78,6 +81,9 @@ async def compact_versions(session: AsyncSession) -> int:
     """删除内容的重复版本，返回删除行数。版本号不重排，留下的版本号保持原样。"""
     raw_ids = list(await session.scalars(
         select(ContentVersion.raw_content_id)
+        .join(RawContent, RawContent.id == ContentVersion.raw_content_id)
+        # 网页上的条目恢复、再次下架等往返都是真实的观测记录。
+        .where(RawContent.platform != "web_page")
         .group_by(ContentVersion.raw_content_id)
         .having(func.count() >= MIN_VERSIONS_TO_COMPACT)
     ))
@@ -87,25 +93,31 @@ async def compact_versions(session: AsyncSession) -> int:
         referenced = await _referenced_versions(session, chunk)
         rows = await session.execute(
             select(ContentVersion.raw_content_id, ContentVersion.id, ContentVersion.version,
-                   ContentVersion.title, ContentVersion.text, ContentVersion.normalized_json)
+                   ContentVersion.title, ContentVersion.text, ContentVersion.normalized_json, ContentVersion.parser_version)
             .where(ContentVersion.raw_content_id.in_(chunk))
             .order_by(ContentVersion.raw_content_id, ContentVersion.version)
         )
         by_item: dict[int, list[tuple[int, tuple]]] = defaultdict(list)
         row_ids: dict[tuple[int, int], int] = {}
-        for raw_id, row_id, version, title, text, data in rows:
+        for raw_id, row_id, version, title, text, data, parser in rows:
+            if version_origin(parser) == "admin":
+                referenced.setdefault(raw_id, set()).add(version)
             data = data or {}
             by_item[raw_id].append((version, content_body(title, text, data.get("media"), data.get("extra"))))
             row_ids[raw_id, version] = row_id
-        doomed = [
-            row_ids[raw_id, version]
-            for raw_id, versions in by_item.items()
-            for version in removable_versions(versions, referenced.get(raw_id, set()))
-        ]
+        changed = set()
+        doomed = []
+        for raw_id, versions in by_item.items():
+            redundant = removable_versions(versions, referenced.get(raw_id, set()))
+            if redundant:
+                changed.add(raw_id)
+                doomed.extend(row_ids[raw_id, version] for version in redundant)
         for offset in range(0, len(doomed), BATCH_SIZE):
             await session.execute(
                 delete(ContentVersion).where(ContentVersion.id.in_(doomed[offset:offset + BATCH_SIZE]))
             )
+        if changed:
+            await session.run_sync(refresh_revision_index, changed)
         await session.commit()
         removed += len(doomed)
     return removed
@@ -230,12 +242,7 @@ async def prune_operational_logs(
         CustomCollectRun.started_at,
         run_cutoff,
     )
-    ai_usage_removed = await _prune_by_cutoff(
-        session,
-        AiUsage,
-        AiUsage.created_at,
-        ai_cutoff,
-    )
+    ai_usage_removed = await archive_usage(session, ai_cutoff, size=BATCH_SIZE, batches=MAX_PRUNE_BATCHES)
     bot_deliveries_removed = await _prune_by_cutoff(
         session,
         BotDelivery,

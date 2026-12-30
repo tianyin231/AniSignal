@@ -23,10 +23,14 @@ from app.services.ai import (
     record_usage,
 )
 from app.services.urls import safe_endpoint
+from app.services.ai_usage_stats import lifetime_usage
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/admin/ai", dependencies=[Depends(require_admin)])
+
+_FAILED_CALLS = ("failed", "error", "invalid")
+_ATTENTION_CALLS = (*_FAILED_CALLS, "unknown", "fallback", "partial")
 
 
 class EditorialPolicyBody(BaseModel):
@@ -235,14 +239,14 @@ async def usage_stats(
         select(
             AiUsage.task,
             func.count(AiUsage.id),
-            func.sum(case((AiUsage.status.in_(("failed", "error")), 1), else_=0)),
+            func.sum(case((AiUsage.status.in_(_FAILED_CALLS), 1), else_=0)),
             func.sum(AiUsage.prompt_tokens),
             func.sum(AiUsage.completion_tokens),
             func.sum(AiUsage.total_tokens),
             func.sum(AiUsage.cost),
             func.avg(AiUsage.duration_ms),
         )
-        .where(AiUsage.created_at >= since)
+        .where(AiUsage.created_at >= since, AiUsage.status != "deferred")
         .group_by(AiUsage.task)
     )
     by_task = [
@@ -263,14 +267,11 @@ async def usage_stats(
             func.count(AiUsage.id),
             func.sum(AiUsage.total_tokens),
             func.sum(AiUsage.cost),
-        ).where(AiUsage.created_at >= since)
+        ).where(AiUsage.created_at >= since, AiUsage.status != "deferred")
     )
     calls, tokens, cost = total_row.first()
     # 全部历史
-    all_row = await session.execute(
-        select(func.count(AiUsage.id), func.sum(AiUsage.total_tokens), func.sum(AiUsage.cost))
-    )
-    a_calls, a_tokens, a_cost = all_row.first()
+    a_calls, a_tokens, a_cost = await lifetime_usage(session)
     config = await get_ai_config(session)
     budget = await get_ai_budget_status(session, config, bypass_cache=True)
     return {
@@ -293,11 +294,18 @@ async def usage_stats(
 @router.get("/calls")
 async def recent_calls(
     limit: int = Query(default=30, ge=1, le=100),
+    days: int | None = Query(default=None, ge=1, le=90),
+    outcome: Literal["all", "issues", "deferred", "pending"] = "all",
     session: AsyncSession = Depends(get_session),
 ):
-    rows = await session.execute(
-        select(AiUsage).order_by(AiUsage.id.desc()).limit(limit)
-    )
+    query = select(AiUsage)
+    if days is not None:
+        query = query.where(AiUsage.created_at >= utcnow() - timedelta(days=days))
+    if outcome == "issues":
+        query = query.where(AiUsage.status.in_(_ATTENTION_CALLS))
+    elif outcome != "all":
+        query = query.where(AiUsage.status == outcome)
+    rows = await session.execute(query.order_by(AiUsage.id.desc()).limit(limit))
     return [
         {
             "id": r.id,
@@ -355,39 +363,43 @@ async def review_recent(
 async def review_community(
     community: str = COMMUNITY_REQUIRED_QUERY_DEP,
     limit: int = Query(default=500, ge=1, le=1000, description="单次最多重审条数"),
+    after: int = Query(default=0, ge=0, description="上批返回的内容游标"),
     only_missing: bool = Query(default=False, description="只处理当前没有判定记录的内容（增量补审）"),
     session: AsyncSession = Depends(get_session),
     queue=Depends(get_queue),
 ):
-    """按分区批量重审：清除该分区内容的既有 AI 判定并入队重新审核。
+    """按分区批量重审，审核成功前沿用原判定。
 
     用途：分区归属或审核提示词调整后的存量修正（如 blhx 内容曾按 wuwa 语境
     误判"与鸣潮无关"而下架）。重审会按新判定重新计算下架状态。
     免费模型限流下建议 only_missing=true 小批量多次调用做增量补审。
     """
+    from app.communities import get_community
     from app.models import ContentReview, RawContent
 
-    query = select(RawContent.id).where(RawContent.community == community)
+    if get_community(community).domain == "feed":
+        raise HTTPException(422, "主题流分区不参与内容初审")
+    query = select(RawContent.id).where(
+        RawContent.community == community, RawContent.id > after, RawContent.platform != "xiaoheihe",
+        RawContent.latest_version_id.is_not(None),
+    )
     if only_missing:
         has_review = select(ContentReview.raw_content_id).where(
             ContentReview.raw_content_id == RawContent.id
         ).exists()
         query = query.where(~has_review)
-    ids = list(await session.scalars(query.order_by(RawContent.id).limit(limit)))
-    if not ids:
-        return {"community": community, "cleared": 0, "queued": 0}
-    await session.execute(
-        ContentReview.__table__.delete().where(ContentReview.raw_content_id.in_(ids))
-    )
-    await session.commit()
+    ids = list(await session.scalars(query.order_by(RawContent.id).limit(limit + 1)))
+    next_after = ids[limit - 1] if len(ids) > limit else None
+    ids = ids[:limit]
     queued = 0
-    for start in range(0, len(ids), 50):
-        chunk = ids[start : start + 50]
-        if await queue.enqueue_review(chunk) is not None:
-            queued += len(chunk)
-    if queued < len(ids):
-        logger.warning("review-community: %s items failed to enqueue", len(ids) - queued)
-    return {"community": community, "cleared": len(ids), "queued": queued}
+    try:
+        for start in range(0, len(ids), 50):
+            _, added = await queue.enqueue_review_batch(ids[start:start + 50], force=not only_missing)
+            queued += added
+    except Exception as exc:
+        logger.exception("failed to enqueue community reviews")
+        raise HTTPException(503, "审核队列暂不可用，已入队的任务不受影响，请稍后重试") from exc
+    return {"community": community, "cleared": 0, "selected": len(ids), "queued": queued, "next_after": next_after}
 
 
 @router.post("/translate-missing")

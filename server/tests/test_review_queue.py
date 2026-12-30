@@ -49,3 +49,22 @@ async def test_extraction_sweep_lock_skips_overlap_and_releases_on_failure(sessi
         await extract_entities_sweep({"redis": redis})
     assert redis.eval.await_args.args[2] == "anisignal:extract-sweep-lock"
     assert redis.eval.await_args.args[3] == redis.set.await_args.args[1]
+
+
+async def test_admin_force_review_reports_actual_redis_jobs_and_reaches_worker(session_factory, monkeypatch):
+    from app.services.curation import ReviewStats
+    from app.services.queue import ArqQueue
+    from app.worker.settings import review_contents
+
+    pool = SimpleNamespace(enqueue_job=AsyncMock(side_effect=[None, SimpleNamespace(job_id="review-content:2")]))
+    queue = ArqQueue(pool)
+    first, count = await queue.enqueue_review_batch([1, 2, 2], force=True)
+    assert (first, count) == ("review-content:2", 1)
+    assert pool.enqueue_job.await_count == 2
+    job = pool.enqueue_job.await_args
+    assert job.kwargs["force"] is True and job.kwargs["_job_id"] == "review-content:2"
+    monkeypatch.setattr("app.db.SessionLocal", session_factory)
+    run = AsyncMock(return_value=ReviewStats())
+    monkeypatch.setattr("app.services.curation.review_contents", run)
+    await review_contents({}, job.args[1], force=job.kwargs["force"])
+    assert run.await_args.kwargs["force"] is True

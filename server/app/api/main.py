@@ -4,12 +4,14 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.account import router as account_router
 from app.api.account_bot import router as account_bot_router
@@ -45,6 +47,8 @@ from app.api.reports import (
     public_router as public_reports_router,
 )
 from app.config import get_settings
+from app.db import get_session
+from app.models import RawContent
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +70,8 @@ async def lifespan(app: FastAPI):
             await sync_communities(session)
     except Exception:  # noqa: BLE001 - 空库或测试未建表时静默回退内置分区
         logger.debug("initial community sync skipped", exc_info=True)
-    app.state.redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    # 本地队列自带进程内锁。没有 Redis 服务时直接读库，避免每个缓存键等待多次连接超时。
+    app.state.redis = None if settings.local_mode else Redis.from_url(settings.redis_url, decode_responses=True)
     from app.services.ai import close_ai_http_client, register_ai_redis
     from app.services.public_cache import register_cache_redis
 
@@ -88,7 +93,8 @@ async def lifespan(app: FastAPI):
     register_ai_redis(None)
     await close_ai_http_client()
     register_cache_redis(None)
-    await app.state.redis.aclose()
+    if app.state.redis is not None:
+        await app.state.redis.aclose()
     queue = getattr(app.state, "queue", None)
     if queue is not None:
         await queue.aclose()
@@ -153,3 +159,17 @@ for _router in (
 @app.get("/api/healthz")
 async def healthz():
     return {"status": "ok"}
+
+
+@app.get("/api/readyz")
+async def readyz(request: Request, session: AsyncSession = Depends(get_session)):
+    """就绪检查只检查可读性和必要队列连接，不触发采集，不返回内部错误或连接信息。"""
+    headers = {"Cache-Control": "no-store"}
+    try:
+        async with asyncio.timeout(1.5):
+            await session.scalar(select(RawContent.id).limit(1))
+            if not get_settings().local_mode and not await request.app.state.redis.ping():
+                return JSONResponse({"status": "unavailable"}, status_code=503, headers=headers)
+    except Exception:
+        return JSONResponse({"status": "unavailable"}, status_code=503, headers=headers)
+    return JSONResponse({"status": "ok"}, headers=headers)

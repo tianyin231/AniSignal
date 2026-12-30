@@ -59,6 +59,13 @@ async def test_compact_removes_duplicates_and_keeps_version_numbers(session):
 
     assert [version for version, _ in await versions_of(session, raw)] == [1, 6, 7, 8]
     assert len(await versions_of(session, clean)) == 4
+    from app.services.content_diff import load_revision_summaries
+
+    detail = (await load_revision_summaries(session, [raw.id], platforms={raw.id: raw.platform}))[raw.id]
+    assert raw.revision_count == detail.revision_count
+    await session.refresh(raw)
+    assert raw.revision_count == detail.revision_count
+    assert raw.last_revision_at == detail.last_revision_at
 
 
 async def test_compact_keeps_versions_used_by_scans_and_groupings(session):
@@ -154,3 +161,58 @@ async def test_retention_does_not_fire_outside_the_night_window():
     redis = FakeRedis()
     await loop._enqueue_retention_if_due(redis, datetime(2026, 11, 7, 10, 0))
     assert redis.jobs == []
+
+
+async def test_ai_pruning_preserves_totals_and_beijing_days(client, admin_headers, session, monkeypatch):
+    from app.clock import BJ_OFFSET, beijing_date
+    from app.models import AiUsage
+    from app.services import retention
+    from app.services.statistics import build_statistics
+
+    today = beijing_date()
+    old = datetime.combine(today - timedelta(days=120), datetime.min.time()) - BJ_OFFSET
+    for when, status in [
+        (old - timedelta(seconds=1), "failed"), (old, "ok"), (old, "ok"), (old, "deferred"),
+        (old - timedelta(days=370), "ok"), (utcnow(), "ok"),
+    ]:
+        session.add(AiUsage(task="brief_content", status=status, model="internal",
+                            created_at=when, total_tokens=12, prompt_tokens=10, completion_tokens=2,
+                            cost=0.0031 if status != "deferred" else 0))
+    await session.commit()
+    monkeypatch.setattr(retention, "BATCH_SIZE", 2)
+    before = (await build_statistics(session, 365)).ai
+    assert before.lifetime_calls == 5
+    assert (await retention.prune_operational_logs(session))["ai_usage_removed"] == 5
+    assert (await retention.prune_operational_logs(session))["ai_usage_removed"] == 0
+    annual = (await build_statistics(session, 365)).ai
+    assert annual == before
+    assert annual.days[-122].calls == 1 and annual.days[-121].calls == 2
+    assert annual.success_rate == 75
+    assert annual.by_task == {"内容解读": 4}
+    recent = (await build_statistics(session, 7)).ai
+    assert recent.lifetime_calls == 5 and recent.by_task == {"内容解读": 1}
+    usage = (await client.get("/api/admin/ai/usage", headers=admin_headers)).json()
+    assert usage["window"]["calls"] == 1
+    assert usage["all_time"] == {"calls": 5, "total_tokens": 60, "cost": 0.0155}
+
+
+async def test_failed_usage_archive_rolls_back_deleted_batch(session, monkeypatch):
+    import pytest
+
+    from app.models import AiUsage
+    from app.services import ai_usage_stats
+
+    session.add(AiUsage(task="brief_content", model="local", created_at=utcnow() - timedelta(days=110),
+                        total_tokens=70, cost=0.01))
+    await session.commit()
+
+    async def fail_after_delete(_session, _rows):
+        raise RuntimeError("archive interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ai_usage_stats, "_save_days", fail_after_delete)
+        with pytest.raises(RuntimeError, match="archive interrupted"):
+            await ai_usage_stats.archive_usage(session, utcnow(), size=10, batches=1)
+    assert await ai_usage_stats.lifetime_usage(session) == (1, 70, 0.01)
+    assert await ai_usage_stats.archive_usage(session, utcnow(), size=10, batches=1) == 1
+    assert await ai_usage_stats.lifetime_usage(session) == (1, 70, 0.01)

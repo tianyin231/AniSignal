@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from app.clock import utcnow
 from app.models import AiUsage, EditorialReceipt, SiteSetting
 from app.schemas.ids import json_fingerprint as fingerprint  # noqa: F401 - 对外重导出
-from app.services.ai import AiPoolCoolingDown, ai_available, chat, get_ai_config
+from app.services.ai import AiPoolCoolingDown, _invalidate_budget_cache, ai_available, chat, check_ai_budget, get_ai_config
 from app.services.settings import get_setting
 
 POLICY_KEY = "news_editorial"
@@ -125,6 +125,10 @@ async def call_json(session, *, task: str, ref_id: int, system: str, payload: di
     if receipt and (receipt.attempts >= 3 or receipt.updated_at > now - cooldown):
         await session.commit()
         raise EditorialDeferred("请求处于失败冷却期")
+    # 复用既有回复不产生费用。仅豁免编辑次数时仍遵守全站的每日用量/费用上限。
+    if not await check_ai_budget(session, config):
+        await session.commit()
+        raise EditorialDeferred("今日 AI 预算已用完")
     windows = () if policy.get("calls_unlimited") else (("minute", timedelta(minutes=1)), ("hour", timedelta(hours=1)), ("day", timedelta(days=1)))
     for name, window in windows:
         used = await session.scalar(select(func.count(AiUsage.id)).where(
@@ -165,6 +169,7 @@ async def call_json(session, *, task: str, ref_id: int, system: str, payload: di
     usage.cost = (usage.prompt_tokens * config["price_in"] + usage.completion_tokens * config["price_out"]) / 1e6
     usage.duration_ms, usage.status = int((time.monotonic() - started) * 1000), "ok"
     await session.commit()
+    _invalidate_budget_cache()
     return await _validated(session, receipt, validate)
 
 
@@ -174,6 +179,9 @@ async def _validated(session, receipt, validate):
         return validate(value) if validate else value
     except (ValueError, TypeError) as exc:
         receipt.status, receipt.error = "invalid", str(exc)[:500]
+        usage = await session.get(AiUsage, receipt.usage_id) if receipt.usage_id else None
+        if usage:
+            usage.status = "invalid"
         await session.commit()
         raise EditorialDeferred("模型输出未通过校验，已保留原始回复") from exc
 

@@ -56,6 +56,7 @@ docker compose logs --tail=80 api web collector
 - `api`、`web` 与 `collector` 共用同一份镜像层（不额外占磁盘），但按单职责独立运行与独立输出日志：
   - `api` 启动时自动通过 MySQL `GET_LOCK` 互斥执行 `alembic upgrade head`（新库通过 `0057_baseline` 一步建齐全部数据表，不写入任何作者私站演示数据），随后以前台单进程运行 FastAPI（内部 `:8000`）；
   - `web` 在 `api` 健康就绪后启动 Nuxt 4 Nitro SSR（`:3000`），通过运行时环境变量 `NUXT_API_SSR_BASE=http://api:8000` 反代后端接口，并在入口层拦截 `/api/internal/**` 返回 `404`。
+- 外部监控可请求 `GET /api/readyz`。数据库可读取内容表且 Redis 可连接时返回 200，依赖异常或检查超过 1.5 秒时返回 503。本地免 Docker 模式只检查数据库。`GET /api/healthz` 仍用于进程存活检查。采集和投递是否及时可在后台查看。
 - 如需水平扩展采集并发，可执行 `docker compose up -d --scale collector=2`（调度器自动通过 Redis 原子续租选举单主，单信源采集与每日早报均带分布式互斥锁）。
 
 ---

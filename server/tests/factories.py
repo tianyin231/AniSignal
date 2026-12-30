@@ -17,6 +17,7 @@ class FakeQueue:
         self.enqueued: list[int] = []
         self.notifications: list[int] = []
         self.reviewed: list[int] = []
+        self.forced_reviews: list[int] = []
         self.admin_emails: list[int] = []
 
     async def enqueue_collect(self, target_id: int) -> str | None:
@@ -33,9 +34,15 @@ class FakeQueue:
     async def enqueue_morning(self) -> str | None:
         return "fake-morning-job"
 
-    async def enqueue_review(self, content_ids: list[int]) -> str | None:
+    async def enqueue_review(self, content_ids: list[int], *, force: bool = False) -> str | None:
         self.reviewed.extend(content_ids)
+        if force:
+            self.forced_reviews.extend(content_ids)
         return "fake-review-job"
+
+    async def enqueue_review_batch(self, content_ids: list[int], *, force: bool = False) -> tuple[str | None, int]:
+        job_id = await self.enqueue_review(content_ids, force=force)
+        return job_id, len(content_ids) if job_id else 0
 
     async def enqueue_admin_email(self, delivery_ids: list[int]) -> str | None:
         self.admin_emails.extend(delivery_ids)

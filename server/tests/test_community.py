@@ -186,7 +186,7 @@ async def test_public_contents_community_filter(client, session):
 
 
 async def test_admin_review_community_endpoint(client, session, admin_headers):
-    """按分区批量重审：只清本分区判定并入队，非法分区 422。"""
+    """按分区批量重审：只对本分区强制重跑，成功前保留原有判定，非法分区 422。"""
     await ingest_items(session, "bilibili_search", [_video("BVw2", "鸣潮内容")], community="wuwa")
     await ingest_items(session, "bilibili_search", [_video("BVb2", "碧蓝航线内容")], community="blhx")
     from app.models import ContentReview, RawContent
@@ -206,7 +206,8 @@ async def test_admin_review_community_endpoint(client, session, admin_headers):
         "/api/admin/ai/review-community", params={"community": "blhx"}, headers=admin_headers
     )
     assert resp.status_code == 200
-    assert resp.json() == {"community": "blhx", "cleared": 1, "queued": 1}
+    assert resp.json() == {"community": "blhx", "cleared": 0, "queued": 1, "selected": 1, "next_after": None}
+    assert fake.forced_reviews == [rows["BVb2"].id]
     assert rows["BVb2"].id in fake.reviewed
     assert rows["BVw2"].id not in fake.reviewed
     left = await session.scalar(
@@ -214,19 +215,17 @@ async def test_admin_review_community_endpoint(client, session, admin_headers):
         .select_from(ContentReview)
         .where(ContentReview.raw_content_id == rows["BVb2"].id)
     )
-    assert left == 0
+    assert left == 1
 
-    # only_missing 增量模式：已有判定记录的不再入队（模拟 worker 已重审完成）
+    # only_missing 模式保留原有判定，不会再次入队。
     fake.reviewed.clear()
-    session.add(ContentReview(raw_content_id=rows["BVb2"].id, relevant=True, model="test"))
-    await session.commit()
     resp = await client.post(
         "/api/admin/ai/review-community",
         params={"community": "blhx", "only_missing": True},
         headers=admin_headers,
     )
     assert resp.status_code == 200
-    assert resp.json() == {"community": "blhx", "cleared": 0, "queued": 0}
+    assert resp.json() == {"community": "blhx", "cleared": 0, "queued": 0, "selected": 0, "next_after": None}
     assert fake.reviewed == []
 
     invalid = await client.post(
@@ -352,3 +351,33 @@ async def test_sources_community_all(client, session):
     assert {"甲", "乙"} <= names
     single = await client.get("/api/sources", params={"community": "blhx"})
     assert {s["name"] for s in single.json()["items"]} == {"乙"}
+
+
+async def test_review_queue_preserves_old_decision_on_failure_and_pages(client, session, admin_headers, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.api.main import app
+    from app.models import ContentReview, RawContent
+
+    await ingest_items(session, "bilibili_search", [_video("BVrev1", "鸣潮①"), _video("BVrev2", "鸣潮②")], community="wuwa")
+    ids = list(await session.scalars(select(RawContent.id).order_by(RawContent.id)))
+    session.add_all(ContentReview(raw_content_id=rid, relevant=False, model="old") for rid in ids)
+    await session.commit()
+
+    queue = app.state.queue
+    with monkeypatch.context() as attempt:
+        attempt.setattr(queue, "enqueue_review", AsyncMock(return_value=None))
+        result = await client.post(f"/api/admin/contents/{ids[0]}/review", headers=admin_headers)
+        assert result.status_code == 503
+        assert (await session.get(ContentReview, ids[0], populate_existing=True)).model == "old"
+
+    async def page(after=0):
+        return (await client.post("/api/admin/ai/review-community", headers=admin_headers,
+                                  params={"community": "wuwa", "limit": 1, "after": after})).json()
+
+    first = await page()
+    assert first["queued"] == first["selected"] == 1 and first["next_after"] == ids[0]
+    assert (await page(first["next_after"]))["next_after"] is None
+    assert queue.forced_reviews == ids
+    assert all(row.model == "old" for row in await session.scalars(select(ContentReview)))
+    assert await session.scalar(select(func.count()).select_from(ContentReview)) == 2

@@ -418,15 +418,16 @@ async def rereview_content(
     session: AsyncSession = Depends(get_session),
     queue=Depends(get_queue),
 ):
-    """手动重审：忽略既有判定，重新走多模态审核（结论会覆盖并重新计算下架状态）。"""
-    await _get_content_or_404(session, content_id)
-    await session.execute(
-        ContentReview.__table__.delete().where(ContentReview.raw_content_id == content_id)
-    )
-    await session.commit()
-    job_id = await queue.enqueue_review([content_id])
+    """强制重跑，队列、预算或模型异常时仍保留既有判定及人工决定。"""
+    raw = await _get_content_or_404(session, content_id)
+    if raw.platform == "xiaoheihe" or get_community(raw.community).domain == "feed" or not raw.latest_version_id:
+        raise HTTPException(422, "该内容不参与初审")
+    try:
+        job_id = await queue.enqueue_review([content_id], force=True)
+    except Exception as exc:
+        raise HTTPException(503, "审核队列暂不可用，请稍后重试") from exc
     if job_id is None:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "任务队列暂时不可用")
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "未新增审核任务，可能正在处理中，请稍后重试")
     return {"id": content_id, "status": "queued"}
 
 

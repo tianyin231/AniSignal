@@ -100,14 +100,14 @@ async def send_instant_notifications(ctx) -> dict:
     return await _run_locked_scheduled_job(ctx, "anisignal:instant-notifications-lock", 1900, _run)
 
 
-async def review_contents(ctx, content_ids: list[int]) -> dict:
+async def review_contents(ctx, content_ids: list[int], *, force: bool = False) -> dict:
     """AI 批量筛选与精选评分（失败不影响内容入库）。"""
     from app.db import SessionLocal
     from app.services.curation import review_contents as run
 
     try:
         async with SessionLocal() as session:
-            stats = await run(session, content_ids)
+            stats = await run(session, content_ids, force=force)
             if stats.failed_batches:
                 # 交还 worker 槽位，游戏审核和快讯都允许有限的延迟重试。
                 raise Retry(defer=600)

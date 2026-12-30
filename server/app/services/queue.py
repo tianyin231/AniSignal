@@ -14,6 +14,7 @@ from app.services.ai_jobs import (  # noqa: F401 - 保持外部历史导入兼�
     FAST_QUEUE_NAME,
     enqueue_brief_jobs,
     enqueue_review_jobs,
+    schedule_reviews,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,7 +36,11 @@ class BaseQueue:
     async def enqueue_reports(self) -> str | None:
         raise NotImplementedError
 
-    async def enqueue_review(self, content_ids: list[int]) -> str | None:
+    async def enqueue_review(self, content_ids: list[int], *, force: bool = False) -> str | None:
+        job_id, _ = await self.enqueue_review_batch(content_ids, force=force)
+        return job_id
+
+    async def enqueue_review_batch(self, content_ids: list[int], *, force: bool = False) -> tuple[str | None, int]:
         raise NotImplementedError
 
     async def enqueue_admin_email(self, delivery_ids: list[int]) -> str | None:
@@ -156,14 +161,17 @@ class LocalQueue(BaseQueue):
 
         return self._spawn_session_task("reports", run_scheduled_reports)
 
-    async def enqueue_review(self, content_ids: list[int]) -> str | None:
+    async def enqueue_review_batch(self, content_ids: list[int], *, force: bool = False) -> tuple[str | None, int]:
         from app.services.curation import review_contents
 
-        head = content_ids[0] if content_ids else 0
-        return self._spawn_session_task(
-            f"review:{head}",
-            lambda session: review_contents(session, content_ids),
+        ids = list(dict.fromkeys(content_ids))
+        if not ids:
+            return None, 0
+        job_id = self._spawn_session_task(
+            f"review:{ids[0]}",
+            lambda session: review_contents(session, ids, force=force),
         )
+        return job_id, len(ids)
 
     async def enqueue_admin_email(self, delivery_ids: list[int]) -> str | None:
         from app.services.notifications import send_admin_email
@@ -324,8 +332,8 @@ class ArqQueue(BaseQueue):
         job = await self._pool.enqueue_job("send_periodic_reports", _queue_name=AI_QUEUE_NAME)
         return getattr(job, "job_id", None) if job is not None else None
 
-    async def enqueue_review(self, content_ids: list[int]) -> str | None:
-        return await enqueue_review_jobs(self._pool, content_ids)
+    async def enqueue_review_batch(self, content_ids: list[int], *, force: bool = False) -> tuple[str | None, int]:
+        return await schedule_reviews(self._pool, content_ids, force=force)
 
     async def enqueue_admin_email(self, delivery_ids: list[int]) -> str | None:
         job = await self._pool.enqueue_job("send_admin_emails", delivery_ids)

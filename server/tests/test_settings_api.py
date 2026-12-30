@@ -403,3 +403,31 @@ async def test_ai_base_url_rejects_non_http_scheme(client, admin_headers):
         )
         assert resp.status_code == 200
         assert resp.json()["base_url"] == "http://vllm:8000/v1"
+
+
+async def test_admin_call_filters_match_window_before_limit(session, client, admin_headers):
+    from datetime import timedelta
+
+    from app.clock import utcnow
+    from app.models import AiUsage
+
+    statuses = ("failed", "error", "unknown", "invalid", "partial", "fallback", "deferred", "pending", "ok")
+    session.add(AiUsage(task="news_group", model="test", status="failed", created_at=utcnow() - timedelta(days=3)))
+    session.add_all(AiUsage(task="news_group", model="test", status=value) for value in statuses)
+    await session.commit()
+
+    async def calls(**params):
+        resp = await client.get("/api/admin/ai/calls", headers=admin_headers, params=params)
+        assert resp.status_code == 200
+        return [row["status"] for row in resp.json()]
+
+    assert await calls() == [*reversed(statuses), "failed"]
+    assert await calls(days=1, outcome="issues") == list(reversed(statuses[:6]))
+    assert await calls(days=1, outcome="issues", limit=2) == ["fallback", "partial"]
+    assert await calls(outcome="deferred") == ["deferred"]
+    assert await calls(outcome="pending") == ["pending"]
+    invalid = await client.get("/api/admin/ai/calls?outcome=other", headers=admin_headers)
+    assert invalid.status_code == 422
+    usage = (await client.get("/api/admin/ai/usage?days=1", headers=admin_headers)).json()
+    assert usage["window"]["calls"] == 8
+    assert usage["by_task"][0]["failed"] == 3

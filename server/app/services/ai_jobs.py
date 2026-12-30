@@ -37,14 +37,23 @@ async def enqueue_brief_jobs(redis, content_ids: list[int]) -> int:
 
 async def enqueue_review_jobs(redis, content_ids: list[int]) -> str | None:
     """同一内容排队/执行期间只保留一份审核，完成后允许新版本入队（入慢 AI 队列）。"""
+    job_id, _ = await schedule_reviews(redis, content_ids)
+    return job_id
+
+
+async def schedule_reviews(redis, content_ids: list[int], *, force: bool = False) -> tuple[str | None, int]:
+    """分别返回首个任务 ID 和实际新增数，已在执行的单条任务不重复计数。"""
     first_job_id = None
+    queued = 0
     for content_id in dict.fromkeys(content_ids):
         job = await redis.enqueue_job(
             "review_contents",
             [content_id],
             _job_id=f"review-content:{content_id}",
             _queue_name=AI_QUEUE_NAME,
+            **({"force": True} if force else {}),
         )
-        if job is not None and first_job_id is None:
-            first_job_id = getattr(job, "job_id", None)
-    return first_job_id
+        if job is not None:
+            queued += 1
+            first_job_id = first_job_id or getattr(job, "job_id", None)
+    return first_job_id, queued
