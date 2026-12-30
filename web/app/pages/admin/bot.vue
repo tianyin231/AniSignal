@@ -14,12 +14,11 @@ interface Target {
   calendar_enabled: boolean; calendar_time: string; tools: string[]; delivery_mode: string
 }
 interface BotClient { id: string; name: string; enabled: boolean; online: boolean; version: string; last_seen?: string }
-interface Delivery { id: number; target_id: number; name: string; kind: string; status: string; error: string | null; body: string; rendered_body?: string; created_at: string }
 interface Reminder { id: number; name: string; body: string; due_at: string; status: string }
 const clients = ref<BotClient[]>([])
 const channelLabels = ref<Record<string, string>>({})
 const targets = ref<Target[]>([])
-const deliveries = ref<Delivery[]>([])
+const deliveryReport = ref<{ load: () => Promise<void>, inspectPending: () => void }>()
 const companion = ref<{ counts: Record<string, number>; reminders: Reminder[] }>({ counts: {}, reminders: [] })
 const clientName = ref('')
 const issuedKey = ref('')
@@ -38,9 +37,6 @@ const activeCount = computed(() => targets.value.filter(t => t.enabled).length)
 const onlineCount = computed(() => clients.value.filter(c => c.online).length)
 const inputClass = 'mt-1 w-full rounded-lg border border-line bg-card px-3 py-2 text-sm'
 const toolNames: Record<string, string> = { digest: '今日速报', news: '资讯查询', products: '商品进展', trending: '热度飙升', calendar: '活动日历', codes: '兑换码', revisions: '官方修订' }
-const deliveryKinds: Record<string, string> = { daily: '每日早报', updates: '重要动态', critical: '关键动态', revisions: '官方修订', intent: '语义意图', manual: '手动发送', reminder: '定时提醒', calendar: '日历提醒', chat_push: '群聊主动推送' }
-const statuses: Record<string, string> = { pending: '待发送', sending: '发送中', accepted: '已接收', failed: '发送失败', unknown: '结果待核对', cancelled: '已取消' }
-
 function subscriptionLabel(target: Target) {
   if (target.channels?.length) return target.channels.map(key => channelLabels.value[key] || key).join(' / ')
   const communities = target.communities || (target.community === 'all' ? adminCommunities.value.map(c => c.key) : [target.community])
@@ -59,18 +55,20 @@ async function refresh() {
   loading.value = true
   loadError.value = ''
   try {
-    const [data, logs, state] = await Promise.all([
+    const [data, state] = await Promise.all([
       api<{ clients: BotClient[]; targets: Target[]; channels: Record<string, string> }>('/api/admin/bot'),
-      api<Delivery[]>('/api/admin/bot/deliveries'),
       api<typeof companion.value>('/api/admin/bot/companion'),
+      deliveryReport.value?.load(),
     ])
     clients.value = data.clients
     targets.value = data.targets
     channelLabels.value = data.channels || {}
-    deliveries.value = logs
     companion.value = state
     if (!availableTargets.value.some(t => t.id === selectedId.value)) selectedId.value = availableTargets.value[0]?.id ?? null
-  } catch (e: any) { loadError.value = e?.data?.detail || e.message }
+  } catch (e: any) {
+    loadError.value = e?.data?.detail || e.message
+    toast.err(loadError.value)
+  }
   finally { loading.value = false }
 }
 onMounted(refresh)
@@ -127,15 +125,6 @@ function send() {
     await refresh()
   })
 }
-function retry(row: Delivery) {
-  if (!confirm('请先确认原消息没有送达，再重试。继续？')) return
-  action(`retry-${row.id}`, async () => {
-    const result = await api<{ status: string; error?: string }>(`/api/admin/bot/deliveries/${row.id}/retry`, { method: 'POST' })
-    if (['accepted', 'pending'].includes(result.status)) toast.ok('已重新排队')
-    else toast.err(result.error || '发送失败')
-    await refresh()
-  })
-}
 function cancelReminder(row: Reminder) {
   action(`reminder-${row.id}`, async () => {
     await api(`/api/admin/bot/reminders/${row.id}/cancel`, { method: 'POST' })
@@ -156,7 +145,10 @@ function cancelReminder(row: Reminder) {
       <div class="panel p-4"><p class="text-sm text-muted">插件已连接</p><p class="mt-2 text-xl font-semibold">{{ onlineCount }} / {{ clients.length }}</p></div>
       <div class="panel p-4"><p class="text-sm text-muted">近 24 小时已接收</p><p class="mt-2 text-xl font-semibold">{{ companion.counts.accepted || 0 }}</p></div>
       <div class="panel p-4"><p class="text-sm text-muted">近 24 小时待处理</p><p class="mt-2 text-xl font-semibold">{{ (companion.counts.pending || 0) + (companion.counts.sending || 0) }}</p></div>
-      <div class="panel p-4"><p class="text-sm text-muted">近 24 小时需核对</p><p class="mt-2 text-xl font-semibold">{{ (companion.counts.failed || 0) + (companion.counts.unknown || 0) }}</p></div>
+      <button type="button" class="panel p-4 text-left hover:text-brand-ink" @click="deliveryReport?.inspectPending()">
+        <span class="text-sm text-muted">近 24 小时待核对 ↘</span>
+        <span class="mt-2 block text-xl font-semibold" :class="{ 'text-warn': companion.counts.unknown }">{{ companion.counts.unknown || 0 }}</span>
+      </button>
     </div>
 
     <section class="panel p-5" aria-labelledby="bot-clients-title">
@@ -212,10 +204,6 @@ function cancelReminder(row: Reminder) {
       <div v-for="row in companion.reminders" :key="row.id" class="mt-4 flex flex-wrap items-center gap-3 border-t border-line pt-4 text-sm"><div class="min-w-0 flex-1"><p class="font-medium">#{{ row.id }} · {{ row.name }} · {{ fmtTime(row.due_at) }}</p><p class="mt-1 break-words text-muted">{{ row.body }}</p></div><span>{{ { pending: '待提醒', queued: '已到期，见投递记录', cancelled: '已取消' }[row.status] || row.status }}</span><button v-if="['pending', 'queued'].includes(row.status)" class="min-h-11 text-brand-ink" :disabled="!!busy" @click="cancelReminder(row)">取消提醒</button></div>
     </section>
 
-    <section class="panel p-5">
-      <h2 class="font-semibold">最近投递</h2>
-      <p v-if="!deliveries.length" class="py-5 text-sm text-muted">暂无投递记录</p>
-      <div class="mt-3 divide-y divide-line"><details v-for="row in deliveries" :key="row.id" class="py-3"><summary class="flex cursor-pointer flex-wrap items-center gap-x-4 gap-y-1 text-sm"><span class="font-medium">{{ row.name }}</span><span>{{ deliveryKinds[row.kind] || row.kind }}</span><span :class="row.status === 'accepted' ? 'text-ok' : ['failed', 'unknown'].includes(row.status) ? 'text-warn' : 'text-muted'">{{ statuses[row.status] || row.status }}</span><span class="ml-auto text-xs text-muted">{{ fmtTime(row.created_at) }}</span></summary><p v-if="row.error" class="mt-2 text-sm text-warn">{{ row.error }}</p><pre class="mt-3 whitespace-pre-wrap break-words text-sm text-ink-2">{{ row.rendered_body || row.body }}</pre><details v-if="row.rendered_body && row.rendered_body !== row.body" class="mt-3 text-sm"><summary class="cursor-pointer text-muted">原始资料</summary><pre class="mt-2 whitespace-pre-wrap break-words">{{ row.body }}</pre></details><button v-if="['failed', 'unknown'].includes(row.status)" class="mt-3 min-h-11 text-sm text-brand-ink" :disabled="!!busy" @click="retry(row)">核对后重试</button></details></div>
-    </section>
+    <AdminBotDeliveryReport ref="deliveryReport" :clients="clients" :targets="targets" @changed="refresh" />
   </div>
 </template>

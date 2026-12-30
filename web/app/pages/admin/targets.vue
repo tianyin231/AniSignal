@@ -19,6 +19,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from 'reka-ui'
+import { matchesTargetFilter, targetFilters, type TargetFilter } from '~/utils/source-health'
 import type { CollectTarget } from '~/utils/admin-types'
 import { fmtTime, platformLabels, targetTypeLabels } from '~/utils/admin-types'
 import { useAdminCommunities } from '~/utils/admin-communities'
@@ -474,13 +475,23 @@ const formError = ref<string | null>(null)
 const editingId = ref<number | null>(null)
 
 const communityFilter = ref('')
-const filteredTargets = computed(() =>
+const healthFilter = ref<TargetFilter>('all')
+const communityTargets = computed(() =>
   communityFilter.value ? targets.value.filter(t => t.community === communityFilter.value) : targets.value,
 )
 
+const healthOptions = computed(() => targetFilters.map(([key, label]) => ({
+  key, label, count: communityTargets.value.filter(t => matchesTargetFilter(t, key)).length,
+})))
+const filteredTargets = computed(() => communityTargets.value.filter(t => matchesTargetFilter(t, healthFilter.value)))
+
 const selectedIds = ref<number[]>([])
+watch([communityFilter, healthFilter], () => { selectedIds.value = [] })
+watch(filteredTargets, (items) => {
+  const visible = new Set(items.map(t => t.id))
+  selectedIds.value = selectedIds.value.filter(id => visible.has(id))
+})
 watch(communityFilter, () => {
-  selectedIds.value = []
   void refreshRuns()
 })
 const allFilteredSelected = computed(() =>
@@ -499,6 +510,7 @@ const batchBusy = ref(false)
 async function runBatchTargets(action: 'enable' | 'disable' | 'delete', opts?: { community?: string }) {
   if (batchBusy.value) return
   if (opts?.community) {
+    if (healthFilter.value !== 'all' || communityFilter.value !== opts.community) return
     const label = labelOf(opts.community)
     if (!confirm(`确认移除「${label}」分区下的全部 ${filteredTargets.value.length} 个采集信源？`)) return
   } else {
@@ -1007,6 +1019,9 @@ const rowMenuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-
         </div>
 
         <div class="flex flex-wrap items-center gap-2 text-xs">
+          <select v-model="healthFilter" aria-label="筛选信源状态" class="select h-8 px-2 text-xs" :disabled="batchBusy">
+            <option v-for="option in healthOptions" :key="option.key" :value="option.key">{{ option.label }}（{{ option.count }}）</option>
+          </select>
           <template v-if="selectedIds.length">
             <span class="text-muted">已选 {{ selectedIds.length }} 项</span>
             <button type="button" class="rounded-md bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300" :disabled="batchBusy" @click="runBatchTargets('enable')">批量启用</button>
@@ -1014,7 +1029,7 @@ const rowMenuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-
             <button type="button" class="rounded-md bg-red-500/10 px-2.5 py-1 font-medium text-red-600 hover:bg-red-500/20 dark:text-red-300" :disabled="batchBusy" @click="runBatchTargets('delete')">移除所选</button>
           </template>
           <button
-            v-else-if="communityFilter && filteredTargets.length"
+            v-else-if="communityFilter && healthFilter === 'all' && filteredTargets.length"
             type="button"
             class="rounded-md border border-red-500/30 px-2.5 py-1 text-red-600 hover:bg-red-500/10 dark:text-red-300"
             :disabled="batchBusy"
@@ -1025,28 +1040,28 @@ const rowMenuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-
         </div>
       </div>
 
-      <!-- 精简 6 列信源表 -->
-      <div class="panel overflow-x-auto lg:overflow-visible">
-        <table class="w-full min-w-[660px] text-left text-[13px]">
-          <thead>
-            <tr class="border-b border-line text-xs text-muted">
+      <!-- 窄屏按信源纵向排列，操作与诊断无需横向滚动。 -->
+      <div class="panel overflow-hidden">
+        <table class="block w-full text-left text-[13px] lg:table">
+          <thead class="block lg:table-header-group">
+            <tr class="flex items-center border-b border-line text-xs text-muted lg:table-row">
               <th class="w-9 px-2.5 py-2.5">
                 <input type="checkbox" class="checkbox" :checked="allFilteredSelected" :disabled="!filteredTargets.length" aria-label="全选当前列表" @change="toggleSelectAll">
               </th>
-              <th class="whitespace-nowrap px-2.5 py-2.5 font-medium">信源与分区</th>
-              <th class="whitespace-nowrap px-2.5 py-2.5 font-medium">平台与类型</th>
-              <th class="whitespace-nowrap px-2.5 py-2.5 font-medium">收录策略</th>
-              <th class="whitespace-nowrap px-2.5 py-2.5 font-medium">频率与最近成功</th>
-              <th class="whitespace-nowrap px-2.5 py-2.5 text-right font-medium">操作</th>
+              <th class="whitespace-nowrap py-2.5 font-medium lg:px-2.5">信源与分区</th>
+              <th class="hidden whitespace-nowrap px-2.5 py-2.5 font-medium lg:table-cell">平台与类型</th>
+              <th class="hidden whitespace-nowrap px-2.5 py-2.5 font-medium lg:table-cell">收录策略</th>
+              <th class="hidden whitespace-nowrap px-2.5 py-2.5 font-medium lg:table-cell">采集与变化</th>
+              <th class="ml-auto whitespace-nowrap px-2.5 py-2.5 text-right font-medium">操作</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-line-soft">
-            <tr v-for="target in filteredTargets" :key="target.id" :class="target.enabled ? '' : 'opacity-55'">
-              <td class="px-2.5 py-3 align-top">
+          <tbody class="block divide-y divide-line-soft lg:table-row-group">
+            <tr v-for="target in filteredTargets" :key="target.id" class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-y-1.5 py-3 lg:table-row lg:py-0" :class="target.enabled ? '' : 'opacity-55'">
+              <td class="px-2.5 pt-1 align-top lg:py-3">
                 <input v-model="selectedIds" type="checkbox" :value="target.id" class="checkbox mt-0.5" :aria-label="`选择 ${target.display_name || target.target_value}`">
               </td>
-              <td class="w-full max-w-0 px-2.5 py-3 align-top">
-                <div class="flex flex-wrap items-center gap-1.5">
+              <td class="col-span-2 col-start-2 row-start-1 min-w-0 pr-2.5 align-top lg:w-full lg:max-w-0 lg:px-2.5 lg:py-3">
+                <div class="flex min-h-7 flex-wrap items-center gap-1.5 pr-24 lg:min-h-0 lg:pr-0">
                   <span class="truncate font-semibold text-ink">{{ target.display_name && target.display_name !== target.target_value ? target.display_name : target.target_value }}</span>
                   <span class="chip whitespace-nowrap" :class="badgeOf(target.community)">{{ labelOf(target.community) }}</span>
                   <span v-if="target.is_official" class="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">官方</span>
@@ -1054,8 +1069,14 @@ const rowMenuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-
                 </div>
                 <div v-if="(target.display_name && target.display_name !== target.target_value) || target.web_config?.selector || target.repo_config?.include_prerelease === false" class="mono mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-faint">
                   <span v-if="target.display_name && target.display_name !== target.target_value" class="min-w-0 truncate" :title="target.target_value">{{ target.target_value }}</span>
-                  <span v-if="target.web_config?.selector" class="shrink-0 rounded bg-chip px-1.5 py-0.5 text-[11px] text-muted" :title="`内容区域：${target.web_config.selector}`">{{ target.web_config.selector }}</span>
+                  <span v-if="target.web_config?.selector" class="min-w-0 truncate rounded bg-chip px-1.5 py-0.5 text-[11px] text-muted" :title="`内容区域：${target.web_config.selector}`">{{ target.web_config.selector }}</span>
                   <span v-if="target.repo_config?.include_prerelease === false" class="shrink-0 rounded bg-chip px-1.5 py-0.5 text-[11px] text-muted">仅正式版</span>
+                </div>
+                <div v-if="target.weekly_runs" class="mt-1 flex flex-wrap gap-x-2 text-xs tabular-nums text-muted">
+                  <span>近 7 天采集 {{ target.weekly_runs }} 次</span>
+                  <span v-if="target.weekly_fetched != null">抓取 {{ target.weekly_fetched }}</span>
+                  <span>新增 {{ target.weekly_new }}</span>
+                  <span v-if="target.weekly_updated != null">修订 {{ target.weekly_updated }}</span>
                 </div>
                 <div v-if="target.enabled && (target.weekly_filtered_all || target.weekly_slow_seconds)" class="mt-1 flex flex-wrap gap-x-3 text-xs text-warn">
                   <span v-if="target.weekly_filtered_all">{{ target.product_monitor ? '商品监控 · ' : '' }}近 7 天 {{ target.weekly_filtered_all }} 条全部被过滤</span>
@@ -1065,7 +1086,7 @@ const rowMenuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-
                   {{ formatLastError(target.last_error) }}
                 </p>
               </td>
-              <td class="whitespace-nowrap px-2.5 py-3 align-top text-ink-2">
+              <td class="col-start-2 row-start-2 flex flex-wrap items-baseline gap-x-2 align-top text-ink-2 lg:table-cell lg:whitespace-nowrap lg:px-2.5 lg:py-3">
                 <div>{{ platformLabels[target.platform] ?? target.platform }}</div>
                 <div
                   v-if="(targetTypeLabels[target.target_type] ?? target.target_type) !== (platformLabels[target.platform] ?? target.platform)"
@@ -1074,7 +1095,7 @@ const rowMenuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-
                   {{ targetTypeLabels[target.target_type] ?? target.target_type }}
                 </div>
               </td>
-              <td class="whitespace-nowrap px-2.5 py-3 align-top">
+              <td class="col-start-3 row-start-2 whitespace-nowrap pr-2.5 text-right align-top lg:px-2.5 lg:py-3 lg:text-left">
                 <button
                   type="button"
                   class="chip cursor-pointer whitespace-nowrap transition-colors"
@@ -1091,14 +1112,16 @@ const rowMenuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-
                   <span v-if="target.co_terms?.length" :title="target.co_terms.join('、')">必含 {{ target.co_terms.length }} 词</span>
                 </div>
               </td>
-              <td class="whitespace-nowrap px-2.5 py-3 align-top text-xs">
+              <td class="col-span-2 col-start-2 row-start-3 flex flex-wrap gap-x-3 whitespace-nowrap pr-2.5 align-top text-xs lg:table-cell lg:px-2.5 lg:py-3">
                 <div class="mono tabular-nums text-ink-2">
                   {{ target.platform === 'x' ? '约 ' : '' }}{{ target.interval_minutes }} 分钟
                   <span v-if="target.total_items_new != null" class="text-faint">· 累计 {{ target.total_items_new }}</span>
                 </div>
-                <div class="mono mt-0.5 tabular-nums text-faint">{{ fmtTime(target.last_success_at) }}</div>
+                <div v-if="target.last_success_at" class="mt-0.5 tabular-nums text-muted">成功 {{ fmtTime(target.last_success_at) }}</div>
+                <div v-else-if="target.enabled && !target.consecutive_failures" class="mt-0.5 text-muted">待首次采集</div>
+                <div v-if="target.last_change_at" class="mt-0.5 tabular-nums text-muted">变化 {{ fmtTime(target.last_change_at) }}</div>
               </td>
-              <td class="whitespace-nowrap px-2.5 py-3 text-right align-top">
+              <td class="col-start-3 row-start-1 -mt-0.5 justify-self-end whitespace-nowrap pr-2 text-right align-top lg:mt-0 lg:px-2.5 lg:py-3">
                 <div class="inline-flex items-center gap-0.5">
                   <button
                     type="button"
@@ -1153,9 +1176,9 @@ const rowMenuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-
                 </div>
               </td>
             </tr>
-            <tr v-if="filteredTargets.length === 0">
-              <td colspan="6" class="px-4 py-10 text-center text-sm text-faint">
-                {{ targets.length === 0 ? '暂无采集信源，可点击右上角「导入预设」或「新建信源」' : '当前筛选分区下暂无信源' }}
+            <tr v-if="filteredTargets.length === 0" class="block lg:table-row">
+              <td colspan="6" class="block px-4 py-10 text-center text-sm text-faint lg:table-cell">
+                {{ targets.length === 0 ? '暂无采集信源，可点击右上角「导入预设」或「新建信源」' : '没有符合筛选条件的信源' }}
               </td>
             </tr>
           </tbody>

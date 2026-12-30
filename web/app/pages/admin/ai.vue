@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { Bot, Coins, Cpu, Zap } from 'lucide-vue-next'
+import { fmtTime } from '~/utils/admin-types'
+import { AI_TASK_LABELS, aiCallStatus } from '~/utils/lexicon'
 
 definePageMeta({ layout: 'admin', middleware: 'admin-auth' })
 useSeoMeta({ title: 'AI 配置 · AniSignal 管理看板' })
@@ -26,16 +28,16 @@ interface AiConfig {
   daily_token_limit?: number
   daily_cost_limit?: number
 }
-const TASK_MODEL_FIELDS: Array<{ key: string; label: string; hint: string }> = [
-  { key: 'review_content', label: '内容初审', hint: '调用量最高，可指派轻量便宜模型' },
-  { key: 'intent_filter', label: '语义意图过滤', hint: '用户自然语言订阅的意图编译与微批精判，建议指派轻量高速模型' },
-  { key: 'brief_content', label: '内容解读', hint: '开源项目与主题流中文一句话定位与摘要' },
-  { key: 'periodic_report', label: '周期报告', hint: '日报与周报主题聚类与总览' },
-  { key: 'translate_content', label: '内容翻译', hint: '外语公告/YouTube 机翻' },
-  { key: 'summarize_event', label: '事件摘要', hint: '官方事件核心摘要' },
-  { key: 'extract_entities', label: '日程/官方码抽取', hint: '结构化日期与兑换码提取' },
-  { key: 'discover_products', label: '周边自动发现', hint: '官方公告周边建档与核验' },
-  { key: 'match_official_content', label: '跨平台语义匹配', hint: '多平台官方公告同事件核对' },
+const TASK_MODEL_FIELDS: Array<{ key: string; hint: string }> = [
+  { key: 'review_content', hint: '调用量最高，可指派轻量便宜模型' },
+  { key: 'intent_filter', hint: '用户自然语言订阅的意图编译与微批精判，建议指派轻量高速模型' },
+  { key: 'brief_content', hint: '开源项目与主题流中文一句话定位与摘要' },
+  { key: 'periodic_report', hint: '日报与周报主题聚类与总览' },
+  { key: 'translate_content', hint: '外语公告/YouTube 机翻' },
+  { key: 'summarize_event', hint: '官方事件核心摘要' },
+  { key: 'extract_entities', hint: '结构化日期与兑换码提取' },
+  { key: 'discover_products', hint: '官方公告周边建档与核验' },
+  { key: 'match_official_content', hint: '多平台官方公告同事件核对' },
 ]
 const config = reactive({
   base_url: '',
@@ -80,41 +82,48 @@ const usage = ref<UsageSummary | null>(null)
 const calls = ref<CallRow[]>([])
 const days = ref(7)
 
-async function loadUsage() {
-  const [u, c] = await Promise.all([
-    api<UsageSummary>('/api/admin/ai/usage', { query: { days: days.value } }),
-    api<CallRow[]>('/api/admin/ai/calls', { query: { limit: 30 } }),
-  ])
-  usage.value = u
-  calls.value = c
+const outcome = ref('all')
+const usageBusy = ref(false)
+const usageError = ref('')
+const configError = ref(false)
+let usageRequest = 0
+
+async function loadUsage(callsOnly = false) {
+  const requestId = ++usageRequest
+  usageBusy.value = true
+  usageError.value = ''
+  try {
+    const [u, c] = await Promise.all([
+      callsOnly ? usage.value : api<UsageSummary>('/api/admin/ai/usage', { query: { days: days.value } }),
+      api<CallRow[]>('/api/admin/ai/calls', { query: { days: days.value, outcome: outcome.value, limit: 30 } }),
+    ])
+    if (requestId !== usageRequest) return
+    usage.value = u
+    calls.value = c
+  } catch {
+    if (requestId !== usageRequest) return
+    if (!callsOnly) usage.value = null
+    calls.value = []
+    usageError.value = '调用记录加载失败'
+    toast.err(usageError.value)
+  } finally {
+    if (requestId === usageRequest) usageBusy.value = false
+  }
 }
 
-async function refresh() {
-  await Promise.all([loadConfig(), loadUsage()])
+async function refreshConfig() {
+  configError.value = false
+  try {
+    await loadConfig()
+  } catch {
+    configError.value = true
+    toast.err('AI 配置加载失败')
+  }
 }
-onMounted(() => refresh())
-
-const TASK_LABELS: Record<string, string> = {
-  review_content: '内容初审',
-  intent_filter: '语义意图过滤',
-  brief_content: '内容解读',
-  periodic_report: '周期报告',
-  summarize_event: '事件摘要',
-  translate_content: '内容翻译',
-  assess_product: '商品履约判断',
-  discover_products: '周边自动发现',
-  product_images: '周边图片匹配',
-  extract_entities: '日程 / 官方码抽取',
-  extract_community_codes: '社区前瞻码抽取',
-  match_official_content: '跨平台语义匹配',
-  bot_brief: 'Bot 简报整理',
-  bot_news_dedupe: 'Bot 资讯去重',
-  test: '连通测试',
-  news_group: '资讯事件归组',
-  news_score: '资讯价值评分',
-}
+onMounted(() => Promise.all([refreshConfig(), loadUsage()]))
 
 async function saveConfig() {
+  if (!configView.value || busy.value) return
   busy.value = true; busyWhat.value = 'save'
   try {
     await api('/api/admin/ai/config', {
@@ -258,7 +267,9 @@ async function briefMissing() {
         <div class="sm:col-span-2">
           <label class="block text-xs font-medium text-muted">
             密钥池（每行一个，留空保存 = 保留现有池）
-            <template v-if="configView?.api_keys_count"> · 当前 {{ configView.api_keys_count }} 把（尾号 {{ configView.api_keys_tail.join(' / ') }}）</template>
+            <template v-if="configView?.api_keys_count">
+              · 当前 {{ configView.api_keys_count }} 把<template v-if="configView.api_keys_tail?.length">（尾号 {{ configView.api_keys_tail.join(' / ') }}）</template>
+            </template>
           </label>
           <textarea v-model="config.api_keys" rows="3" placeholder="sk-…（每行一个，请求时自动轮询分摊，命中限流自动换下一把）" class="input mono mt-1 w-full px-3 py-2 text-sm"></textarea>
         </div>
@@ -324,7 +335,7 @@ async function briefMissing() {
             <p class="text-xs font-semibold text-ink-2">按任务覆盖模型（留空使用主模型；高吞吐任务可切轻量模型省流）</p>
             <div class="mt-2 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
               <div v-for="field in TASK_MODEL_FIELDS" :key="field.key">
-                <label class="block text-[11px] text-muted">{{ field.label }} <span class="text-faint">· {{ field.hint }}</span></label>
+                <label class="block text-[11px] text-muted">{{ AI_TASK_LABELS[field.key] }} <span class="text-faint">· {{ field.hint }}</span></label>
                 <input v-model="config.task_models[field.key]" :placeholder="config.model || '沿用主模型'" class="input mt-1 w-full px-2.5 py-1.5 text-xs">
               </div>
             </div>
@@ -333,7 +344,8 @@ async function briefMissing() {
       </div>
 
       <div class="mt-4 flex flex-wrap items-center gap-2">
-        <button class="btn-primary px-4 py-2" :disabled="busy" @click="saveConfig">{{ busyWhat === 'save' ? '保存中…' : '保存配置' }}</button>
+        <button v-if="configError" class="btn-primary px-4 py-2" @click="refreshConfig">重新加载配置</button>
+        <button v-else class="btn-primary px-4 py-2" :disabled="busy || !configView" @click="saveConfig">{{ busyWhat === 'save' ? '保存中…' : '保存配置' }}</button>
         <button class="rounded-md border border-line px-4 py-2 text-sm" :disabled="busy" @click="runTest">{{ busyWhat === 'test' ? '测试中…' : '连通测试' }}</button>
         <button v-if="configView?.api_keys_count" type="button" class="rounded-md border border-red-500/30 px-3 py-2 text-xs text-red-600 hover:bg-red-500/10 dark:text-red-300" :disabled="busy" @click="clearKeyPool">{{ busyWhat === 'clearPool' ? '清空中…' : '清空密钥池' }}</button>
         <span v-if="testResult" class="text-xs" :class="testResult.includes('失败') || testResult.includes('未配置') ? 'text-red-500' : 'text-emerald-600 dark:text-emerald-400'">{{ testResult }}</span>
@@ -359,7 +371,7 @@ async function briefMissing() {
     <section class="panel p-5">
       <div class="flex items-center justify-between">
         <h2 class="text-sm font-semibold">用量统计</h2>
-        <select v-model.number="days" class="select px-2 py-1 text-xs" @change="loadUsage">
+        <select v-model.number="days" aria-label="用量与调用记录时间范围" class="select py-1 pr-8 pl-2 text-xs" :disabled="busy || usageBusy" @change="loadUsage()">
           <option :value="1">近 1 天</option>
           <option :value="7">近 7 天</option>
           <option :value="30">近 30 天</option>
@@ -383,40 +395,56 @@ async function briefMissing() {
           <p class="mono mt-1 text-lg font-semibold">{{ usage?.all_time.cost?.toFixed(4) ?? '—' }}</p>
         </div>
       </div>
-      <table v-if="usage?.by_task?.length" class="mt-4 w-full text-sm">
-        <thead>
-          <tr class="border-b border-line text-left text-xs text-faint">
-            <th class="py-2 pr-3 font-medium">任务</th>
-            <th class="py-2 pr-3 font-medium">调用</th>
-            <th class="py-2 pr-3 font-medium">失败</th>
-            <th class="py-2 pr-3 font-medium">输入</th>
-            <th class="py-2 pr-3 font-medium">输出</th>
-            <th class="py-2 pr-3 font-medium">tokens</th>
-            <th class="py-2 pr-3 font-medium">费用</th>
-            <th class="py-2 font-medium">平均耗时</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="t in usage.by_task" :key="t.task" class="border-b border-line-soft last:border-0">
-            <td class="py-2 pr-3">{{ TASK_LABELS[t.task] ?? t.task }}</td>
-            <td class="mono py-2 pr-3">{{ t.calls }}</td>
-            <td class="mono py-2 pr-3" :class="(t.failed ?? 0) > 0 ? 'text-hot font-semibold' : 'text-faint'">{{ t.failed ?? 0 }}</td>
-            <td class="mono py-2 pr-3">{{ t.prompt_tokens.toLocaleString() }}</td>
-            <td class="mono py-2 pr-3">{{ t.completion_tokens.toLocaleString() }}</td>
-            <td class="mono py-2 pr-3">{{ t.total_tokens.toLocaleString() }}</td>
-            <td class="mono py-2 pr-3">{{ t.cost.toFixed(4) }}</td>
-            <td class="mono py-2">{{ (t.avg_ms / 1000).toFixed(1) }}s</td>
-          </tr>
-        </tbody>
-      </table>
-      <p v-else class="mt-3 text-sm text-faint">暂无 AI 调用记录。</p>
+      <div v-if="usage?.by_task?.length" class="mt-4 overflow-x-auto">
+        <table class="w-full whitespace-nowrap text-sm">
+          <thead>
+            <tr class="border-b border-line text-left text-xs text-faint">
+              <th class="py-2 pr-3 font-medium">任务</th>
+              <th class="py-2 pr-3 font-medium">调用</th>
+              <th class="py-2 pr-3 font-medium">失败</th>
+              <th class="py-2 pr-3 font-medium">输入</th>
+              <th class="py-2 pr-3 font-medium">输出</th>
+              <th class="py-2 pr-3 font-medium">tokens</th>
+              <th class="py-2 pr-3 font-medium">费用</th>
+              <th class="py-2 font-medium">平均耗时</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="t in usage.by_task" :key="t.task" class="border-b border-line-soft last:border-0">
+              <td class="py-2 pr-3">{{ AI_TASK_LABELS[t.task] ?? t.task }}</td>
+              <td class="mono py-2 pr-3">{{ t.calls }}</td>
+              <td class="mono py-2 pr-3" :class="(t.failed ?? 0) > 0 ? 'text-hot font-semibold' : 'text-faint'">{{ t.failed ?? 0 }}</td>
+              <td class="mono py-2 pr-3">{{ t.prompt_tokens.toLocaleString() }}</td>
+              <td class="mono py-2 pr-3">{{ t.completion_tokens.toLocaleString() }}</td>
+              <td class="mono py-2 pr-3">{{ t.total_tokens.toLocaleString() }}</td>
+              <td class="mono py-2 pr-3">{{ t.cost.toFixed(4) }}</td>
+              <td class="mono py-2">{{ (t.avg_ms / 1000).toFixed(1) }}s</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-else class="mt-3 text-sm text-muted">{{ usageBusy ? '正在加载…' : usageError || '暂无 AI 调用记录。' }}</p>
     </section>
 
     <!-- 最近调用 -->
-    <section class="panel overflow-x-auto">
-      <div class="px-5 py-3.5"><h2 class="text-sm font-semibold">最近调用</h2></div>
-      <table v-if="calls.length" class="w-full min-w-2xl text-sm">
-        <thead>
+    <section class="panel" :aria-busy="usageBusy">
+      <div class="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5">
+        <h2 class="text-sm font-semibold">最近调用 · 近 {{ days }} 天</h2>
+        <select
+          v-model="outcome" class="select py-1 pr-8 pl-2 text-xs" aria-label="调用状态"
+          :disabled="busy || usageBusy" @change="loadUsage(true)"
+        >
+          <option value="all">全部状态</option>
+          <option value="issues">异常与回退</option>
+          <option value="deferred">已暂缓</option>
+          <option value="pending">处理中</option>
+        </select>
+      </div>
+      <p v-if="usageError" class="px-5 py-8 text-center text-sm text-hot">
+        {{ usageError }}。<button type="button" class="underline" @click="loadUsage()">重试</button>
+      </p>
+      <table v-else-if="calls.length" class="block w-full text-sm md:table" :class="{ 'opacity-60': usageBusy }">
+        <thead class="hidden md:table-header-group">
           <tr class="border-b border-line-soft text-left text-xs text-muted dark:border-line">
             <th class="px-4 py-2.5 font-medium">时间</th>
             <th class="px-3 py-2.5 font-medium">任务</th>
@@ -426,20 +454,30 @@ async function briefMissing() {
             <th class="px-4 py-2.5 font-medium">状态</th>
           </tr>
         </thead>
-        <tbody>
-          <tr v-for="c in calls" :key="c.id" class="border-b border-line-soft last:border-0">
-            <td class="mono whitespace-nowrap px-4 py-2.5 text-xs">{{ new Date(c.created_at.endsWith('Z') ? c.created_at : c.created_at + 'Z').toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' }) }}</td>
-            <td class="px-3 py-2.5">{{ TASK_LABELS[c.task] ?? c.task }}<span v-if="c.ref_id" class="mono ml-1 text-xs text-faint">#{{ c.ref_id }}</span></td>
-            <td class="mono px-3 py-2.5">{{ c.total_tokens.toLocaleString() }}<span class="ml-1 text-xs text-faint">({{ c.prompt_tokens }}+{{ c.completion_tokens }})</span></td>
-            <td class="mono px-3 py-2.5">{{ c.cost.toFixed(6) }}</td>
-            <td class="mono px-3 py-2.5">{{ (c.duration_ms / 1000).toFixed(1) }}s</td>
-            <td class="px-4 py-2.5">
-              <span class="chip" :class="c.status === 'ok' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : ['fallback', 'partial'].includes(c.status) ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400' : 'bg-red-500/10 text-red-600 dark:text-red-400'">{{ c.status === 'ok' ? '成功' : c.status === 'fallback' ? '校验回退' : c.status === 'partial' ? '部分通过' : '失败' }}</span>
+        <tbody class="block md:table-row-group">
+          <tr
+            v-for="c in calls" :key="c.id"
+            class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5 border-b border-line-soft px-5 py-3 last:border-0 md:table-row md:p-0"
+          >
+            <td class="mono row-start-2 whitespace-nowrap text-xs text-muted md:px-4 md:py-2.5">{{ fmtTime(c.created_at) }}</td>
+            <td class="col-start-1 row-start-1 min-w-0 break-words md:px-3 md:py-2.5">
+              {{ AI_TASK_LABELS[c.task] ?? c.task }}<span v-if="c.ref_id" class="mono ml-1 text-xs text-faint">#{{ c.ref_id }}</span>
+            </td>
+            <td class="mono text-xs md:px-3 md:py-2.5 md:text-sm">
+              {{ c.total_tokens.toLocaleString() }}<span class="md:hidden"> tokens</span>
+              <span class="ml-1 hidden text-xs text-faint md:inline">({{ c.prompt_tokens }}+{{ c.completion_tokens }})</span>
+            </td>
+            <td class="mono text-xs max-md:text-right md:px-3 md:py-2.5 md:text-sm">
+              <span class="text-muted md:hidden">费用 </span>{{ c.cost.toFixed(6) }}
+            </td>
+            <td class="mono col-start-2 row-start-2 text-xs text-muted max-md:text-right md:px-3 md:py-2.5">{{ (c.duration_ms / 1000).toFixed(1) }}s</td>
+            <td class="col-start-2 row-start-1 max-md:text-right md:px-4 md:py-2.5">
+              <span class="chip whitespace-nowrap" :class="aiCallStatus(c.status).tone">{{ aiCallStatus(c.status).label }}</span>
             </td>
           </tr>
         </tbody>
       </table>
-      <p v-else class="px-5 py-8 text-center text-sm text-faint">暂无记录。</p>
+      <p v-else class="px-5 py-8 text-center text-sm text-muted">{{ usageBusy ? '正在加载…' : '暂无符合条件的记录。' }}</p>
     </section>
   </div>
 </template>

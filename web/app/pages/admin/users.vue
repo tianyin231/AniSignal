@@ -341,13 +341,14 @@ async function sendBroadcast() {
 }
 
 /* ---------- 触达记录 ---------- */
-const deliveries = ref<AdminDelivery[]>([])
+type MailDelivery = AdminDelivery & { email: string }
+const deliveries = ref<MailDelivery[]>([])
 const deliveriesLoading = ref(false)
 
 async function refreshDeliveries() {
   deliveriesLoading.value = true
   try {
-    const data = await api<{ items: AdminDelivery[] }>('/api/admin/users/deliveries/recent', {
+    const data = await api<{ items: MailDelivery[] }>('/api/admin/users/deliveries/recent', {
       query: { limit: 30 },
     })
     deliveries.value = data.items

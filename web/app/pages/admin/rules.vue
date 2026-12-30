@@ -90,8 +90,10 @@ async function reparseAll() {
   busy.value = true
   try {
     toast.info('全量重算执行中（可能需要数十秒）…')
-    const result = await api('/api/admin/reparse', { method: 'POST' })
-    toast.ok(`重算完成：检查 ${result.checked} 条，更新 ${result.updated} 条`)
+    const result = await api<{ checked: number, updated: number, failed: number }>('/api/admin/reparse', { method: 'POST' })
+    const summary = `重算完成，检查 ${result.checked} 条，更新 ${result.updated} 条`
+    if (result.failed) toast.err(`${summary}，失败 ${result.failed} 条`)
+    else toast.ok(summary)
     await refresh()
   } catch (exc: any) {
     error.value = `重算失败：${exc?.message}`

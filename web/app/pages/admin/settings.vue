@@ -65,7 +65,7 @@ const xiaoheiheInfo = ref<XiaoheiheView | null>(null)
 const xiaoheiheTestResult = ref('')
 
 // ---------- 媒体可见性 ----------
-interface MediaModesView { image: string; video: string }
+interface MediaModesView { image?: string; video?: string }
 const PLATFORM_MEDIA: { key: string; label: string }[] = [
   { key: 'bilibili', label: 'B 站' },
   { key: 'youtube', label: 'YouTube' },
