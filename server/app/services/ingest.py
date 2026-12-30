@@ -7,14 +7,18 @@
 - 指标变化时记 MetricSnapshot，未变时隔几小时留一条心跳（用于热度榜增量）。
 """
 
+import asyncio
 import logging
+import random
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
+from itertools import batched
 
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import undefer
+from sqlalchemy import select, tuple_
+from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
+from sqlalchemy.orm import defer, undefer
 
 from app.clock import to_naive_utc, utcnow
 from app.communities import COMMUNITIES, DEFAULT_COMMUNITY, get_community, official_merch_bilibili_sources
@@ -99,6 +103,19 @@ class IngestStats:
     community_items: int = 0
     errors: list[str] = field(default_factory=list)
     touched_content_ids: list[int] = field(default_factory=list)
+
+    def record_committed(self, results: list[tuple[bool, bool, int, str] | str]) -> None:
+        for result in results:
+            if isinstance(result, str):
+                self.errors.append(result)
+                continue
+            is_new, changed, content_id, identity = result
+            self.items_new += int(is_new)
+            self.items_updated += int(changed)
+            self.official_items += int(identity == Identity.OFFICIAL)
+            self.community_items += int(identity != Identity.OFFICIAL)
+            if is_new or changed:
+                self.touched_content_ids.append(content_id)
 
 
 def target_source_external_id(platform: str, target_value: str) -> str:
@@ -188,6 +205,118 @@ async def unique_bilibili_owners(session: AsyncSession) -> dict[str, str]:
     }
 
 
+def _parse_items(items, parse, stats: IngestStats, fetch_kind: str):
+    for raw in items:
+        try:
+            normalized = parse(raw)
+            if not normalized.external_id:
+                raise ValueError("parser produced empty external_id")
+            fingerprint = content_fingerprint(normalized)
+        except Exception as exc:  # noqa: BLE001 - 单条解析失败不中断批次
+            stats.parse_failed += 1
+            stats.errors.append(f"parse failed: {exc!r}")
+            logger.warning("parse failed for %s item: %r", fetch_kind, exc)
+            continue
+        yield raw, normalized, fingerprint
+
+
+def _needs_snapshot(latest, metrics) -> bool:
+    return bool(metrics) and (
+        latest is None or latest.metrics != metrics or latest.captured_at <= utcnow() - SNAPSHOT_HEARTBEAT
+    )
+
+
+def _changed_ids(known, items) -> set[int]:
+    ids = set()
+    for raw, item, fingerprint in items:
+        found = known.get((item.platform, item.external_id))
+        if not found:
+            continue
+        content, _, snapshot = found
+        if (
+            content.content_hash != fingerprint or content.community not in COMMUNITIES
+            or not set(_matched_keywords(raw)).issubset(content.matched_keywords or [])
+            or _needs_snapshot(snapshot, item.metrics)
+        ):
+            ids.add(content.id)
+    return ids
+
+
+async def _preload_items(session: AsyncSession, items, *, skip_existing: bool):
+    """仅对可能有写入的旧内容按主键加锁。并发搜索命中时，关键词和指标必须按前一笔提交后的值合并。"""
+    mysql = session.get_bind().dialect.name == "mysql"
+    if len(items) < 2 and not mysql:
+        return {}
+    pairs = [(item.platform, item.external_id) for _, item, _ in items]
+    query = _content_lookup(metrics=not skip_existing and any(item.metrics for _, item, _ in items))
+    known = await _read_items(session, query.where(tuple_(RawContent.platform, RawContent.external_id).in_(pairs)))
+    if mysql and not skip_existing and (ids := _changed_ids(known, items)):
+        await session.execute(select(RawContent.id).where(RawContent.id.in_(ids)).order_by(RawContent.id).with_for_update())
+        # 等待行锁期间另一任务可能刚写入快照，或保留期清理刚删除了整条内容。
+        known = {key: row for key, row in known.items() if row[0].id not in ids}
+        known.update(await _read_items(session, query.where(RawContent.id.in_(ids))))
+    await _remember_new_items(session, known, items)
+    return known
+
+
+async def _remember_new_items(session, known, items):
+    # 同一批已经确认不存在的内容无需逐行再查。已有作者一次读回，新作者仍走逐条创建和唯一键重试。
+    missing = {
+        (item.platform, item.external_id): (item.platform, item.author.external_id) if item.author else None
+        for _, item, _ in items if (item.platform, item.external_id) not in known
+    }
+    authors = {key for key in missing.values() if key and key[1]}
+    sources = {}
+    if authors:
+        rows = await session.scalars(
+            select(Source).where(tuple_(Source.platform, Source.external_id).in_(authors))
+            .options(defer(Source.raw_json)).execution_options(populate_existing=True)
+        )
+        sources = {(row.platform, row.external_id): row for row in rows}
+    for key, author in missing.items():
+        known[key] = (None, sources.get(author), None)
+
+
+def _content_lookup(*, metrics: bool):
+    query = (
+        select(RawContent, Source).outerjoin(Source, Source.id == RawContent.source_id)
+        .options(defer(Source.raw_json))
+        # 长任务在提交后仍可能持有旧 ORM 实例，必须使用本次读到的指纹和人工决定。
+        .execution_options(populate_existing=True)
+    )
+    if metrics:
+        latest = (
+            select(MetricSnapshot.id).where(MetricSnapshot.raw_content_id == RawContent.id)
+            .order_by(MetricSnapshot.id.desc()).limit(1).correlate(RawContent).scalar_subquery()
+        )
+        query = query.add_columns(MetricSnapshot).outerjoin(
+            MetricSnapshot, (MetricSnapshot.raw_content_id == RawContent.id) & (MetricSnapshot.id == latest)
+        )
+    return query
+
+
+async def _read_items(session: AsyncSession, query):
+    return {
+        (row[0].platform, row[0].external_id): (row[0], row[1], row[2] if len(row) == 3 else None)
+        for row in await session.execute(query)
+    }
+
+
+@asynccontextmanager
+async def _ingest_session(session: AsyncSession):
+    if session.get_bind().dialect.name != "mysql":
+        yield session
+        return
+    # 先释放抓取阶段的连接。死锁时只回滚写会话，避免调用方的目标和任务对象一并过期。
+    # 写会话单独使用读已提交，等待行锁后可重读最新关键词和快照，不改变其他业务事务。
+    if session.in_transaction():
+        await session.commit()
+    engine = session.bind.engine if isinstance(session.bind, AsyncConnection) else session.bind
+    bind = engine.execution_options(isolation_level="READ COMMITTED")
+    async with AsyncSession(bind, expire_on_commit=False) as writer:
+        yield writer
+
+
 async def ingest_items(
     session: AsyncSession,
     fetch_kind: str,
@@ -200,60 +329,74 @@ async def ingest_items(
     if fetch_kind not in PARSERS:
         raise ValueError(f"no parser registered for fetch_kind={fetch_kind}")
     parse, parser_version = PARSERS[fetch_kind]
-    rules = await load_rules(session)
     stats = IngestStats(items_found=len(items))
-    write_options = {"skip_existing": True} if skip_existing else {}
-    owners = {}
-    if items and fetch_kind == "bilibili_search" and get_community(community).domain == "game":
-        owners = await unique_bilibili_owners(session)
-    for raw in items:
-        try:
-            normalized = parse(raw)
-            if not normalized.external_id:
-                raise ValueError("parser produced empty external_id")
-        except Exception as exc:  # noqa: BLE001 - 单条解析失败不中断批次
-            stats.parse_failed += 1
-            stats.errors.append(f"parse failed: {exc!r}")
-            logger.warning("parse failed for %s item: %r", fetch_kind, exc)
-            continue
+    async with _ingest_session(session) as writer:
+        owners = {}
+        if items and fetch_kind == "bilibili_search" and get_community(community).domain == "game":
+            owners = await unique_bilibili_owners(writer)
+        rules = await load_rules(writer)
+        for group in batched(_parse_items(items, parse, stats, fetch_kind), 64):
+            retry_first = False
+            attempt = 0
+            while group:
+                try:
+                    results = await _commit_group(
+                        writer, group, parser_version, rules, owners, community, force_official,
+                        skip_existing=skip_existing, retry_first=retry_first,
+                    )
+                except OperationalError as exc:
+                    await writer.rollback()
+                    if attempt >= 3 or not _can_replay(exc):
+                        raise
+                    attempt += 1
+                    await asyncio.sleep(random.uniform(0.02, 0.10) * attempt)
+                    rules = await load_rules(writer)
+                    continue
+                # 到这里事务已经提交。若被唯一键冲突截断，从冲突行换新快照重试一次。
+                stats.record_committed(results)
+                group = group[len(results):]
+                retry_first = True
+                attempt = 0
+        if writer.in_transaction():
+            await writer.commit()
+    return stats
+
+
+def _can_replay(exc: OperationalError) -> bool:
+    # InnoDB 回滚后，驱动清理保存点的 1305 可能盖住原始死锁 1213。
+    args = getattr(exc.orig, "args", ())
+    return bool(args) and (args[0] in (1213, 1205) or (args[0] == 1305 and "SAVEPOINT" in str(exc.orig).upper()))
+
+
+async def _commit_group(
+    session, group, parser_version, rules, owners, community, force_official, *, skip_existing, retry_first,
+):
+    known = await _preload_items(session, group, skip_existing=skip_existing)
+    results = []
+    for raw, normalized, fingerprint in group:
         mid = normalized.author.external_id if normalized.author else None
         owner = owners.get(mid)
-        item_community = owner or community
-        official = mid if owner else force_official
+        # 同一批重复 ID 和撞唯一键的首条必须重读，不能复用刚才的未命中。
+        cached = known.pop((normalized.platform, normalized.external_id), None)
+        if retry_first and not results:
+            cached = None
         try:
-            try:
-                # 两个目标会同时抓到同一条内容。保存点让撞车的这一条单独回滚，
-                # 否则事务作废，同批其余内容和这轮的健康记录都写不进去。
-                async with session.begin_nested():
-                    is_new, changed, content_id, identity = await _ingest_one(
-                        session, normalized, raw, parser_version, rules, item_community, official,
-                        **write_options,
-                    )
-            except IntegrityError:
-                # 撞唯一键说明对方已提交。可重复读的旧快照看不到那一行，重试前先提交换新快照，
-                # 这一条就按“已存在”更新，不用等下一轮。
-                await session.commit()
-                async with session.begin_nested():
-                    is_new, changed, content_id, identity = await _ingest_one(
-                        session, normalized, raw, parser_version, rules, item_community, official,
-                        **write_options,
-                    )
-            stats.items_new += int(is_new)
-            stats.items_updated += int(changed)
-            stats.official_items += int(identity == Identity.OFFICIAL)
-            stats.community_items += int(identity != Identity.OFFICIAL)
-            if is_new or changed:
-                stats.touched_content_ids.append(content_id)
-        except Exception as exc:  # noqa: BLE001
-            stats.errors.append(f"ingest failed: {exc!r}")
-            logger.warning(
-                "ingest failed for %s/%s: %r",
-                normalized.platform,
-                normalized.external_id,
-                exc,
-            )
+            async with session.begin_nested():
+                result = await _ingest_one(
+                    session, normalized, raw, fingerprint, parser_version, rules,
+                    owner or community, mid if owner else force_official, cached, skip_existing,
+                )
+        except OperationalError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 保存点隔离单条错误
+            if isinstance(exc, IntegrityError) and (not retry_first or results):
+                break
+            known.clear()
+            logger.warning("ingest failed for %s/%s: %r", normalized.platform, normalized.external_id, exc)
+            result = f"ingest failed: {exc!r}"
+        results.append(result)
     await session.commit()
-    return stats
+    return results
 
 
 def _matched_keywords(raw: dict) -> list[str]:
@@ -264,28 +407,28 @@ async def _ingest_one(
     session: AsyncSession,
     normalized: NormalizedContent,
     raw: dict,
+    fingerprint: str,
     parser_version: str,
     rules: list,
     community: str = DEFAULT_COMMUNITY,
     force_official: bool | str = False,
-    *,
+    cached: tuple[RawContent | None, Source | None, MetricSnapshot | None] | None = None,
     skip_existing: bool = False,
 ) -> tuple[bool, bool, int, str]:
     """返回 (is_new, fingerprint_changed, content_id, source_identity)。"""
     from app.services.statistics import record_content_stat
 
-    existing = await session.scalar(
-        select(RawContent)
-        .where(
-            RawContent.platform == normalized.platform,
-            RawContent.external_id == normalized.external_id,
-        )
-    )
+    if cached:
+        existing, source, snapshot = cached
+    else:
+        existing = await session.scalar(select(RawContent).where(
+            RawContent.platform == normalized.platform, RawContent.external_id == normalized.external_id,
+        ).execution_options(populate_existing=True).with_for_update())
+        source = snapshot = None
     if existing is not None and skip_existing:
-        identity = await session.scalar(select(Source.identity).where(Source.id == existing.source_id))
+        identity = source.identity if source else await session.scalar(select(Source.identity).where(Source.id == existing.source_id))
         return False, False, existing.id, identity or str(Identity.UNKNOWN)
-    source_id, identity = await _upsert_source(session, normalized, force_official=force_official)
-    fingerprint = content_fingerprint(normalized)
+    source_id, identity = await _upsert_source(session, normalized, force_official=force_official, existing=source)
     if existing is None:
         content = RawContent(
             platform=normalized.platform,
@@ -350,7 +493,13 @@ async def _ingest_one(
         )
         incoming = content_body(normalized.title, normalized.text, normalized.media, normalized.extra)
         recent = await _recent_bodies(session, existing.id)
-        if _would_drop_dynamic_content(normalized, latest) or _is_flapping(incoming, recent):
+        # 单页监控的价格回调、名额恢复等往返都应记录；社交平台维持原防抖策略。
+        watch = normalized.platform == "web_page" and normalized.extra.get("watch_mode") == "page_watch"
+        if (
+            _would_drop_dynamic_content(normalized, latest)
+            or (not watch and _is_flapping(incoming, recent))
+            or await _same_search_excerpt(session, normalized, latest, fingerprint)
+        ):
             changed = False
         elif recent and incoming == recent[0]:
             # 昵称、链接、CDN 分片这类字段变了，内容本身没变：记下新指纹，不算内容更新；
@@ -363,10 +512,10 @@ async def _ingest_one(
         else:
             _add_version(
                 session, existing, (latest.version if latest else 0) + 1,
-                normalized, parser_version, rules,
+                normalized, parser_version, rules, source_json=raw,
             )
             existing.content_hash = fingerprint
-    await _add_changed_snapshot(session, existing, normalized)
+    await _add_changed_snapshot(session, existing, normalized, latest=snapshot)
     return adopted, changed, existing.id, str(identity)
 
 
@@ -412,6 +561,21 @@ def _is_flapping(incoming: tuple, recent: list[tuple]) -> bool:
     return incoming in recent[1:] and len(set(recent)) < len(recent)
 
 
+async def _same_search_excerpt(session, normalized, latest, fingerprint: str) -> bool:
+    """详情暂不可用时，比对两次搜索内容，保留已补全正文。搜索稿确有变化仍要入库。"""
+    if normalized.platform != "miyoushe" or latest is None or normalized.extra.get("detail_enriched"):
+        return False
+    if latest.version == 1:
+        query = select(RawContent.raw_json).where(RawContent.id == latest.raw_content_id)
+    else:
+        query = select(ContentVersion.source_json).where(ContentVersion.id == latest.id)
+    previous = await session.scalar(query)
+    if not previous or not previous.get("detail") or not previous.get("entry"):
+        return False
+    excerpt = parse_post({"entry": previous["entry"]})
+    return content_fingerprint(excerpt) == fingerprint
+
+
 def _would_drop_dynamic_content(
     normalized: NormalizedContent, latest: ContentVersion | None
 ) -> bool:
@@ -447,7 +611,8 @@ def _would_drop_dynamic_content(
 
 
 async def _upsert_source(
-    session: AsyncSession, normalized: NormalizedContent, *, force_official: bool | str = False
+    session: AsyncSession, normalized: NormalizedContent, *, force_official: bool | str = False,
+    existing: Source | None = None,
 ) -> tuple[int | None, str]:
     author = normalized.author
     matched_official = force_official is True or (
@@ -467,12 +632,10 @@ async def _upsert_source(
         else:
             return None, str(Identity.OFFICIAL if matched_official else Identity.UNKNOWN)
     identity = Identity.OFFICIAL if (matched_official or author.official_title) else author.identity
-    existing = await session.scalar(
-        select(Source).where(
-            Source.platform == normalized.platform,
-            Source.external_id == author.external_id,
-        )
-    )
+    if not existing or existing.platform != normalized.platform or existing.external_id != author.external_id:
+        existing = await session.scalar(select(Source).where(
+            Source.platform == normalized.platform, Source.external_id == author.external_id,
+        ).execution_options(populate_existing=True))
     if existing is None:
         source = Source(
             platform=normalized.platform,
@@ -491,16 +654,18 @@ async def _upsert_source(
         await session.flush()
         return source.id, str(source.identity)
     _touch_last_seen(existing, utcnow())
-    if author.name:
+    # 相同字段也会触发 ORM 脏标记，导致只读批次为每一条都创建数据库保存点。
+    if author.name and author.name != existing.name:
         existing.name = author.name
-    if author.official_title:
+    if author.official_title and author.official_title != existing.official_title:
         existing.official_title = author.official_title
-    if author.follower_count is not None:
+    if author.follower_count is not None and author.follower_count != existing.follower_count:
         existing.follower_count = author.follower_count
-    if matched_official or author.official_title or _is_builtin_official(str(normalized.platform), author.external_id):
-        existing.identity = Identity.OFFICIAL
-    elif existing.identity != Identity.OFFICIAL and identity != Identity.UNKNOWN:
-        existing.identity = identity
+    if existing.identity != Identity.OFFICIAL:
+        if matched_official or author.official_title or _is_builtin_official(str(normalized.platform), author.external_id):
+            existing.identity = Identity.OFFICIAL
+        elif identity != Identity.UNKNOWN and identity != existing.identity:
+            existing.identity = identity
     return existing.id, str(existing.identity)
 
 
@@ -512,6 +677,8 @@ def _add_version(
     parser_version: str,
     rules: list,
     community: str | None = None,
+    *,
+    source_json: dict | None = None,
 ) -> None:
     scope = community or content.community
     if get_community(scope).domain == "news":
@@ -532,6 +699,7 @@ def _add_version(
             title=normalized.title,
             text=normalized.text,
             normalized_json=normalized.model_dump(mode="json"),
+            source_json=source_json,
             parser_version=parser_version,
             # 分区缺省时按内容自身归属（重算路径）
             category=classify_content(
@@ -542,7 +710,7 @@ def _add_version(
 
 
 async def _add_changed_snapshot(
-    session: AsyncSession, content: RawContent, normalized: NormalizedContent
+    session: AsyncSession, content: RawContent, normalized: NormalizedContent, *, latest: MetricSnapshot | None = None
 ) -> None:
     """指标没变就不重复记录，线上约三分之一的快照与上一条相同。
 
@@ -550,16 +718,14 @@ async def _add_changed_snapshot(
     """
     if not normalized.metrics:
         return
-    latest = await session.scalar(
+    latest = latest or await session.scalar(
         select(MetricSnapshot)
         .where(MetricSnapshot.raw_content_id == content.id)
         .order_by(MetricSnapshot.id.desc())
         .limit(1)
     )
-    if (latest is not None and latest.metrics == normalized.metrics
-            and latest.captured_at > utcnow() - SNAPSHOT_HEARTBEAT):
-        return
-    _add_snapshot(session, content, normalized)
+    if _needs_snapshot(latest, normalized.metrics):
+        _add_snapshot(session, content, normalized)
 
 
 def _add_snapshot(
@@ -589,66 +755,87 @@ _REPARSE_KIND = {
 }
 
 
+def _reparse_kind(content: RawContent, payload: dict) -> str | None:
+    if payload.get("archive_source") == "custom_source_items":
+        return "custom_source_archive"
+    if content.platform == "game_official":
+        return "nikke_notices" if content.external_id.startswith("nikke_global:") else "game_official_notices"
+    return {
+        "x": "x_posts",
+        "rss": "rss_feed",
+        "web_page": "web_page_watch",
+        "github": "github_trending" if content.content_type == "repo" else "github_releases",
+        "xiaoheihe": "xiaoheihe_posts",
+        "steam": "steam_notices",
+        "vndb": "vndb_releases",
+    }.get(content.platform) or _REPARSE_KIND.get(content.content_type)
+
+
+def _replay_input(content: RawContent, latest: ContentVersion | None):
+    # 旧库只保留了首版的原始输入。后续版本没有自己的输入时，只能基于最新快照重分类。
+    # 人工修订的标题与正文也必须保留，且不能替换上一次来源指纹。
+    if latest and (latest.version > 1 or "+admin" in latest.parser_version) and not latest.source_json:
+        normalized = NormalizedContent.model_validate({
+            "platform": content.platform, "content_type": content.content_type, "external_id": content.external_id,
+            **(latest.normalized_json or {}), "title": latest.title, "text": latest.text,
+        })
+        return normalized, latest.parser_version, None
+    payload = (latest.source_json if latest else None) or content.raw_json
+    if not payload:
+        return None
+    kind = _reparse_kind(content, payload)
+    if not kind:
+        return None
+    parse, parser_version = PARSERS[kind]
+    return parse(payload), parser_version, payload
+
+
 async def reparse_contents(
     session: AsyncSession, platform: str, content_type: str | None = None,
     *, content_ids: list[int] | None = None,
 ) -> dict:
-    """用当前 parser + 分类词典重算已入库内容（原始数据不可覆盖、解析可重算）。
-
-    parser 升级或词典调整后调用：指纹或分类变化的内容追加新 ContentVersion，
-    指标快照不动。
-    """
-    query = select(RawContent).options(undefer(RawContent.raw_json)).where(RawContent.platform == platform)
+    """按主键分批读取当前版本及重放输入，重算时保留原始记录和指标快照。"""
+    query = (
+        select(RawContent, ContentVersion)
+        .outerjoin(ContentVersion, ContentVersion.id == RawContent.latest_version_id)
+        .options(undefer(RawContent.raw_json), undefer(ContentVersion.source_json))
+        .where(RawContent.platform == platform)
+        .order_by(RawContent.id)
+    )
     if content_type:
         query = query.where(RawContent.content_type == content_type)
     if content_ids is not None:
         query = query.where(RawContent.id.in_(content_ids))
-    rows = list((await session.execute(query)).scalars())
     rules = await load_rules(session)
-    checked = updated = failed = 0
-    for content in rows:
-        kind = {
-            "x": "x_posts",
-            "rss": "rss_feed",
-            "web_page": "web_page_watch",
-            "github": "github_releases",
-            "xiaoheihe": "xiaoheihe_posts",
-            "steam": "steam_notices",
-        }.get(
-            content.platform
-        ) or _REPARSE_KIND.get(content.content_type)
-        if (content.raw_json or {}).get("archive_source") == "custom_source_items":
-            kind = "custom_source_archive"
-        elif content.platform == "game_official":
-            kind = "nikke_notices" if content.external_id.startswith("nikke_global:") else "game_official_notices"
-        if kind is None or not content.raw_json:
-            continue
-        parse, parser_version = PARSERS[kind]
-        try:
-            normalized = parse(content.raw_json)
-        except Exception as exc:  # noqa: BLE001
-            failed += 1
-            logger.warning("reparse failed for %s/%s: %r", platform, content.external_id, exc)
-            continue
-        checked += 1
-        latest = await session.scalar(
-            select(ContentVersion)
-            .where(ContentVersion.raw_content_id == content.id)
-            .order_by(ContentVersion.version.desc())
-            .limit(1)
-        )
-        if _would_drop_dynamic_content(normalized, latest):
-            continue
-        category = classify_content(normalized, rules, content.community)
-        fingerprint = content_fingerprint(normalized)
-        if (
-            fingerprint == content.content_hash
-            and latest is not None
-            and latest.category == category
-        ):
-            continue
-        _add_version(session, content, ((latest.version if latest else 0) + 1), normalized, parser_version, rules)
-        content.content_hash = fingerprint
-        updated += 1
+    checked = updated = failed = cursor = 0
+    while True:
+        rows = (await session.execute(query.where(RawContent.id > cursor).limit(128))).all()
+        if not rows:
+            break
+        for content, latest in rows:
+            try:
+                replay = _replay_input(content, latest)
+            except Exception as exc:  # noqa: BLE001
+                failed += 1
+                logger.warning("reparse failed for %s/%s: %s", platform, content.id, type(exc).__name__)
+                continue
+            if replay is None:
+                continue
+            normalized, parser_version, payload = replay
+            checked += 1
+            if _would_drop_dynamic_content(normalized, latest):
+                continue
+            category = classify_content(normalized, rules, content.community)
+            fingerprint = content_fingerprint(normalized) if payload is not None else content.content_hash
+            if latest and fingerprint == content.content_hash and latest.category == category:
+                continue
+            _add_version(session, content, (latest.version if latest else 0) + 1, normalized, parser_version, rules,
+                         source_json=payload)
+            content.content_hash = fingerprint
+            updated += 1
+        cursor = rows[-1][0].id
+        await session.flush()
+        if len(rows) < 128:
+            break
     await session.commit()
     return {"checked": checked, "updated": updated, "failed": failed}

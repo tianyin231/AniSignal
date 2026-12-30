@@ -1,5 +1,7 @@
 """kuro / miyoushe / youtube 解析器单测（样例结构按 data-sources.md 与接口文档整理）。"""
 
+import pytest
+
 from app.parsers.kuro import parse_notice
 from app.parsers.miyoushe import parse_post
 from app.parsers.youtube import parse_rss_item
@@ -94,3 +96,79 @@ async def test_miyoushe_details_bounded_and_ordered(monkeypatch):
     rows = await miyoushe.MiyousheCollector().search_posts("test", 4)
     assert peak == 2
     assert [row["detail"] for row in rows] == ["1", None, "3", "4"]
+
+
+@pytest.mark.parametrize(("status", "headers"), [(429, {}), (503, {"Retry-After": "120"})])
+async def test_miyoushe_throttling_stops_optional_details_but_keeps_search(monkeypatch, status, headers, caplog):
+    import httpx
+
+    from app.collectors import miyoushe
+
+    calls = []
+    rows = [{"post_id": i, "content": f"正文{i}"} for i in range(1, 11)]
+
+    def respond(request):
+        if request.url.path.endswith("/searchPosts"):
+            return httpx.Response(200, json={"retcode": 0, "data": {"posts": rows}})
+        calls.append(request.url.params["post_id"])
+        return httpx.Response(status, headers=headers)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(miyoushe.httpx, "AsyncClient", lambda **kwargs: client)
+    collector = miyoushe.MiyousheCollector()
+    collector._retries = 0
+    with caplog.at_level("INFO", logger=miyoushe.__name__):
+        results = await collector.search_posts("test", 10)
+    assert f"HTTP {status}" in caplog.text
+    assert 1 <= len(calls) <= 2
+    assert results == [{"entry": row, "detail": None} for row in rows]
+
+
+async def test_miyoushe_detail_deadline_keeps_completed_and_cancels_pending(monkeypatch):
+    import asyncio
+
+    from app.collectors import miyoushe
+
+    cancelled = []
+    calls = []
+
+    async def get_json(client, url, params, **kwargs):
+        if url == miyoushe.SEARCH_URL:
+            return {"data": {"posts": [{"post_id": i} for i in (1, 1, 2, 3, 4)]}}
+        post_id = params["post_id"]
+        calls.append(post_id)
+        if post_id == "1":
+            return {"data": {"post": {"content": "完整正文"}}}
+        try:
+            await asyncio.sleep(0.5)
+        finally:
+            cancelled.append(post_id)
+        return {"data": {"post": {"content": "过期"}}}
+
+    monkeypatch.setattr(miyoushe, "get_json", get_json)
+    monkeypatch.setattr(miyoushe, "DETAIL_BUDGET_SECONDS", 0.05)
+    results = await miyoushe.MiyousheCollector().search_posts("test", 5)
+    assert calls == ["1", "2", "3"] and sorted(cancelled) == ["2", "3"]
+    assert [row["entry"]["post_id"] for row in results] == [1, 1, 2, 3, 4]
+    assert [bool(row["detail"]) for row in results] == [True, True, False, False, False]
+
+
+async def test_miyoushe_search_error_is_not_an_empty_success(monkeypatch):
+    from app.collectors import miyoushe
+
+    async def rejected(*args, **kwargs):
+        return {"retcode": -1, "data": None}
+
+    monkeypatch.setattr(miyoushe, "get_json", rejected)
+    with pytest.raises(miyoushe.CollectorError):
+        await miyoushe.MiyousheCollector().search_posts("test", 2)
+
+
+def test_miyoushe_nested_detail_respects_post_id_and_fallback():
+    payload = {"post": {"post_id": "58957682", "content": "完整正文", "images": ["photo"]}, "stat": {"view": 8}}
+    normalized = parse_post(dict(MIYOUSHE_ITEM, detail={"post": payload}))
+    assert normalized.text == "完整正文" and normalized.media == ["photo"]
+    assert normalized.metrics["view"] == 8
+    payload["post"]["post_id"] = "other"
+    assert parse_post(dict(MIYOUSHE_ITEM, detail={"post": payload})).text == "正文摘要"
+    assert parse_post(dict(MIYOUSHE_ITEM, detail="incomplete")).text == "正文摘要"

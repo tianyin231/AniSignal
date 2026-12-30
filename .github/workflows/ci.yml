@@ -42,12 +42,13 @@ jobs:
           enable-cache: true
           cache-dependency-glob: server/uv.lock
       - run: uv sync --frozen
-      - name: Verify empty MySQL 8.4 baseline migration and schema parity
+      - name: Verify MySQL 8.4 migration, schema parity and concurrent ingestion
         env:
           ANISIGNAL_DATABASE_URL: mysql+asyncmy://root:root@127.0.0.1:3306/anisignal_ci
         run: |
           uv run --frozen alembic upgrade head
           uv run --frozen alembic check
+          uv run --frozen python -m pytest -q tests/mysql_ingest.py
       - run: uv run --frozen pytest -q
 
   web:

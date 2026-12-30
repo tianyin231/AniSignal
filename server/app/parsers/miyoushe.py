@@ -9,18 +9,22 @@ from datetime import datetime, timezone
 from app.models.enums import Platform
 from app.schemas.content import ContentType, NormalizedAuthor, NormalizedContent
 
-PARSER_VERSION = "1"
+PARSER_VERSION = "2"
 
 
 def parse_post(raw: dict) -> NormalizedContent:
     entry = raw.get("entry") or {}
     post = entry.get("post") if isinstance(entry.get("post"), dict) else entry
     user = entry.get("user") if isinstance(entry.get("user"), dict) else {}
-    detail = raw.get("detail") or {}
-    detail_post = detail.get("post") if isinstance(detail.get("post"), dict) else {}
-
+    detail = _first_dict(raw.get("detail"))
+    # getPostFull 既可能直接返回帖子，也可能在 post 下再包一层 post / stat。
+    envelope = _first_dict(detail.get("post"), detail)
+    detail_post = _first_dict(envelope.get("post"), envelope)
     post_id = str(post.get("post_id") or detail_post.get("post_id") or "")
-    stat = _first_dict(detail_post.get("stat"), post.get("stat"), entry.get("stat"))
+    if detail_post.get("post_id") and str(detail_post["post_id"]) != post_id:
+        detail_post = envelope = detail = {}
+    stat = _first_dict(detail_post.get("stat"), envelope.get("stat"), detail.get("stat"),
+                       post.get("stat"), entry.get("stat"))
     metrics = {
         "view": _int(stat.get("view")),
         "like": _int(stat.get("like")),
@@ -43,7 +47,10 @@ def parse_post(raw: dict) -> NormalizedContent:
         published_at=_created_at(post.get("created_at") or detail_post.get("created_at")),
         media=images,
         metrics=metrics,
-        extra={"forum": _first_dict(entry.get("forum")).get("name")},
+        extra={
+            "forum": _first_dict(entry.get("forum")).get("name"),
+            **({"detail_enriched": True} if detail_post.get("content") else {}),
+        },
     )
 
 

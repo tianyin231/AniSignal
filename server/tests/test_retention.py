@@ -196,6 +196,26 @@ async def test_ai_pruning_preserves_totals_and_beijing_days(client, admin_header
     assert usage["all_time"] == {"calls": 5, "total_tokens": 60, "cost": 0.0155}
 
 
+async def test_compaction_keeps_admin_edits_and_page_transitions(session):
+    from app.services.ingest import ingest_items
+
+    edited = await add_item(session, "edited", ["A", "B", "A", "B", "A", "B"])
+    version = await session.scalar(select(ContentVersion).where(
+        ContentVersion.raw_content_id == edited.id, ContentVersion.version == 2))
+    version.parser_version = "1+admin"
+    await session.commit()
+    for state in ("开放报名", "报名截止", "开放报名", "报名截止", "开放报名", "报名截止"):
+        await ingest_items(session, "web_page_watch", [{
+            "title": "通知", "text": state, "url": "https://example.org/event", "watch_mode": "page_watch"
+        }])
+    webpage = await session.scalar(select(RawContent).where(RawContent.platform == "web_page"))
+    assert len(await versions_of(session, webpage)) == 6
+    await compact_versions(session)
+    assert (2, "B") in await versions_of(session, edited)
+    assert len(await versions_of(session, webpage)) == 6
+    assert webpage.revision_count == 5
+
+
 async def test_failed_usage_archive_rolls_back_deleted_batch(session, monkeypatch):
     import pytest
 

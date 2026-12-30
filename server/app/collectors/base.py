@@ -90,7 +90,7 @@ async def get_json(
             return resp.json()
         except (httpx.HTTPError, ValueError) as exc:
             last_error = exc
-    raise CollectorError(f"GET {url} failed after retries: {last_error}")
+    raise CollectorError(f"GET {url} failed after retries: {last_error}") from last_error
 
 
 @asynccontextmanager
