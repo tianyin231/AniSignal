@@ -137,12 +137,12 @@ const excerpt = computed(() => {
       </div>
       <div v-if="showCover" class="aspect-[4/3] w-[108px] shrink-0 self-start overflow-hidden rounded-xl bg-chip sm:aspect-[16/10] sm:w-[160px]">
         <img
-          :src="imageUrl(item.cover, 320)"
-          :srcset="imageSrcset(item.cover, [160, 320])"
-          sizes="(min-width: 640px) 160px, 108px"
-          alt=""
           referrerpolicy="no-referrer"
           loading="lazy"
+          sizes="(min-width: 640px) 160px, 108px"
+          :srcset="imageSrcset(item.cover, [160, 320])"
+          :src="imageUrl(item.cover, 320)"
+          alt=""
           decoding="async"
           data-cover
           class="sd-tile-img size-full object-cover"

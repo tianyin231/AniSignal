@@ -11,9 +11,9 @@ watch(() => props.src, () => { failed.value = false })
 <template>
   <img
     v-if="src && !failed && mediaMode(platform, 'image') === 'show'"
-    :src="imageUrl(src, hero ? 1280 : 320)" :srcset="imageSrcset(src, hero ? [640, 960, 1280] : [160, 320])"
-    :sizes="hero ? '(min-width: 640px) 58vw, 100vw' : '144px'" :loading="hero ? 'eager' : 'lazy'"
-    alt="" referrerpolicy="no-referrer" class="object-cover"
+    referrerpolicy="no-referrer" :loading="hero ? 'eager' : 'lazy'"
+    :sizes="hero ? '(min-width: 640px) 58vw, 100vw' : '144px'" :srcset="imageSrcset(src, hero ? [640, 960, 1280] : [160, 320])"
+    :src="imageUrl(src, hero ? 1280 : 320)" alt="" class="object-cover"
     :class="hero ? 'object-center' : 'aspect-video shrink-0 rounded-lg object-top'"
     @load="emit('loaded', $event.target as HTMLImageElement)"
     @error="failed = true; emit('failed')"

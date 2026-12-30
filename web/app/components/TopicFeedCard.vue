@@ -191,12 +191,12 @@ function markFailed(url: string) {
             <ImageIcon class="pointer-events-none absolute inset-0 m-auto size-6 text-faint" aria-hidden="true" />
             <img
               :key="visibleImages[0]"
-              :src="imageUrl(visibleImages[0], 320)"
-              :srcset="imageSrcset(visibleImages[0], [160, 320])"
-              sizes="(min-width: 640px) 160px, 112px"
-              alt=""
               referrerpolicy="no-referrer"
               :loading="priority ? 'eager' : 'lazy'"
+              sizes="(min-width: 640px) 160px, 112px"
+              :srcset="imageSrcset(visibleImages[0], [160, 320])"
+              :src="imageUrl(visibleImages[0], 320)"
+              alt=""
               decoding="async"
               data-cover
               class="sd-tile-img absolute inset-0 size-full object-cover"
@@ -207,12 +207,12 @@ function markFailed(url: string) {
             <div v-for="(img, idx) in visibleImages" :key="img" class="relative aspect-[16/10] overflow-hidden rounded-xl bg-chip">
               <ImageIcon class="pointer-events-none absolute inset-0 m-auto size-6 text-faint" aria-hidden="true" />
               <img
-                :src="imageUrl(img, 320)"
-                :srcset="imageSrcset(img, [160, 320])"
-                sizes="(min-width: 640px) 220px, 33vw"
-                alt=""
                 referrerpolicy="no-referrer"
                 :loading="priority ? 'eager' : 'lazy'"
+                sizes="(min-width: 640px) 220px, 33vw"
+                :srcset="imageSrcset(img, [160, 320])"
+                :src="imageUrl(img, 320)"
+                alt=""
                 decoding="async"
                 class="absolute inset-0 size-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
                 @error="markFailed(img)"

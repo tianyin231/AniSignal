@@ -26,13 +26,13 @@ watch(() => props.src, () => { failed.value = portrait.value = false })
     <img
       ref="img"
       data-cover
-      :src="imageUrl(src, 1280)"
-      :srcset="imageSrcset(src, [640, 1280])"
-      sizes="(min-width: 1024px) 900px, 100vw"
-      alt=""
       referrerpolicy="no-referrer"
-      decoding="async"
       fetchpriority="high"
+      sizes="(min-width: 1024px) 900px, 100vw"
+      :srcset="imageSrcset(src, [640, 1280])"
+      :src="imageUrl(src, 1280)"
+      decoding="async"
+      alt=""
       class="sd-tile-img relative size-full"
       :class="portrait ? 'object-contain' : 'object-cover'"
       @load="measure"

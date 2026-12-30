@@ -406,12 +406,12 @@ watch(() => props.contentId, () => {
                   @click="emit('openImage', m)"
                 >
                   <img
-                    :src="imageUrl(m, 320)"
-                    :srcset="imageSrcset(m, [160, 320])"
-                    sizes="(min-width: 640px) 25vw, 50vw"
-                    alt=""
                     referrerpolicy="no-referrer"
                     loading="lazy"
+                    sizes="(min-width: 640px) 25vw, 50vw"
+                    :srcset="imageSrcset(m, [160, 320])"
+                    :src="imageUrl(m, 320)"
+                    alt=""
                     decoding="async"
                     class="aspect-video w-full object-cover"
                     @error="markBroken(m)"
@@ -457,12 +457,12 @@ watch(() => props.contentId, () => {
                   @click="emit('openImage', m)"
                 >
                   <img
-                    :src="imageUrl(m, 320)"
-                    :srcset="imageSrcset(m, [160, 320])"
-                    sizes="(min-width: 640px) 25vw, 50vw"
-                    alt=""
                     referrerpolicy="no-referrer"
                     loading="lazy"
+                    sizes="(min-width: 640px) 25vw, 50vw"
+                    :srcset="imageSrcset(m, [160, 320])"
+                    :src="imageUrl(m, 320)"
+                    alt=""
                     decoding="async"
                     class="aspect-video w-full object-cover"
                     @error="markBroken(m)"

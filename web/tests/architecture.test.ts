@@ -59,3 +59,19 @@ test('前端源码与样式表不得重新引入已淘汰的 .panel-glass 样式
   }
   assert.deepEqual(violations, [], `以下文件使用了历史同义类 .panel-glass，请统一使用 .panel：${violations.join(', ')}`)
 })
+
+test('响应式图片须在浏览器选图前设置来源策略和显示尺寸', () => {
+  const violations: string[] = []
+  for (const file of walkFiles(WEB_APP_DIR, ['.vue'])) {
+    const text = readFileSync(file, 'utf-8')
+    for (const [tag] of text.matchAll(/<img\b(?:[^">]|"[^"]*")*>/g)) {
+      if (!tag.includes(':srcset=')) continue
+      // Vue 会按模板顺序写入属性。先写 src 或 srcset 会提前发出携带页面来源的请求。
+      const beforeSource = tag.split(/\s:src(?:set)?=/, 1)[0]
+      if (!beforeSource.includes('referrerpolicy="no-referrer"') || !/\s:?sizes=/.test(beforeSource)) {
+        violations.push(relative(WEB_APP_DIR, file))
+      }
+    }
+  }
+  assert.deepEqual(violations, [])
+})

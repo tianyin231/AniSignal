@@ -29,14 +29,14 @@ watch(() => props.src, () => {
          详情画廊与缩略图保持 contain 看全图 -->
     <img
       v-if="src && !failed" ref="imgEl" :key="src"
-      :src="imageUrl(src, 960)"
-      :srcset="imageSrcset(src, [480, 960, 1440])"
-      sizes="(min-width: 1024px) 420px, (min-width: 640px) 50vw, 100vw"
-      :alt="`${name}官方商品图`"
+      referrerpolicy="no-referrer"
       :loading="priority ? 'eager' : 'lazy'"
       :fetchpriority="priority ? 'high' : 'auto'"
+      sizes="(min-width: 1024px) 420px, (min-width: 640px) 50vw, 100vw"
+      :srcset="imageSrcset(src, [480, 960, 1440])"
+      :src="imageUrl(src, 960)"
       decoding="async"
-      referrerpolicy="no-referrer"
+      :alt="`${name}官方商品图`"
       class="absolute inset-0 size-full transition-opacity" :style="{ opacity: loaded ? 1 : 0 }"
       @load="loaded = true"
       :class="cover

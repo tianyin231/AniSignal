@@ -77,15 +77,15 @@ const rowCols = computed(() => ({ 1: 'sm:grid-cols-1', 2: 'sm:grid-cols-2', 3: '
         >
           <img
             v-if="card.item.cover && !failed.includes(card.item.id)"
-            :src="imageUrl(card.item.cover, card.lead ? 1600 : 640)"
-            :srcset="imageSrcset(card.item.cover, card.lead ? [640, 960, 1600] : [320, 640])"
-            :sizes="card.lead ? '(min-width: 1792px) 820px, (min-width: 1280px) 680px, (min-width: 640px) 50vw, 84vw' : '(min-width: 1280px) 400px, (min-width: 640px) 25vw, 84vw'"
-            alt=""
-            data-cover
-            decoding="async"
             referrerpolicy="no-referrer"
             :loading="index === 0 ? 'eager' : 'lazy'"
             :fetchpriority="index === 0 ? 'high' : 'auto'"
+            :sizes="card.lead ? '(min-width: 1792px) 820px, (min-width: 1280px) 680px, (min-width: 640px) 50vw, 84vw' : '(min-width: 1280px) 400px, (min-width: 640px) 25vw, 84vw'"
+            data-cover
+            decoding="async"
+            :srcset="imageSrcset(card.item.cover, card.lead ? [640, 960, 1600] : [320, 640])"
+            :src="imageUrl(card.item.cover, card.lead ? 1600 : 640)"
+            alt=""
             class="sd-tile-img absolute inset-0 -z-10 size-full object-cover"
             @error="failed.push(card.item.id)"
           >

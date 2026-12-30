@@ -356,7 +356,7 @@ useSeoMeta({
               :class="item.cell"
               @click="lightboxIndex = item.index"
             >
-              <img :src="imageUrl(item.src, 640)" :srcset="imageSrcset(item.src, [320, 640, 1280])" sizes="(min-width: 1024px) 450px, (min-width: 640px) 50vw, 100vw" alt="" referrerpolicy="no-referrer" loading="lazy" decoding="async" class="sd-tile-img size-full object-cover">
+              <img referrerpolicy="no-referrer" loading="lazy" sizes="(min-width: 1024px) 450px, (min-width: 640px) 50vw, 100vw" :srcset="imageSrcset(item.src, [320, 640, 1280])" :src="imageUrl(item.src, 640)" alt="" decoding="async" class="sd-tile-img size-full object-cover">
             </button>
           </div>
           <div v-else class="space-y-2">

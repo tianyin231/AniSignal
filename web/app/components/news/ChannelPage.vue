@@ -443,12 +443,12 @@ onBeforeUnmount(() => {
                   @click.capture="isContentRoute(item) && openWithCover($event, String(item.id))"
                 >
                   <img
-                    :src="imageUrl(rowCover(item.id), 320)"
-                    :srcset="imageSrcset(rowCover(item.id), [160, 320])"
-                    sizes="(min-width: 640px) 160px, 108px"
-                    alt=""
                     referrerpolicy="no-referrer"
                     loading="lazy"
+                    sizes="(min-width: 640px) 160px, 108px"
+                    :srcset="imageSrcset(rowCover(item.id), [160, 320])"
+                    :src="imageUrl(rowCover(item.id), 320)"
+                    alt=""
                     decoding="async"
                     data-cover
                     class="sd-tile-img size-full object-cover"
