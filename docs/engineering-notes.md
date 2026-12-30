@@ -46,7 +46,7 @@
 ## 四、前端（Nuxt 4 / Tailwind 4）与反代边界
 
 - **Nitro 反代 Host 改写**：后端拼接对外 RSS、分享或回调链接时，禁止直接使用 `request.base_url`（反代环境下为内网地址），统一读取 `ANISIGNAL_PUBLIC_BASE_URL`。
-- **随机壁纸链路**：壁纸原图由浏览器**直连图床 CDN**，禁止经由应用服务端中转压缩；`/wallpaper/download` 仅放行短期签发过的地址防止开放代理；`WallpaperToggle` 按钮需以 `status` 作为 `key` 重挂载避免 Vue patchFlag 子节点不更新。
+- **随机壁纸链路**：壁纸原图由浏览器**直连图床 CDN**，禁止经由应用服务端中转压缩；图床解析或加载失败时回退到本站提供的山湖壁纸。`/wallpaper/download` 仅放行内置图片和短期签发且逐跳校验过的公网图片；`WallpaperToggle` 按钮需以 `status` 作为 `key` 重挂载避免 Vue patchFlag 子节点不更新。
 - **Nuxt 自动导入重名检查**：`web/app/utils/` 下的具名导出会被 Nuxt 全局自动导入，跨文件复用类型或常量时避免在多个 utils 文件导出同名标识符（例如 `lexicon.ts` 导出 `PlatformKey`，`data.ts` 对外暴露 `Platform`）。
 - **桌面表格内溢出菜单**：表格容器使用 `overflow-x-auto lg:overflow-visible`，并在末 1~2 行将溢出菜单向上翻转（`bottom-full`），避免 `⋯` 弹出层被滚动容器裁切。
 

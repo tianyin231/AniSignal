@@ -37,6 +37,7 @@ from app.api.custom import router as custom_router
 from app.api.mcp import router as mcp_router
 from app.api.project import router as project_router
 from app.api.public import router as public_router
+from app.api.public_wallpaper import router as public_wallpaper_router
 from app.api.public_calendar import router as public_calendar_router
 from app.api.public_entities import router as public_entities_router
 from app.api.public_feeds import router as public_feeds_router
@@ -132,6 +133,7 @@ for _router in (
     admin_reports_router,
     companion_admin_router,
     public_router,
+    public_wallpaper_router,
     public_calendar_router,
     public_entities_router,
     public_feeds_router,
