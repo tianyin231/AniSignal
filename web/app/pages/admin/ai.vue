@@ -56,6 +56,7 @@ const config = reactive({
 const advancedOpen = ref(false)
 const configView = ref<AiConfig | null>(null)
 const testResult = ref('')
+const testOk = ref(true)
 
 async function loadConfig() {
   configView.value = await api<AiConfig>('/api/admin/ai/config')
@@ -163,12 +164,15 @@ async function runTest() {
   if (busy.value) return
   busy.value = true; busyWhat.value = 'test'
   testResult.value = ''
+  testOk.value = true
   try {
     const r = await api<{ ok: boolean; message: string }>('/api/admin/ai/test', { method: 'POST' })
+    testOk.value = r.ok
     testResult.value = `${new Date().toLocaleTimeString('zh-CN', { hour12: false })} · ${r.message}`
     r.ok ? toast.ok('LLM 连通正常') : toast.err('LLM 连通失败')
     await loadUsage()
   } catch (exc: any) {
+    testOk.value = false
     testResult.value = exc?.data?.detail ?? '测试失败'
     toast.err('测试请求失败')
   } finally { busy.value = false; busyWhat.value = '' }
@@ -347,8 +351,8 @@ async function briefMissing() {
         <button v-if="configError" class="btn-primary px-4 py-2" @click="refreshConfig">重新加载配置</button>
         <button v-else class="btn-primary px-4 py-2" :disabled="busy || !configView" @click="saveConfig">{{ busyWhat === 'save' ? '保存中…' : '保存配置' }}</button>
         <button class="rounded-md border border-line px-4 py-2 text-sm" :disabled="busy" @click="runTest">{{ busyWhat === 'test' ? '测试中…' : '连通测试' }}</button>
-        <button v-if="configView?.api_keys_count" type="button" class="rounded-md border border-red-500/30 px-3 py-2 text-xs text-red-600 hover:bg-red-500/10 dark:text-red-300" :disabled="busy" @click="clearKeyPool">{{ busyWhat === 'clearPool' ? '清空中…' : '清空密钥池' }}</button>
-        <span v-if="testResult" class="text-xs" :class="testResult.includes('失败') || testResult.includes('未配置') ? 'text-red-500' : 'text-emerald-600 dark:text-emerald-400'">{{ testResult }}</span>
+        <button v-if="configView?.api_keys_count" type="button" class="rounded-md border border-hot/30 px-3 py-2 text-xs text-hot hover:bg-hot/10" :disabled="busy" @click="clearKeyPool">{{ busyWhat === 'clearPool' ? '清空中…' : '清空密钥池' }}</button>
+        <span v-if="testResult" class="text-xs" :class="testOk ? 'text-ok' : 'text-hot'">{{ testResult }}</span>
       </div>
     </section>
 

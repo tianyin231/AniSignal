@@ -692,6 +692,7 @@ async function edit(target: CollectTarget) {
 }
 
 async function refresh() {
+  error.value = null
   try {
     targets.value = await api<CollectTarget[]>('/api/admin/collect-targets')
     if (targets.value.length === 0) showPresetPanel.value = true
@@ -836,7 +837,16 @@ async function saveTarget() {
   }
 }
 
+const RUN_STATUS_LABELS: Record<string, string> = {
+  success: '成功',
+  partial: '部分成功',
+  failed: '失败',
+  running: '运行中',
+  skipped: '冷却跳过',
+}
+
 async function toggle(target: CollectTarget) {
+  if (busyId.value) return
   busyId.value = target.id
   try {
     await api(`/api/admin/collect-targets/${target.id}`, {
@@ -853,12 +863,13 @@ async function toggle(target: CollectTarget) {
 }
 
 async function runNow(target: CollectTarget) {
+  if (busyId.value) return
   busyId.value = target.id
   try {
     await api(`/api/admin/collect-targets/${target.id}/run`, { method: 'POST' })
     toast.info(`「${target.display_name || target.target_value}」已加入采集队列`)
   } catch (exc: any) {
-    error.value = `触发失败：${apiErrorDetail(exc, '请求失败')}`
+    toast.err(`触发失败：${apiErrorDetail(exc, '请求失败')}`)
   } finally {
     busyId.value = null
   }
@@ -883,6 +894,7 @@ async function toggleTier(target: CollectTarget) {
 }
 
 async function remove(target: CollectTarget) {
+  if (busyId.value) return
   if (!confirm(`确认删除信源「${target.display_name || target.target_value}」及其运行记录？`)) return
   busyId.value = target.id
   try {
@@ -1024,14 +1036,14 @@ const rowMenuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-
           </select>
           <template v-if="selectedIds.length">
             <span class="text-muted">已选 {{ selectedIds.length }} 项</span>
-            <button type="button" class="rounded-md bg-emerald-500/10 px-2.5 py-1 font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300" :disabled="batchBusy" @click="runBatchTargets('enable')">批量启用</button>
+            <button type="button" class="rounded-md bg-ok/10 px-2.5 py-1 font-medium text-ok hover:bg-ok/20" :disabled="batchBusy" @click="runBatchTargets('enable')">批量启用</button>
             <button type="button" class="rounded-md bg-chip px-2.5 py-1 text-ink-2 hover:bg-line" :disabled="batchBusy" @click="runBatchTargets('disable')">批量停用</button>
-            <button type="button" class="rounded-md bg-red-500/10 px-2.5 py-1 font-medium text-red-600 hover:bg-red-500/20 dark:text-red-300" :disabled="batchBusy" @click="runBatchTargets('delete')">移除所选</button>
+            <button type="button" class="rounded-md bg-hot/10 px-2.5 py-1 font-medium text-hot hover:bg-hot/20" :disabled="batchBusy" @click="runBatchTargets('delete')">移除所选</button>
           </template>
           <button
             v-else-if="communityFilter && healthFilter === 'all' && filteredTargets.length"
             type="button"
-            class="rounded-md border border-red-500/30 px-2.5 py-1 text-red-600 hover:bg-red-500/10 dark:text-red-300"
+            class="rounded-md border border-hot/30 px-2.5 py-1 text-hot hover:bg-hot/10"
             :disabled="batchBusy"
             @click="runBatchTargets('delete', { community: communityFilter })"
           >
@@ -1064,7 +1076,7 @@ const rowMenuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-
                 <div class="flex min-h-7 flex-wrap items-center gap-1.5 pr-24 lg:min-h-0 lg:pr-0">
                   <span class="truncate font-semibold text-ink">{{ target.display_name && target.display_name !== target.target_value ? target.display_name : target.target_value }}</span>
                   <span class="chip whitespace-nowrap" :class="badgeOf(target.community)">{{ labelOf(target.community) }}</span>
-                  <span v-if="target.is_official" class="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">官方</span>
+                  <span v-if="target.is_official" class="rounded bg-ok/10 px-1.5 py-0.5 text-[11px] font-medium text-ok">官方</span>
                   <span v-if="!target.enabled" class="rounded bg-chip px-1.5 py-0.5 text-[11px] text-muted">已停用</span>
                 </div>
                 <div v-if="(target.display_name && target.display_name !== target.target_value) || target.web_config?.selector || target.repo_config?.include_prerelease === false" class="mono mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-faint">
@@ -1209,7 +1221,7 @@ const rowMenuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-
                 <td class="whitespace-nowrap px-4 py-2 text-ink-2">{{ targetName(run.target_id) }}</td>
                 <td class="mono whitespace-nowrap tabular-nums px-4 py-2 text-faint">{{ fmtTime(run.started_at) }}</td>
                 <td class="whitespace-nowrap px-4 py-2">
-                  <span class="chip" :class="run.status === 'success' ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300' : run.status === 'failed' ? 'bg-red-500/10 text-red-600 dark:text-red-400' : 'bg-chip text-muted'">{{ run.status === 'skipped' ? '冷却跳过' : run.status }}</span>
+                  <span class="chip" :class="run.status === 'success' ? 'bg-ok/10 text-ok' : run.status === 'failed' ? 'bg-hot/10 text-hot' : run.status === 'partial' ? 'bg-warn/10 text-warn' : 'bg-chip text-muted'">{{ RUN_STATUS_LABELS[run.status] ?? run.status }}</span>
                 </td>
                 <td class="px-4 py-2 text-muted" :title="run.error ?? ''">
                   <span class="mono">抓取 {{ run.items_fetched ?? run.items_found ?? '—' }} · 过滤 {{ run.items_filtered ?? 0 }} · 入库 {{ run.items_new ?? 0 }}</span>

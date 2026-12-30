@@ -131,10 +131,10 @@ async function save() {
 async function togglePin(event: ApiEvent) {
   busy.value = true
   try {
-    await api(`/api/admin/events/${event.id}`, { method: 'PUT', body: { importance: !event.importance } })
+    const updated = await api<ApiEvent>(`/api/admin/events/${event.id}`, { method: 'PUT', body: { importance: !event.importance } })
     toast.ok(event.importance ? '已取消置顶' : '已置顶')
-    if (selected.value?.id === event.id) edit.importance = !event.importance
     await refresh()
+    if (selected.value?.id === event.id) pick(updated)
   } catch (exc) {
     toast.err(apiErrorDetail(exc, '操作失败'))
   } finally {
@@ -145,9 +145,15 @@ async function togglePin(event: ApiEvent) {
 async function toggleLock(event: ApiEvent) {
   busy.value = true
   try {
-    await api(`/api/admin/events/${event.id}/lock`, { method: 'POST', query: { locked: !event.manual_locked } })
+    const nextLocked = !event.manual_locked
+    await api(`/api/admin/events/${event.id}/lock`, { method: 'POST', query: { locked: nextLocked } })
     toast.ok(event.manual_locked ? '已解锁，恢复引擎维护' : '已锁定')
     await refresh()
+    if (selected.value?.id === event.id) {
+      const updated = events.value.find(item => item.id === event.id)
+      if (updated) pick(updated)
+      else selected.value = { ...selected.value, manual_locked: nextLocked }
+    }
   } catch (exc) {
     toast.err(apiErrorDetail(exc, '操作失败'))
   } finally {
@@ -159,6 +165,7 @@ async function recompute() {
   busy.value = true
   busyAction.value = 'recompute'
   error.value = null
+  const selectedId = selected.value?.id
   try {
     toast.info('事件重算执行中…')
     const result = await api<{ events_created: number, evidences_added: number, revisions_written: number }>(
@@ -166,6 +173,11 @@ async function recompute() {
     )
     toast.ok(`重算完成：新建 ${result.events_created} · 证据 +${result.evidences_added} · 修订 +${result.revisions_written}`)
     await refresh()
+    if (selectedId) {
+      const updated = events.value.find(item => item.id === selectedId)
+      if (updated) pick(updated)
+      else selected.value = null
+    }
   } catch (exc) {
     toast.err(apiErrorDetail(exc, '重算失败'))
   } finally {

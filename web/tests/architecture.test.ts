@@ -37,16 +37,18 @@ test('Vue 组件不得重复维护平台或目标类型字典', () => {
   assert.deepEqual(violations, [], `以下组件存在重复平台/目标类型字典，请改为从 ~/utils/lexicon 导入：${violations.join(', ')}`)
 })
 
-test('管理端页面禁止使用原生 alert() 弹窗', () => {
-  const adminDir = join(WEB_APP_DIR, 'pages', 'admin')
+test('管理端页面与组件禁止使用原生 alert() 弹窗', () => {
+  const adminDirs = [join(WEB_APP_DIR, 'pages', 'admin'), join(WEB_APP_DIR, 'components', 'admin')]
   const violations: string[] = []
-  for (const file of walkFiles(adminDir, ['.vue'])) {
-    const text = readFileSync(file, 'utf-8')
-    if (/(?:^|[^\w.$])alert\s*\(/m.test(text)) {
-      violations.push(relative(WEB_APP_DIR, file))
+  for (const dir of adminDirs) {
+    for (const file of walkFiles(dir, ['.vue'])) {
+      const text = readFileSync(file, 'utf-8')
+      if (/(?:^|[^\w.$])alert\s*\(/m.test(text)) {
+        violations.push(relative(WEB_APP_DIR, file))
+      }
     }
   }
-  assert.deepEqual(violations, [], `以下管理端页面违规使用了 alert()：${violations.join(', ')}`)
+  assert.deepEqual(violations, [], `以下管理端文件违规使用了 alert()：${violations.join(', ')}`)
 })
 
 test('前端源码与样式表不得重新引入已淘汰的 .panel-glass 样式类', () => {
@@ -60,15 +62,17 @@ test('前端源码与样式表不得重新引入已淘汰的 .panel-glass 样式
   assert.deepEqual(violations, [], `以下文件使用了历史同义类 .panel-glass，请统一使用 .panel：${violations.join(', ')}`)
 })
 
-test('响应式图片须在浏览器选图前设置来源策略和显示尺寸', () => {
+test('图片须在浏览器选图前设置来源策略和显示尺寸', () => {
   const violations: string[] = []
   for (const file of walkFiles(WEB_APP_DIR, ['.vue'])) {
     const text = readFileSync(file, 'utf-8')
     for (const [tag] of text.matchAll(/<img\b(?:[^">]|"[^"]*")*>/g)) {
-      if (!tag.includes(':srcset=')) continue
+      const hasSrcset = tag.includes(':srcset=')
+      const hasReferrer = tag.includes('referrerpolicy="no-referrer"')
+      if (!hasSrcset && !hasReferrer) continue
       // Vue 会按模板顺序写入属性。先写 src 或 srcset 会提前发出携带页面来源的请求。
-      const beforeSource = tag.split(/\s:src(?:set)?=/, 1)[0]
-      if (!beforeSource.includes('referrerpolicy="no-referrer"') || !/\s:?sizes=/.test(beforeSource)) {
+      const beforeSource = tag.split(/\s:?src(?:set)?=/, 1)[0]
+      if (!beforeSource.includes('referrerpolicy="no-referrer"') || (hasSrcset && !/\s:?sizes=/.test(beforeSource))) {
         violations.push(relative(WEB_APP_DIR, file))
       }
     }

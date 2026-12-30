@@ -36,10 +36,10 @@ const showCover = computed(() => Boolean(props.cover && !coverFailed.value))
     <!-- 有封面时：直接用同一封面图做大半径模糊氛围底色，色彩自然随头图流动；无封面时回退轻量频道柔光 -->
     <div v-if="showCover" class="pointer-events-none absolute inset-0 -z-10 overflow-hidden" aria-hidden="true">
       <img
+        referrerpolicy="no-referrer"
+        decoding="async"
         :src="imageUrl(cover, 320)"
         alt=""
-        decoding="async"
-        referrerpolicy="no-referrer"
         class="sd-hero-ambient-img size-full object-cover"
       >
       <div class="sd-hero-ambient-veil absolute inset-0" />

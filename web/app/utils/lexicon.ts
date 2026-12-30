@@ -274,7 +274,6 @@ export const CUSTOM_KIND_LABELS: Record<string, string> = {
   account_dynamics: '官方动态',
 }
 
-/** 将网页解析引擎内部标识映射为用户可读语义 */
 export const BOT_DELIVERY_KINDS: Record<string, string> = {
   daily: '每日早报', updates: '重要动态', critical: '关键动态', revisions: '官方修订', intent: '语义意图',
   manual: '手动发送', reminder: '定时提醒', calendar: '日历提醒', chat_push: '群聊主动推送',
@@ -292,6 +291,7 @@ export const PAGE_ALERT_LABELS = {
 } as const
 export type PageAlertWhen = keyof typeof PAGE_ALERT_LABELS
 
+/** 将网页解析引擎内部标识映射为用户可读语义 */
 export function webExtractorLabel(extractor: string): string {
   const key = (extractor || '').toLowerCase()
   if (key.includes('selector') || key.includes('xpath') || key.includes('css')) return '指定区域'

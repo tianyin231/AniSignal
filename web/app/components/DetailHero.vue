@@ -22,7 +22,7 @@ watch(() => props.src, () => { failed.value = portrait.value = false })
 
 <template>
   <span v-if="!failed" class="relative block w-full overflow-hidden bg-chip" :class="wide ? 'aspect-video sm:aspect-[21/9]' : 'aspect-video'">
-    <img v-if="portrait" :src="imageUrl(src, 320)" alt="" aria-hidden="true" referrerpolicy="no-referrer" class="absolute inset-0 size-full scale-110 object-cover opacity-60 blur-2xl">
+    <img v-if="portrait" referrerpolicy="no-referrer" :src="imageUrl(src, 320)" alt="" aria-hidden="true" class="absolute inset-0 size-full scale-110 object-cover opacity-60 blur-2xl">
     <img
       ref="img"
       data-cover

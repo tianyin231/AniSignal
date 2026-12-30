@@ -451,7 +451,7 @@ useSeoMeta({
         <button v-if="d.media.length > 1" type="button" aria-label="上一张" class="absolute left-3 top-1/2 grid size-10 -translate-y-1/2 place-items-center rounded-full bg-white/15 text-white backdrop-blur transition-colors hover:bg-white/30 sm:left-6" @click.stop="stepLightbox(-1)">
           <ChevronLeft :size="20" />
         </button>
-        <img :src="lightboxUrl" referrerpolicy="no-referrer" class="max-h-[85vh] max-w-[88vw] rounded-xl object-contain shadow-2xl" alt="媒体预览">
+        <img referrerpolicy="no-referrer" :src="lightboxUrl" class="max-h-[85vh] max-w-[88vw] rounded-xl object-contain shadow-2xl" alt="媒体预览">
         <button v-if="d.media.length > 1" type="button" aria-label="下一张" class="absolute right-3 top-1/2 grid size-10 -translate-y-1/2 place-items-center rounded-full bg-white/15 text-white backdrop-blur transition-colors hover:bg-white/30 sm:right-6" @click.stop="stepLightbox(1)">
           <ChevronRight :size="20" />
         </button>

@@ -23,7 +23,7 @@ watch(() => props.src, () => {
 <template>
   <div class="relative isolate overflow-hidden bg-chip">
     <!-- backdrop：横图、长图放进固定画框时，用同图虚化补满空处 -->
-    <img v-if="backdrop && loaded && src" :src="imageUrl(src, 480)" alt="" aria-hidden="true" referrerpolicy="no-referrer" class="absolute inset-0 size-full scale-110 object-cover opacity-55 blur-2xl">
+    <img v-if="backdrop && loaded && src" referrerpolicy="no-referrer" :src="imageUrl(src, 480)" alt="" aria-hidden="true" class="absolute inset-0 size-full scale-110 object-cover opacity-55 blur-2xl">
     <!-- cover 供列表封面位：竖构图手办图 contain 会缩成中间一条，
          裁切填充并把焦点放在中上部（商品主体常在的位置）；
          详情画廊与缩略图保持 contain 看全图 -->

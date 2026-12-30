@@ -111,7 +111,7 @@ useSeoMeta({ title: '官方动态', description: '各游戏官方账号与官网
       </div>
       <dialog ref="viewer" class="popover m-auto max-w-[95vw] p-2 backdrop:bg-ink/40" @click="viewer?.close()" @close="image = ''">
         <button type="button" class="block p-2 text-sm text-ink">关闭图片</button>
-        <img v-if="image" :src="image" alt="修订图片" referrerpolicy="no-referrer" class="max-h-[80dvh] object-contain">
+        <img v-if="image" referrerpolicy="no-referrer" :src="image" alt="修订图片" class="max-h-[80dvh] object-contain">
       </dialog>
       <p v-if="!list.length" class="px-4 py-16 text-center text-sm text-muted">
         在已接入来源中暂无此筛选下的官方内容。

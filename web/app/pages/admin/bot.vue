@@ -140,7 +140,7 @@ function cancelReminder(row: Reminder) {
       <div><h1 class="text-2xl font-bold text-ink">机器人通知</h1><p class="mt-1 text-sm text-muted">{{ targets.length }} 个会话 · {{ activeCount }} 个已启用</p></div>
       <button class="min-h-11 rounded-lg border border-line px-3 text-sm" :disabled="loading || !!busy" @click="refresh">{{ loading ? '加载中…' : '刷新' }}</button>
     </div>
-    <p v-if="loadError" role="alert" class="rounded-lg bg-red-500/10 p-3 text-red-600">{{ loadError }}</p>
+    <p v-if="loadError" role="alert" class="rounded-lg bg-hot/10 p-3 text-hot">{{ loadError }}</p>
     <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
       <div class="panel p-4"><p class="text-sm text-muted">插件已连接</p><p class="mt-2 text-xl font-semibold">{{ onlineCount }} / {{ clients.length }}</p></div>
       <div class="panel p-4"><p class="text-sm text-muted">近 24 小时已接收</p><p class="mt-2 text-xl font-semibold">{{ companion.counts.accepted || 0 }}</p></div>

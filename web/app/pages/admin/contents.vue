@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ContentList, ContentItem } from '~/utils/admin-types'
-import { contentTypeLabels, fmtTime, platformLabels } from '~/utils/admin-types'
+import { fmtTime, platformLabels } from '~/utils/admin-types'
 import { utcTimestamp } from '~/utils/public-utils'
 import { useAdminCommunities } from '~/utils/admin-communities'
 import { LockKeyhole, MoreHorizontal, Pencil, RotateCw, Trash2, UnlockKeyhole } from 'lucide-vue-next'
@@ -260,7 +260,7 @@ async function rereview(item: ContentItem) {
           v-model="q"
           placeholder="标题关键词"
           class="input w-44 px-3 py-2 text-sm"
-          @keyup.enter="page = 1; refresh()"
+          @keyup.enter="applyFilters"
         >
         <select
           v-model="tierFilter"
@@ -350,7 +350,7 @@ async function rereview(item: ContentItem) {
       <NuxtLink v-else to="/admin/targets" class="link text-sm">先创建一个主题流分区</NuxtLink>
     </section>
 
-    <p v-if="error" class="panel px-4 py-3 text-sm text-red-600 dark:text-red-400">{{ error }}</p>
+    <p v-if="error" class="panel px-4 py-3 text-sm text-hot">{{ error }}</p>
 
     <div class="panel overflow-x-auto">
       <table class="block w-full text-sm lg:table">

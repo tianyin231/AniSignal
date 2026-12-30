@@ -41,11 +41,11 @@ const failed = ref<string[]>([])
           <span class="num text-center text-lg font-bold" :class="row.rank <= 3 ? 'text-ink' : 'text-faint'">{{ row.rank }}</span>
           <img
             v-if="row.item.cover && !failed.includes(row.item.id)"
-            :src="imageUrl(row.item.cover, 160)"
-            alt=""
             referrerpolicy="no-referrer"
             loading="lazy"
             decoding="async"
+            :src="imageUrl(row.item.cover, 160)"
+            alt=""
             class="aspect-[16/10] w-20 rounded-lg object-cover"
             @error="failed.push(row.item.id)"
           >

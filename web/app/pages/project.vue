@@ -181,7 +181,7 @@ const avatarFailed = (url: string) => { if (!failedAvatars.value.includes(url)) 
                     <pre class="whitespace-pre-wrap rounded-xl bg-chip/60 p-4 font-sans text-[14px] leading-relaxed text-ink-2 [overflow-wrap:anywhere]">{{ commit.body }}</pre>
                     <p class="mt-2 flex flex-wrap items-center gap-x-4 text-[13px] text-muted">
                       <span class="inline-flex items-center gap-1.5">
-                        <img v-if="commit.author.avatar_url && !failedAvatars.includes(commit.author.avatar_url)" :src="commit.author.avatar_url" alt="" class="size-5 rounded-full" loading="lazy" decoding="async" referrerpolicy="no-referrer" @error="avatarFailed(commit.author.avatar_url)">
+                        <img v-if="commit.author.avatar_url && !failedAvatars.includes(commit.author.avatar_url)" referrerpolicy="no-referrer" loading="lazy" decoding="async" :src="commit.author.avatar_url" alt="" class="size-5 rounded-full" @error="avatarFailed(commit.author.avatar_url)">
                         {{ commit.author.name }}
                       </span>
                       <a :href="commit.url" target="_blank" rel="noopener noreferrer" class="link inline-flex min-h-10 items-center gap-1">在 GitHub 查看 {{ commit.sha.slice(0, 7) }}<ArrowUpRight :size="14" aria-hidden="true" /></a>
@@ -251,7 +251,7 @@ const avatarFailed = (url: string) => { if (!failedAvatars.value.includes(url)) 
               <a :href="person.url || undefined" target="_blank" rel="noopener noreferrer" class="group flex items-center gap-3 py-2.5">
                 <span class="relative grid size-10 shrink-0 place-items-center overflow-hidden rounded-full bg-chip font-bold text-ink-2" aria-hidden="true">
                   {{ person.name.slice(0, 1).toUpperCase() }}
-                  <img v-if="person.avatar_url && !failedAvatars.includes(person.avatar_url)" :src="person.avatar_url" alt="" class="absolute inset-0 size-full object-cover" loading="lazy" decoding="async" referrerpolicy="no-referrer" @error="avatarFailed(person.avatar_url)">
+                  <img v-if="person.avatar_url && !failedAvatars.includes(person.avatar_url)" referrerpolicy="no-referrer" loading="lazy" decoding="async" :src="person.avatar_url" alt="" class="absolute inset-0 size-full object-cover" @error="avatarFailed(person.avatar_url)">
                 </span>
                 <span class="min-w-0 flex-1 truncate text-[15px] font-semibold text-ink transition-colors group-hover:text-brand-ink">{{ person.name }}</span>
                 <span class="shrink-0 text-[13px] text-muted"><span class="num">{{ count(person.contributions) }}</span> 次提交</span>

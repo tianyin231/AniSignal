@@ -76,15 +76,25 @@ const { error, data, status, refresh } = await useLazyAsyncData(
 const { data: others } = useLazyAsyncData('custom-feeds-sidebar', (_app, { signal }) =>
   api<{ items: FeedCard[] }>('/api/custom/feeds', { signal, query: { page: 1, page_size: 8 } }))
 
-if (data.value?.community) await navigateTo({ path: '/', query: { community: data.value.community } }, { redirectCode: 301 })
-watch(() => data.value?.community, (community) => {
+const prevDetail = shallowRef<CustomFeedDetail | null>(data.value ?? null)
+watch(data, (val) => {
+  if (val !== undefined) prevDetail.value = val
+})
+watch(feedId, () => {
+  prevDetail.value = null
+})
+// 切换筛选或翻页时保留当前监控外壳，避免整页闪回骨架屏；切换监控或 404 时立即清空。
+const detail = computed(() => (data.value !== undefined ? data.value : prevDetail.value))
+
+if (detail.value?.community) await navigateTo({ path: '/', query: { community: detail.value.community } }, { redirectCode: 301 })
+watch(() => detail.value?.community, (community) => {
   if (community) navigateTo({ path: '/', query: { community } }, { replace: true })
 })
 
-useSeoMeta({ title: () => `${data.value?.name ?? '定制监控'} · 定制监控 · AniSignal` })
+useSeoMeta({ title: () => `${detail.value?.name ?? '定制监控'} · 定制监控 · AniSignal` })
 
-const badge = computed(() => customFeedBadge(data.value?.platform ?? ''))
-const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.total ?? 0) / pageSize)))
+const badge = computed(() => customFeedBadge(detail.value?.platform ?? ''))
+const totalPages = computed(() => Math.max(1, Math.ceil((detail.value?.total ?? 0) / pageSize)))
 function goPage(value: number) {
   router.replace({ query: { ...route.query, page: value > 1 ? value : undefined } })
   window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -92,11 +102,11 @@ function goPage(value: number) {
 const triggering = ref(false)
 const triggerMsg = ref('')
 async function triggerCollect() {
-  if (!data.value || triggering.value) return
+  if (!detail.value || triggering.value) return
   triggering.value = true
   triggerMsg.value = ''
   try {
-    await $fetch(`/api/account/custom-feeds/${data.value.id}/collect`, { method: 'POST' })
+    await $fetch(`/api/account/custom-feeds/${detail.value.id}/collect`, { method: 'POST' })
     triggerMsg.value = '已加入采集队列，稍后刷新查看最新条目'
   } catch (exc) {
     triggerMsg.value = apiErrorDetail(exc, '手动刷新失败')
@@ -104,7 +114,7 @@ async function triggerCollect() {
     triggering.value = false
   }
 }
-const rows = computed(() => (data.value?.items ?? []).map((item) => {
+const rows = computed(() => (detail.value?.items ?? []).map((item) => {
   const ts = toTimestamp(item.published_at)
   return {
     ...item,
@@ -116,14 +126,14 @@ const rows = computed(() => (data.value?.items ?? []).map((item) => {
 }))
 const latest = computed(() => (page.value === 1 ? rows.value[0]?.time : '') || '')
 const stateChip = computed(() => {
-  if (!data.value) return null
-  if (data.value.status !== 'active') return { label: '管理员已停用', tone: 'bg-hot/10 text-hot' }
-  if (!data.value.enabled) return { label: '已暂停', tone: 'bg-chip text-muted' }
+  if (!detail.value) return null
+  if (detail.value.status !== 'active') return { label: '管理员已停用', tone: 'bg-hot/10 text-hot' }
+  if (!detail.value.enabled) return { label: '已暂停', tone: 'bg-chip text-muted' }
   return null
 })
 const sidebar = computed(() => (others.value?.items ?? []).filter(feed => feed.id !== feedId.value).slice(0, 6))
 const emptyText = computed(() => {
-  const d = data.value
+  const d = detail.value
   if (!d) return ''
   if (d.total) return '这一页没有内容，请返回上一页。'
   if (alertsOnly.value) return '暂无符合提醒条件的变化'
@@ -136,12 +146,12 @@ const emptyText = computed(() => {
   <div class="space-y-4">
     <BackButton fallback="/custom" label="返回定制监控" />
 
-    <div v-if="status === 'pending' && !data" role="status" class="space-y-4">
+    <div v-if="status === 'pending' && !detail" role="status" class="space-y-4">
       <span class="sr-only">正在加载监控详情…</span>
       <div class="sd-skeleton h-20 w-2/3 rounded-2xl" aria-hidden="true" />
       <UiSkeleton variant="feed" :rows="5" label="正在加载监控动态…" />
     </div>
-    <section v-else-if="error || !data" class="panel px-5 py-14 text-center">
+    <section v-else-if="error || !detail" class="panel px-5 py-14 text-center">
       <p class="text-sm text-muted">{{ error ? '监控暂时加载失败，请稍后刷新。' : '监控不存在，或者是私有监控，需要登录所属账号后查看。' }}</p>
       <div class="mt-4 flex justify-center gap-3 text-sm">
         <button v-if="error" type="button" class="btn-primary h-9 px-4" @click="refresh()">重新加载</button>
@@ -154,26 +164,26 @@ const emptyText = computed(() => {
         <div class="wall-heading flex min-w-0 items-start gap-4">
           <span class="grid size-12 shrink-0 place-items-center rounded-2xl text-base font-bold text-white shadow-card" :class="badge.badge" :title="badge.label">{{ badge.short }}</span>
           <div class="min-w-0">
-            <p v-if="data.kind !== XIAOHEIHE_MONITOR.kind" class="mono text-xs tracking-wide text-muted">{{ customKindLabel(data.kind) }} · {{ data.target_label || data.target_value }}</p>
-            <h1 class="sd-page-title mt-1" :class="hangClass(data.name)">{{ data.name }}</h1>
+            <p v-if="detail.kind !== XIAOHEIHE_MONITOR.kind" class="mono text-xs tracking-wide text-muted">{{ customKindLabel(detail.kind) }} · {{ detail.target_label || detail.target_value }}</p>
+            <h1 class="sd-page-title mt-1" :class="hangClass(detail.name)">{{ detail.name }}</h1>
             <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
-              <span class="rounded px-1.5 py-0.5 font-medium" :class="data.site_managed ? 'bg-brand-soft text-brand-ink' : 'bg-chip text-ink-2'">{{ data.site_managed ? '站点维护' : data.owner_name || '匿名用户' }}</span>
-              <span v-if="!data.is_public" class="rounded bg-chip px-1.5 py-0.5 font-medium text-ink-2">私有 · 仅自己可见</span>
+              <span class="rounded px-1.5 py-0.5 font-medium" :class="detail.site_managed ? 'bg-brand-soft text-brand-ink' : 'bg-chip text-ink-2'">{{ detail.site_managed ? '站点维护' : detail.owner_name || '匿名用户' }}</span>
+              <span v-if="!detail.is_public" class="rounded bg-chip px-1.5 py-0.5 font-medium text-ink-2">私有 · 仅自己可见</span>
               <span v-if="stateChip" class="rounded px-1.5 py-0.5 font-medium" :class="stateChip.tone">{{ stateChip.label }}</span>
-              <span><span class="num text-sm font-bold text-ink">{{ data.total.toLocaleString('zh-CN') }}</span> 条</span>
+              <span><span class="num text-sm font-bold text-ink">{{ detail.total.toLocaleString('zh-CN') }}</span> 条</span>
               <span v-if="latest">· 最新一条 {{ latest }}</span>
             </div>
           </div>
         </div>
         <div class="flex flex-wrap gap-2">
-          <a v-if="data.source_url" :href="data.source_url" target="_blank" rel="noopener" class="sd-press inline-flex h-10 items-center gap-1.5 rounded-xl border border-line bg-card px-3.5 text-sm font-medium text-ink-2 transition-colors hover:text-ink md:h-9">
-            <ExternalLink :size="14" /> {{ data.kind === XIAOHEIHE_ACCOUNT_MONITOR.kind ? '打开小黑盒主页' : data.kind === STEAM_MONITOR.kind ? '打开 Steam 商店' : data.platform === 'web_page' ? '打开目标网页' : data.platform === 'github' ? '打开 GitHub 仓库' : '源地址' }}
+          <a v-if="detail.source_url" :href="detail.source_url" target="_blank" rel="noopener" class="sd-press inline-flex h-10 items-center gap-1.5 rounded-xl border border-line bg-card px-3.5 text-sm font-medium text-ink-2 transition-colors hover:text-ink md:h-9">
+            <ExternalLink :size="14" /> {{ detail.kind === XIAOHEIHE_ACCOUNT_MONITOR.kind ? '打开小黑盒主页' : detail.kind === STEAM_MONITOR.kind ? '打开 Steam 商店' : detail.platform === 'web_page' ? '打开目标网页' : detail.platform === 'github' ? '打开 GitHub 仓库' : '源地址' }}
           </a>
-          <NuxtLink v-if="data.kind === XIAOHEIHE_MONITOR.kind" to="/contents?community=xiaoheihe" class="sd-press inline-flex h-10 items-center rounded-xl border border-line bg-card px-3.5 text-sm font-medium text-ink-2 hover:text-ink md:h-9">
+          <NuxtLink v-if="detail.kind === XIAOHEIHE_MONITOR.kind" to="/contents?community=xiaoheihe" class="sd-press inline-flex h-10 items-center rounded-xl border border-line bg-card px-3.5 text-sm font-medium text-ink-2 hover:text-ink md:h-9">
             小黑盒分区
           </NuxtLink>
           <button
-            v-if="data.kind !== XIAOHEIHE_MONITOR.kind && data.is_owner && data.enabled && data.status === 'active'"
+            v-if="detail.kind !== XIAOHEIHE_MONITOR.kind && detail.is_owner && detail.enabled && detail.status === 'active'"
             type="button"
             class="sd-press inline-flex h-10 items-center gap-1.5 rounded-xl border border-line bg-card px-3.5 text-sm font-medium text-ink-2 transition-colors hover:bg-chip hover:text-ink disabled:opacity-50 md:h-9"
             :disabled="triggering"
@@ -181,7 +191,7 @@ const emptyText = computed(() => {
           >
             <RefreshCw :size="14" /> {{ triggering ? '排队中…' : '立即采集' }}
           </button>
-          <NuxtLink v-if="data.is_owner" to="/account?tab=custom" class="btn-primary sd-press inline-flex h-10 items-center gap-1.5 !rounded-xl px-3.5 md:h-9">
+          <NuxtLink v-if="detail.is_owner" to="/account?tab=custom" class="btn-primary sd-press inline-flex h-10 items-center gap-1.5 !rounded-xl px-3.5 md:h-9">
             <Settings2 :size="15" /> 管理监控
           </NuxtLink>
         </div>
@@ -190,7 +200,7 @@ const emptyText = computed(() => {
 
       <div class="sd-detail">
         <section class="panel min-w-0 overflow-clip" aria-label="监控内容">
-          <div v-if="data.is_owner && data.kind === WEB_PAGE_MONITOR.kind" role="group" aria-label="变更记录" class="flex gap-4 border-b border-line-soft px-4 text-sm font-medium sm:px-5">
+          <div v-if="detail.is_owner && detail.kind === WEB_PAGE_MONITOR.kind" role="group" aria-label="变更记录" class="flex gap-4 border-b border-line-soft px-4 text-sm font-medium sm:px-5">
             <button type="button" :aria-pressed="!alertsOnly" class="border-b-2 py-3" :class="alertsOnly ? 'border-transparent text-muted' : 'border-brand text-brand-ink'" @click="showAlerts(false)">全部记录</button>
             <button type="button" :aria-pressed="alertsOnly" class="inline-flex items-center gap-1 border-b-2 py-3" :class="alertsOnly ? 'border-brand text-brand-ink' : 'border-transparent text-muted'" @click="showAlerts(true)">
               <Bell :size="14" />符合条件
@@ -239,19 +249,19 @@ const emptyText = computed(() => {
             </article>
           </div>
           <p v-if="!rows.length" class="px-5 py-16 text-center text-sm text-muted">{{ emptyText }}</p>
-          <PagerBar v-if="data.total" :page="page" :pages="totalPages" :total="data.total" @go="goPage" />
+          <PagerBar v-if="detail.total" :page="page" :pages="totalPages" :total="detail.total" @go="goPage" />
         </section>
 
         <aside class="space-y-4 lg:sticky lg:top-[88px]">
-          <SteamPulseCard v-if="data.steam_pulse" :apps="[data.steam_pulse]" />
+          <SteamPulseCard v-if="detail.steam_pulse" :apps="[detail.steam_pulse]" />
           <section class="panel p-5" aria-labelledby="about-title">
             <h2 id="about-title" class="text-[17px] font-bold text-ink">关于此监控</h2>
-            <p v-if="data.description" class="mt-2 text-[13px] leading-relaxed text-muted">{{ data.description }}</p>
+            <p v-if="detail.description" class="mt-2 text-[13px] leading-relaxed text-muted">{{ detail.description }}</p>
             <dl class="mt-3 divide-y divide-line-soft border-t border-line-soft text-[13px]">
-              <div class="flex justify-between gap-3 py-2"><dt class="text-muted">类型</dt><dd class="text-ink-2">{{ customKindLabel(data.kind) }}</dd></div>
-              <div v-if="data.kind !== XIAOHEIHE_MONITOR.kind" class="flex justify-between gap-3 py-2"><dt class="text-muted">监控对象</dt><dd class="min-w-0 truncate text-ink-2">{{ data.target_label || data.target_value }}</dd></div>
-              <div v-if="data.min_views > 0" class="flex justify-between gap-3 py-2"><dt class="text-muted">播放量门槛</dt><dd class="num text-ink-2">≥ {{ data.min_views.toLocaleString('zh-CN') }}</dd></div>
-              <div class="flex justify-between gap-3 py-2"><dt class="text-muted">维护者</dt><dd class="text-ink-2">{{ data.site_managed ? 'AniSignal' : data.owner_name || '匿名用户' }}</dd></div>
+              <div class="flex justify-between gap-3 py-2"><dt class="text-muted">类型</dt><dd class="text-ink-2">{{ customKindLabel(detail.kind) }}</dd></div>
+              <div v-if="detail.kind !== XIAOHEIHE_MONITOR.kind" class="flex justify-between gap-3 py-2"><dt class="text-muted">监控对象</dt><dd class="min-w-0 truncate text-ink-2">{{ detail.target_label || detail.target_value }}</dd></div>
+              <div v-if="detail.min_views > 0" class="flex justify-between gap-3 py-2"><dt class="text-muted">播放量门槛</dt><dd class="num text-ink-2">≥ {{ detail.min_views.toLocaleString('zh-CN') }}</dd></div>
+              <div class="flex justify-between gap-3 py-2"><dt class="text-muted">维护者</dt><dd class="text-ink-2">{{ detail.site_managed ? 'AniSignal' : detail.owner_name || '匿名用户' }}</dd></div>
             </dl>
           </section>
           <section v-if="sidebar.length" class="panel px-5 pb-2 pt-4" aria-labelledby="others-title">

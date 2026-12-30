@@ -46,7 +46,7 @@ const failed = ref<string[]>([])
             </span>
           </span>
           <span v-if="item.cover && !failed.includes(item.id)" class="block w-24 shrink-0 overflow-hidden rounded-lg bg-chip">
-            <img data-cover :src="imageUrl(item.cover, 240)" alt="" referrerpolicy="no-referrer" loading="lazy" decoding="async" class="sd-tile-img aspect-[16/10] w-full object-cover" @error="failed.push(item.id)">
+            <img data-cover referrerpolicy="no-referrer" loading="lazy" decoding="async" :src="imageUrl(item.cover, 240)" alt="" class="sd-tile-img aspect-[16/10] w-full object-cover" @error="failed.push(item.id)">
           </span>
         </NuxtLink>
       </li>

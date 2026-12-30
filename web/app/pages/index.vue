@@ -377,7 +377,7 @@ onBeforeUnmount(() => {
       />
     </Transition>
 
-    <section v-if="homeError" role="alert" class="panel mb-5 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
+    <section v-if="homeError" role="alert" class="panel mb-5 px-4 py-3 text-sm text-warn">
       部分内容暂时加载失败。<button type="button" class="ml-1 underline" :disabled="refreshing" @click="refreshHome">重新加载</button>
     </section>
     <VersionOverview v-if="!aggregate" :key="homeCommunity" :game="homeCommunity" :now="referenceTime" />

@@ -418,16 +418,16 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
               <span v-if="webPreview.mode === 'page_watch'" class="text-muted">正文 {{ webPreview.text_length }} 字</span>
               <span v-else class="text-muted">识别 {{ webPreview.items.length }} 条链接</span>
             </div>
-            <p v-if="webPreview.spa_warning" class="rounded bg-amber-500/10 px-2.5 py-1.5 text-amber-700 dark:text-amber-300">
+            <p v-if="webPreview.spa_warning" class="rounded bg-warn/10 px-2.5 py-1.5 text-warn">
               该页面可能为前端脚本渲染，静态解析内容较少，建议优先改用 RSS 订阅
             </p>
-            <div v-if="webPreview.detected_feeds.length" class="flex flex-wrap items-center gap-1.5 rounded bg-emerald-500/10 px-2.5 py-1.5 text-emerald-700 dark:text-emerald-300">
+            <div v-if="webPreview.detected_feeds.length" class="flex flex-wrap items-center gap-1.5 rounded bg-ok/10 px-2.5 py-1.5 text-ok">
               <span>检测到官方 RSS：</span>
               <button
                 v-for="f in webPreview.detected_feeds"
                 :key="f.url"
                 type="button"
-                class="rounded border border-emerald-500/40 bg-card px-2 py-0.5 font-medium hover:bg-emerald-500/10"
+                class="rounded border border-ok/40 bg-card px-2 py-0.5 font-medium hover:bg-ok/10"
                 @click="switchToDetectedFeed(f.url, f.title)"
               >
                 改用 {{ f.title || 'RSS 订阅' }}
@@ -488,6 +488,7 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
                 v-if="form.kind === WEB_PAGE_MONITOR.kind" v-model:when="form.alertWhen" v-model:terms="form.alertText"
                 :ready="Boolean(form.target_value.trim())" :busy="webPreviewing"
                 :present="previewScope === 'new' ? webPreview?.matched_terms : undefined"
+                :error="previewScope === 'new' ? webPreviewError : ''"
                 @preview="previewWeb()"
               />
             </template>
@@ -659,7 +660,10 @@ const menuItem = 'flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-lef
                     :present="previewScope === 'edit' ? webPreview?.matched_terms : undefined"
                     :error="previewScope === 'edit' ? webPreviewError : ''" @preview="previewWeb('edit')"
                   />
-                  <pre v-if="previewScope === 'edit' && webPreview" class="max-h-36 overflow-auto whitespace-pre-wrap break-words rounded bg-chip p-2 font-sans text-xs leading-relaxed text-ink-2">{{ webPreview.text_preview }}</pre>
+                  <p v-if="previewScope === 'edit' && webPreview?.spa_warning" class="rounded bg-warn/10 px-2.5 py-1.5 text-xs text-warn">
+                    该页面可能为前端脚本渲染，静态解析内容较少，建议优先改用 RSS 订阅
+                  </p>
+                  <pre v-if="previewScope === 'edit' && webPreview" class="max-h-36 overflow-auto whitespace-pre-wrap break-words rounded bg-chip p-2 font-sans text-xs leading-relaxed text-ink-2">{{ webPreview.text_preview || '（未提取到正文）' }}</pre>
                 </template>
                 <label v-if="isGitReleaseKind(row.kind)" class="flex cursor-pointer items-center gap-2 text-xs text-ink-2">
                   <input v-model="draft.includePrerelease" type="checkbox" class="checkbox">
