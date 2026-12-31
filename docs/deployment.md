@@ -25,14 +25,15 @@
 ```bash
 git clone https://github.com/tianyin231/AniSignal.git
 cd AniSignal
-cp .env.example .env
+install -m 600 .env.example .env
 ```
 
-编辑 `.env`（[compose.yaml](../compose.yaml) 已通过 `env_file` 将 `.env` 注入 `api`、`web` 与 `collector`，所有 `ANISIGNAL_*` 配置项均可直接在 `.env` 中声明）：
+编辑 `.env`（[compose.yaml](../compose.yaml) 仅将 `.env` 注入 `api` 与 `collector`，不向仅负责渲染反代的 `web` 容器暴露数据库或管理员凭据）：
 
 | 变量 | 必填 | 默认值 | 说明 |
 | :--- | :---: | :--- | :--- |
 | `MYSQL_ROOT_PASSWORD` | 是 | — | MySQL 密码（建议 `openssl rand -hex 24`；若含 `$` 或 `#`，请用单引号 `'...'` 包裹避免被 Compose 变量展开或当作注释截断）。 |
+| `REDIS_PASSWORD` | 是 | — | Redis 认证密码（建议 `openssl rand -hex 24` 独立随机串，用于隔离内部队列与缓存）。 |
 | `ANISIGNAL_ADMIN_TOKEN` | 是 | — | `/admin` 初始引导令牌（建议独立随机长字符串，禁止保留 `change-me`；含 `$` 或 `#` 时同样请加单引号；首次登录后可绑定个人站点账号免口令直进）。 |
 | `ANISIGNAL_PUBLIC_BASE_URL` | 推荐 | `http://127.0.0.1:8090` | 对外完整访问基址（如 `https://signal.example.com`），自动同步至前端 Canonical/OG、Sitemap、robots.txt、RSS 与邮件链接。 |
 | `WEB_PORT` | 否 | `127.0.0.1:8090` | 宿主机监听绑定。默认仅监听本机回环供反代转发；局域网/NAS 直连可改为 `0.0.0.0:8090`。 |
@@ -120,8 +121,8 @@ docker compose logs --tail=80 api web collector
 持久化数据位于 `${DATA_DIR:-./data}`。建议定期逻辑备份 MySQL 数据库与 `.env`：
 
 ```bash
-# 导出压缩备份
-docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction --routines anisignal' | gzip > anisignal-$(date +%F).sql.gz
+# 导出压缩备份（以 0600 权限落盘，避免同机其他用户读取）
+(umask 077 && docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction --routines anisignal' | gzip > anisignal-$(date +%F).sql.gz)
 
 # 恢复到空库
 gunzip -c anisignal-2026-11-13.sql.gz | docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot anisignal'

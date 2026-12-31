@@ -39,6 +39,8 @@ function loadGeetest(): Promise<InitGeetest> {
     }
     const timer = setTimeout(fail, 15000)
     script.src = 'https://static.geetest.com/static/js/gt.0.5.0.js'
+    script.crossOrigin = 'anonymous'
+    script.integrity = 'sha384-AyawpG7SFNGZY4CEiKRIpQI+K8TB95Ir6dj77jYt/FqrdzGmVIIqeGsv4H9ykLtI'
     script.async = true
     script.onerror = fail
     script.onload = () => {

@@ -20,8 +20,8 @@ const activeLabel = computed(() => {
 
 watch(() => route.path, () => { mobileOpen.value = false })
 
-function handleLogout() {
-  logout()
+async function handleLogout() {
+  await logout()
   navigateTo('/admin/login', { replace: true })
 }
 </script>

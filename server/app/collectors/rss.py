@@ -14,7 +14,7 @@ from app.models.enums import Platform
 from app.schemas.content import FetchResult
 from app.schemas.ids import rss_id
 from app.services.collector_proxy import http_proxy_kwargs
-from app.services.urls import resolve_public_http_url
+from app.services.urls import pin_http_client, resolve_public_http_url
 
 MAX_FEED_BYTES = 5 * 1024 * 1024
 
@@ -127,9 +127,13 @@ class RssCollector:
         if target_type != "feed":
             raise CollectorError("RSS 采集只支持 feed 类型")
         url = target_value
-        async with httpx.AsyncClient(timeout=get_settings().http_timeout_seconds,
+        proxy_kwargs = http_proxy_kwargs(self)
+        async with pin_http_client(
+            httpx.AsyncClient(timeout=get_settings().http_timeout_seconds,
                 headers={"User-Agent": USER_AGENT, "Accept": "application/rss+xml, application/atom+xml, application/xml, */*;q=0.5"},
-                follow_redirects=False, **http_proxy_kwargs(self)) as client:
+                follow_redirects=False, **proxy_kwargs),
+            proxy=proxy_kwargs.get("proxy"),
+        ) as client:
             for _ in range(6):
                 await public_feed_url(url)
                 async with client.stream("GET", url) as response:

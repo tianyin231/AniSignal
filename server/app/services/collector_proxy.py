@@ -127,7 +127,22 @@ def http_proxy_kwargs(collector) -> dict:
     return {"proxy": getattr(collector, "proxy_url", None), "trust_env": False}
 
 
+_SENSITIVE_QUERY_RE = re.compile(
+    r"(?i)([?&](?:key|api[_-]?key|apikey|token|access_token|secret|password|sig|signature)=)[^&\s'\"]+"
+)
+_PERSONAL_RSS_TOKEN_RE = re.compile(r"(/api/rss/personal/)[^/?#\s'\"]+")
+
+
+def redact_url_secrets(text: str) -> str:
+    """脱敏异常与日志文本中的查询参数凭据（key/token/secret）与个人 RSS 令牌段。"""
+    if not text:
+        return text
+    text = _SENSITIVE_QUERY_RE.sub(r"\1***", text)
+    return _PERSONAL_RSS_TOKEN_RE.sub(r"\1***", text)
+
+
 def redact_proxy(text: str, url: str | None) -> str:
+    text = redact_url_secrets(text)
     if not url:
         return text
     parsed = urlsplit(url)

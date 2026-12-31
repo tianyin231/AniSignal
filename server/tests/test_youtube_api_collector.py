@@ -39,9 +39,11 @@ def api_collector(monkeypatch):
 
 async def test_fetch_maps_api_items_to_rss_shape(api_collector, monkeypatch):
     calls = []
+    seen_headers = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(str(request.url))
+        seen_headers.append(dict(request.headers))
         return httpx.Response(200, json=_api_payload())
 
     real_client = httpx.AsyncClient
@@ -63,6 +65,8 @@ async def test_fetch_maps_api_items_to_rss_shape(api_collector, monkeypatch):
     assert item["thumbnail"] == "https://i.ytimg.com/vi/abc/hq.jpg"
     assert item["summary"] == "Fresh trailer description"
     assert "playlistItems" in calls[0] and "UU0Bi5KMcECRVYis5Gb_ZYZQ" in calls[0]
+    assert "key=" not in calls[0]
+    assert seen_headers[0].get("x-goog-api-key") == "test-key"
 
 
 async def test_api_failure_falls_back_to_rss(api_collector, monkeypatch):
@@ -114,5 +118,28 @@ def test_uploads_playlist_id_rejects_non_channel():
         raise AssertionError("should reject")
     except CE:
         pass
+
+
+def test_redact_url_secrets_and_arq_json_serializer():
+    """V9 & V6 回归：日志 URL 凭据自动脱敏；ARQ 使用 JSON 序列化并拒绝 pickle 字节流。"""
+    import pickle
+    from app.services.collector_proxy import redact_proxy, redact_url_secrets
+    from app.services.scheduler_support import arq_json_deserializer, arq_json_serializer
+    from app.worker.settings import AiWorkerSettings, FastWorkerSettings, WorkerSettings
+
+    leaked = "Client error '429' for url 'https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&key=AIzaSecret123&token=tok999'"
+    redacted = redact_proxy(leaked, None)
+    assert "AIzaSecret123" not in redacted and "tok999" not in redacted
+    assert "key=***" in redacted and "token=***" in redacted
+    assert "secret-tok" not in redact_url_secrets("GET /api/rss/personal/secret-tok.xml?mode=all")
+
+    for cls in (FastWorkerSettings, AiWorkerSettings, WorkerSettings):
+        assert cls.job_serializer is arq_json_serializer
+        assert cls.job_deserializer is arq_json_deserializer
+
+    raw = arq_json_serializer({"f": "collect_target", "a": (1,), "k": {}, "t": 1, "et": 100})
+    assert arq_json_deserializer(raw)["f"] == "collect_target"
+    with pytest.raises((UnicodeDecodeError, ValueError)):
+        arq_json_deserializer(pickle.dumps({"f": "evil"}))
 
 

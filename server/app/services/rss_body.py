@@ -14,6 +14,7 @@ from app.collectors.rss import MAX_FEED_BYTES, public_feed_url
 from app.schemas.ids import rss_id
 from app.models import ContentVersion, RawContent
 from app.services.collector_proxy import http_proxy_kwargs
+from app.services.urls import pin_http_client
 
 logger = logging.getLogger(__name__)
 TEASER = re.compile(r"read (?:the )?full (?:story|article)|continue reading|read more|appeared first on|…\s*$|\[\s*\.\.\.\s*\]", re.I)
@@ -76,8 +77,11 @@ async def enrich_items(session, collector, items):
         elif needs_body(feed_text):
             pending.append(item)
     semaphore = asyncio.Semaphore(2)
-    async with httpx.AsyncClient(timeout=15, headers={"User-Agent": USER_AGENT}, follow_redirects=False,
-            **http_proxy_kwargs(collector)) as client:
+    proxy_kwargs = http_proxy_kwargs(collector)
+    async with pin_http_client(
+        httpx.AsyncClient(timeout=15, headers={"User-Agent": USER_AGENT}, follow_redirects=False, **proxy_kwargs),
+        proxy=proxy_kwargs.get("proxy"),
+    ) as client:
         async def enrich(item):
             async with semaphore:
                 try:

@@ -69,9 +69,9 @@ class YoutubeApiCollector:
             "part": "snippet,contentDetails",
             "playlistId": uploads_playlist_id(channel_id),
             "maxResults": str(max(1, min(limit, 50))),
-            "key": self._api_key,
         }
-        async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, **http_proxy_kwargs(self)) as client:
+        headers = {"User-Agent": USER_AGENT, "X-goog-api-key": self._api_key}
+        async with httpx.AsyncClient(headers=headers, **http_proxy_kwargs(self)) as client:
             last_error: Exception | None = None
             for attempt in range(self._max_retries + 1):
                 if attempt:

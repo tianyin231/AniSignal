@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db import get_session
-from app.services.auth import SESSION_COOKIE, get_user_by_token
+from app.services.auth import ADMIN_SESSION_COOKIE, SESSION_COOKIE, get_user_by_token, verify_admin_session
 from app.services.queue import ArqQueue, BaseQueue, LocalQueue
 from app.services.settings import get_admin_user_ids
 
@@ -62,6 +62,12 @@ async def require_admin(
         if expected and expected != "change-me" and secrets.compare_digest(x_admin_token, expected):
             return
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid admin token")
+
+    admin_session = request.cookies.get(ADMIN_SESSION_COOKIE)
+    if admin_session:
+        _check_admin_cookie_csrf(request)
+        if await verify_admin_session(admin_session, getattr(request.app.state, "redis", None)):
+            return
 
     token = request.cookies.get(SESSION_COOKIE)
     if token:

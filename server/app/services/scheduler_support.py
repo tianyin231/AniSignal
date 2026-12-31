@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import random
 from datetime import datetime, timedelta
 
@@ -45,9 +46,25 @@ def next_run_with_jitter(target: CollectTarget, now: datetime | None = None) -> 
     return now + timedelta(seconds=base * jitter)
 
 
+def arq_json_serializer(data: dict) -> bytes:
+    """用 JSON 替代 ARQ 默认 pickle，消除同网 Redis 投毒触发的反序列化 RCE。"""
+    return json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
+
+
+def arq_json_deserializer(raw: bytes) -> dict:
+    data = json.loads(raw.decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("invalid arq payload")
+    return data
+
+
 async def get_redis_pool():
     """arq 任务投递用的 Redis 池（Admin API 手动触发、调度器共用）。"""
-    return await create_pool(RedisSettings.from_dsn(get_settings().redis_url))
+    return await create_pool(
+        RedisSettings.from_dsn(get_settings().redis_url),
+        job_serializer=arq_json_serializer,
+        job_deserializer=arq_json_deserializer,
+    )
 
 
 async def load_due_targets(session: AsyncSession, now, limit: int = 50) -> list[CollectTarget]:

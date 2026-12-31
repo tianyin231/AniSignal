@@ -115,7 +115,7 @@ flowchart LR
 ```bash
 git clone https://github.com/tianyin231/AniSignal.git
 cd AniSignal
-cp .env.example .env
+install -m 600 .env.example .env
 ```
 
 编辑 `.env` 中的核心配置：
@@ -123,6 +123,7 @@ cp .env.example .env
 | 变量名 | 必填 | 说明与建议值 |
 | :--- | :---: | :--- |
 | `MYSQL_ROOT_PASSWORD` | 是 | 数据库密码（建议用 `openssl rand -hex 24` 生成随机串） |
+| `REDIS_PASSWORD` | 是 | Redis 认证密码（建议用 `openssl rand -hex 24` 生成独立随机串） |
 | `ANISIGNAL_ADMIN_TOKEN` | 是 | `/admin` 初始引导令牌（请替换为随机长字符串，切勿保留 `change-me`） |
 | `ANISIGNAL_PUBLIC_BASE_URL` | 推荐 | 对外完整访问基址（本机试用保持 `http://127.0.0.1:8090`；正式上线填 `https://你的域名`） |
 | `WEB_PORT` | 否 | 宿主机监听地址（默认 `127.0.0.1:8090` 供反代转发；局域网直连可改为 `0.0.0.0:8090`） |

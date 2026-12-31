@@ -1,8 +1,10 @@
 /**
- * Admin API 客户端：兼容管理员 Token 与已授权的站点管理员账号会话，401 自动清理并回登录页。
+ * Admin API 客户端：使用服务端可撤销的 HttpOnly 管理会话 Cookie 或已绑定的站点管理员账号会话，
+ * 不在浏览器 JS Cookie 中持久化静态管理员 Token；401 时自动清理并回登录页。
  */
 export function useAdminApi() {
-  const token = useCookie('anisignal_admin_token', { maxAge: 60 * 60 * 24 * 7 })
+  const token = useState<boolean>('admin_session_active', () => false)
+  const legacyToken = useCookie('anisignal_admin_token')
   const config = useRuntimeConfig()
   const ssrHeaders = import.meta.server ? useRequestHeaders(['cookie']) : undefined
   const { user, fetchMe } = useAuth()
@@ -16,14 +18,12 @@ export function useAdminApi() {
       if (ssrHeaders?.cookie && !headers.has('cookie')) {
         headers.set('cookie', ssrHeaders.cookie)
       }
-      if (token.value) {
-        headers.set('X-Admin-Token', token.value)
-      }
       options.headers = headers
     },
     onResponseError({ response }) {
       if (response.status === 401) {
-        token.value = null
+        token.value = false
+        legacyToken.value = null
         if (user.value?.is_admin) {
           user.value = { ...user.value, is_admin: false }
         }
@@ -34,15 +34,21 @@ export function useAdminApi() {
     },
   })
 
-  async function login(candidate: string, bindCurrentUser = false): Promise<boolean> {
+  async function checkSession(): Promise<boolean> {
     try {
-      await $fetch('/api/admin/collect-targets', {
+      const res = await $fetch<{ authenticated: boolean, mode: string | null }>('/api/admin/session', {
         baseURL,
-        headers: { 'X-Admin-Token': candidate },
+        headers: ssrHeaders?.cookie ? { cookie: ssrHeaders.cookie } : undefined,
       })
+      token.value = res.authenticated && res.mode === 'session'
+      return res.authenticated
     } catch {
+      token.value = false
       return false
     }
+  }
+
+  async function login(candidate: string, bindCurrentUser = false): Promise<boolean> {
     if (bindCurrentUser) {
       try {
         await $fetch('/api/admin/users/bind-self', {
@@ -51,19 +57,36 @@ export function useAdminApi() {
           headers: { 'X-Admin-Token': candidate },
         })
         await fetchMe()
-        token.value = null
+        token.value = false
+        legacyToken.value = null
         return true
       } catch {
-        // 绑定未成功时仍保留 Token 会话进入后台
+        // 绑定未成功时回退签发 HttpOnly 管理会话
       }
     }
-    token.value = candidate
-    return true
+    try {
+      await $fetch('/api/admin/session', {
+        method: 'POST',
+        baseURL,
+        headers: { 'X-Admin-Token': candidate },
+      })
+      token.value = true
+      legacyToken.value = null
+      return true
+    } catch {
+      return false
+    }
   }
 
-  function logout() {
-    token.value = null
+  async function logout() {
+    token.value = false
+    legacyToken.value = null
+    try {
+      await $fetch('/api/admin/session', { method: 'DELETE', baseURL })
+    } catch {
+      // 网络失败时仍保持本地退出状态
+    }
   }
 
-  return { api, token, login, logout }
+  return { api, token, checkSession, login, logout }
 }

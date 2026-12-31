@@ -997,3 +997,86 @@ async def test_rule_edited_during_fetch_is_not_treated_as_parse_failure(
         assert current.next_run_at is None and source.next_run_at is None
         assert current.page_cursor is None and not stats["failed"]
     assert (await run(ARTICLE_HTML))["new_items"] == 1 and not pushed
+
+
+@pytest.mark.parametrize(
+    "bad_pattern",
+    [
+        "regex:(a+)+$",
+        "regex:(a*)*$",
+        "regex:(a|aa)+$",
+        "regex:([a-z]+){2,}$",
+        "regex:(?=a+)a+",
+        r"regex:(a+)\1",
+        "regex:a{200}",
+        "regex:.*.*.*.*x",
+    ],
+)
+def test_validate_pattern_rejects_redos_regex(bad_pattern):
+    """V2 回归：拦截嵌套量词、重复分支、前后断言、反向引用和过多无界量词。"""
+    with pytest.raises(WebParseError):
+        normalize_web_config({"ignore_patterns": [bad_pattern]})
+    with pytest.raises(WebParseError):
+        normalize_web_config({"link_pattern": bad_pattern})
+
+
+def test_normalize_text_ignores_legacy_redos_and_bounds_long_lines():
+    """V2 回归：历史已存危险正则不执行；超长单行在合理时间内完成。"""
+    import time
+    from app.services.web_parser import normalize_text
+
+    cfg = normalize_web_config({"link_pattern": r"regex:/news/(2025|2026)/\d+"})
+    assert cfg["link_pattern"].startswith("regex:")
+
+    t0 = time.perf_counter()
+    out = normalize_text("a" * 30000 + "!\n保留行", ignore_patterns=["regex:(a+)+$", r"regex:^skip.*line$"])
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.5
+    assert "保留行" in out
+
+
+async def test_pinned_http_client_blocks_dns_rebinding_and_pins_public_ip(monkeypatch):
+    """V3 回归：第一次解析公网通过、建连时重绑定到 127.0.0.1 必须被连接层拦截；公网 IP 则直连该 IP。"""
+    import socket
+    import httpx
+    from app.services import urls as urls_mod
+
+    # 场景 1：模拟 1u.ms 重绑定——第 1 次公网、第 2 次 127.0.0.1
+    responses = iter([
+        [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80))],
+        [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))],
+    ])
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: next(responses))
+
+    await urls_mod.resolve_public_http_url("http://rebind.example/test")
+
+    dialed: list[tuple[str, int]] = []
+
+    class _FakeInner:
+        async def connect_tcp(self, host, port, **_kw):
+            dialed.append((host, port))
+            raise RuntimeError("connected")
+
+        async def sleep(self, seconds: float):
+            pass
+
+    client = urls_mod.pin_http_client(httpx.AsyncClient(follow_redirects=False))
+    backend = client._transport._pool._network_backend
+    backend._inner = _FakeInner()
+
+    with pytest.raises(urls_mod.EgressBlockedError) as exc_info:
+        await backend.connect_tcp("rebind.example", 80)
+    assert exc_info.value.stop_fallback is True
+    assert "私有网络" in str(exc_info.value)
+    assert dialed == []
+
+    # 场景 2：公网域名解析出 93.184.216.34，底层必须直接拨该 IP 字面量而非原始域名
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
+    with pytest.raises(RuntimeError, match="connected"):
+        await backend.connect_tcp("public.example", 443)
+    assert dialed == [("93.184.216.34", 443)]
+    await client.aclose()

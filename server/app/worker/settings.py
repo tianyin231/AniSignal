@@ -11,6 +11,7 @@ from arq.worker import Retry, func
 from app.config import get_settings
 from app.services.collect import run_collection
 from app.services.memory import trim_process_memory
+from app.services.scheduler_support import arq_json_deserializer, arq_json_serializer
 
 logger = logging.getLogger(__name__)
 
@@ -397,6 +398,8 @@ class FastWorkerSettings:
     functions = _FAST_FUNCTIONS
     queue_name = FAST_QUEUE_NAME
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
+    job_serializer = arq_json_serializer
+    job_deserializer = arq_json_deserializer
     max_jobs = 6
     job_timeout = 1800
     keep_result = 3600
@@ -412,6 +415,8 @@ class AiWorkerSettings:
     functions = _AI_FUNCTIONS
     queue_name = AI_QUEUE_NAME
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
+    job_serializer = arq_json_serializer
+    job_deserializer = arq_json_deserializer
     max_jobs = 3
     job_timeout = 1800
     keep_result = 3600
@@ -427,6 +432,8 @@ class WorkerSettings:
     functions = [*_FAST_FUNCTIONS, *_AI_FUNCTIONS]
     queue_name = FAST_QUEUE_NAME
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
+    job_serializer = arq_json_serializer
+    job_deserializer = arq_json_deserializer
     max_jobs = 4
     job_timeout = 1800
     keep_result = 3600

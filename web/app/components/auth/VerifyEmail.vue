@@ -4,7 +4,8 @@ import { apiErrorDetail, apiErrorStatus } from '~/utils/api-errors'
 
 // 邮箱验证步骤：注册后填码，或"邮箱未验证"的账号登录时就地补验证。
 // 验证成功即登录（后端写会话 cookie），随后由 auth 布局跳回来源页。
-const props = withDefaults(defineProps<{ email: string, autoSend?: boolean, heading?: string }>(), {
+const props = withDefaults(defineProps<{ email: string, password?: string, autoSend?: boolean, heading?: string }>(), {
+  password: '',
   autoSend: false,
   heading: '验证邮箱',
 })
@@ -36,7 +37,10 @@ async function verify() {
   verifying.value = true
   error.value = ''
   try {
-    await $fetch('/api/auth/verify', { method: 'POST', body: { email: props.email, code: code.value } })
+    await $fetch('/api/auth/verify', {
+      method: 'POST',
+      body: { email: props.email, code: code.value, ...(props.password ? { password: props.password } : {}) },
+    })
     await fetchMe()
   } catch (exc) {
     error.value = apiErrorDetail(exc, '验证失败，请重试')

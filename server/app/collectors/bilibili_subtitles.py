@@ -13,7 +13,7 @@ from app.config import get_settings
 from app.services.bilibili_session import cookie_header
 from app.services.collect_errors import CollectorError
 from app.services.collector_proxy import http_proxy_kwargs
-from app.services.urls import resolve_public_http_url
+from app.services.urls import pin_http_client, resolve_public_http_url
 
 _API = "https://api.bilibili.com"
 _CDN = {"aisubtitle.hdslb.com", "subtitle.bilibili.com", "i0.hdslb.com", "i1.hdslb.com", "i2.hdslb.com"}
@@ -92,9 +92,13 @@ class BilibiliSubtitles:
         if not re.fullmatch(r"BV[0-9a-zA-Z]{10}", bvid) or page < 1:
             raise ValueError("无效的视频编号或分 P")
         try:
-            async with httpx.AsyncClient(
-                **http_proxy_kwargs(self), timeout=get_settings().http_timeout_seconds,
-                headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/"},
+            proxy_kwargs = http_proxy_kwargs(self)
+            async with pin_http_client(
+                httpx.AsyncClient(
+                    **proxy_kwargs, timeout=get_settings().http_timeout_seconds,
+                    headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.bilibili.com/"},
+                ),
+                proxy=proxy_kwargs.get("proxy"),
             ) as client:
                 return await self._fetch(client, bvid, page)
         except (httpx.HTTPError, KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):

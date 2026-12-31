@@ -31,7 +31,7 @@ from app.services.account_limits import QUOTA_EXHAUSTED, claim_notification
 from app.services.hidden_communities import account_blocks
 from app.services.notifications import _business_revision, _important, _matching_items, _plain, _safe_url, beijing_today
 from app.services.revision_notifications import load_official_revision_events, revision_webhook_payload
-from app.services.urls import is_permitted_egress_ip as _is_permitted_egress_ip, is_public_http_url
+from app.services.urls import is_permitted_egress_ip as _is_permitted_egress_ip, is_public_http_url, pin_http_client
 
 logger = logging.getLogger(__name__)
 
@@ -516,9 +516,11 @@ async def send_webhook_http(
 
     target_url, headers, body = build_webhook_request(provider, checked_url, secret, payload)
     try:
-        async with httpx.AsyncClient(
-            timeout=WEBHOOK_TIMEOUT_SECONDS,
-            follow_redirects=False,
+        async with pin_http_client(
+            httpx.AsyncClient(
+                timeout=WEBHOOK_TIMEOUT_SECONDS,
+                follow_redirects=False,
+            )
         ) as client:
             resp = await client.post(target_url, content=body, headers=headers)
         if 200 <= resp.status_code < 300:

@@ -23,6 +23,7 @@ from app.config import get_settings
 from app.models.enums import Platform
 from app.schemas.content import FetchResult
 from app.schemas.ids import web_id
+from app.services.urls import pin_http_client
 from app.services.web_parser import (
     DetectedFeed,
     WebParseError,
@@ -114,12 +115,15 @@ async def fetch_webpage_bytes(
         headers["If-Modified-Since"] = last_modified
     current = url
     eff_timeout = timeout or get_settings().http_timeout_seconds
-    async with httpx.AsyncClient(
-        timeout=eff_timeout,
-        headers=headers,
-        follow_redirects=False,
+    async with pin_http_client(
+        httpx.AsyncClient(
+            timeout=eff_timeout,
+            headers=headers,
+            follow_redirects=False,
+            proxy=proxy_url,
+            trust_env=False,
+        ),
         proxy=proxy_url,
-        trust_env=False,
     ) as client:
         for _ in range(MAX_REDIRECTS):
             await public_web_url(current)

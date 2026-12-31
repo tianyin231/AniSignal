@@ -160,8 +160,9 @@ class Settings(BaseSettings):
     # 全站验证码邮件每小时真实发信上限（防止随机邮箱刷爆发信配额；0 表示不限）
     mail_hourly_limit: int = 100
 
-    # 账号会话有效期（天）
+    # 账号会话有效期（天）与绝对上限（天，防止长期活跃的旧会话无限续期）
     session_days: int = 30
+    session_max_days: int = 90
 
     # AI 层（OpenAI 兼容接口；管理端 site_settings 优先于此处 env）
     ai_base_url: str = ""

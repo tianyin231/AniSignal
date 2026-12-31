@@ -117,7 +117,7 @@ Requires Git, Docker 24+, Docker Compose v2, and **≥ 2 GB RAM**. Official pre-
 ```bash
 git clone https://github.com/tianyin231/AniSignal.git
 cd AniSignal
-cp .env.example .env
+install -m 600 .env.example .env
 ```
 
 Edit the core settings in `.env`:
@@ -125,6 +125,7 @@ Edit the core settings in `.env`:
 | Variable | Required | Description |
 | :--- | :---: | :--- |
 | `MYSQL_ROOT_PASSWORD` | Yes | Strong random MySQL password (e.g. `openssl rand -hex 24`) |
+| `REDIS_PASSWORD` | Yes | Strong random Redis password (e.g. `openssl rand -hex 24`) |
 | `ANISIGNAL_ADMIN_TOKEN` | Yes | Initial bootstrap token for `/admin` (replace `change-me` with a random secret) |
 | `ANISIGNAL_PUBLIC_BASE_URL` | Recommended | External site URL (`http://127.0.0.1:8090` locally, or `https://signal.example.com` in production) |
 | `WEB_PORT` | No | Host bind address (`127.0.0.1:8090` behind a reverse proxy, or `0.0.0.0:8090` for direct LAN access) |

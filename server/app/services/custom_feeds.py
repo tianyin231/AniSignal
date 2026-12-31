@@ -795,7 +795,9 @@ async def _run_shared_source(session, redis, source_id, stats):
         await session.rollback()
         source = await session.get(CustomFeedSource, source_id, populate_existing=True)
         from app.services.bilibili_session import load_credentials, redact
-        source.last_error = redact(str(exc), (await load_credentials(session))[1])[:1000]
+        from app.services.collector_proxy import redact_url_secrets
+
+        source.last_error = redact_url_secrets(redact(str(exc), (await load_credentials(session))[1]))[:1000]
         if isinstance(exc, CollectorDeferred):
             source.next_run_at = exc.retry_at
             if source.platform == "x":

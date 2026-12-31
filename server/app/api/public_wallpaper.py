@@ -17,7 +17,7 @@ from fastapi.responses import StreamingResponse
 
 from app.clock import utcnow
 from app.config import get_settings
-from app.services.urls import is_public_http_url, resolve_public_http_url
+from app.services.urls import is_public_http_url, pin_http_client, resolve_public_http_url
 from app.services.wallpaper_art import landscape
 
 router = APIRouter(prefix="/api/wallpaper")
@@ -81,8 +81,8 @@ async def _resolve_image_url(entry_url: str) -> tuple[str, str]:
     """跟随公开 HTTPS 跳转并核对图片响应头，不下载图片正文。"""
     headers = {"User-Agent": "AniSignal/1.0 (wallpaper)", "Accept-Encoding": "identity"}
     url = entry_url
-    async with asyncio.timeout(5), httpx.AsyncClient(
-        headers=headers, follow_redirects=False, timeout=5,
+    async with asyncio.timeout(5), pin_http_client(
+        httpx.AsyncClient(headers=headers, follow_redirects=False, timeout=5)
     ) as client:
         for _ in range(5):
             if not is_public_http_url(url) or not url.startswith("https://"):
@@ -110,7 +110,7 @@ async def _open_download(url: str) -> tuple[str, bytes, AsyncExitStack | None, h
     try:
         async with asyncio.timeout(30):
             client = await stack.enter_async_context(
-                httpx.AsyncClient(headers=headers, follow_redirects=False, timeout=30)
+                pin_http_client(httpx.AsyncClient(headers=headers, follow_redirects=False, timeout=30))
             )
             current = url
             for _ in range(5):
@@ -123,7 +123,7 @@ async def _open_download(url: str) -> tuple[str, bytes, AsyncExitStack | None, h
                     await stack.aclose()
                     stack = AsyncExitStack()
                     client = await stack.enter_async_context(
-                        httpx.AsyncClient(headers=headers, follow_redirects=False, timeout=30)
+                        pin_http_client(httpx.AsyncClient(headers=headers, follow_redirects=False, timeout=30))
                     )
                     continue
                 mime = response.headers.get("content-type", "").partition(";")[0].strip().lower()

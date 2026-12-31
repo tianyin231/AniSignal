@@ -260,7 +260,7 @@ async def mcp_get(request: Request):
             "api_endpoint": f"{base}/api/mcp",
             "auth": {
                 "anonymous": "支持免登录只读查询全部公开信号、日历、兑换码、官方修订、周边履约与 Steam 遥测",
-                "authenticated": "通过 Authorization: Bearer <token>、X-API-Key 或 ?token=<token> 传入个人令牌，自动套用偏好并解锁个人关注流",
+                "authenticated": "推荐通过 Authorization: Bearer <token> 或 X-API-Key 请求头传入个人令牌（兼容 ?token=<token>），自动套用偏好并解锁个人关注流",
             },
             "tools": [t["name"] for t in list_tools(anon_ctx)],
             "resources": [r["uri"] for r in list_resources(anon_ctx)],

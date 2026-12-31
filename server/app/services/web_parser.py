@@ -34,6 +34,7 @@ from app.schemas.validators import (  # noqa: F401 - 保持外部历史导入兼
     MAX_SELECTOR_LEN,
     WebParseError,
     _is_xpath,
+    compile_safe_regex,
     normalize_web_config,
     validate_pattern,
     validate_selector,
@@ -41,6 +42,8 @@ from app.schemas.validators import (  # noqa: F401 - 保持外部历史导入兼
 
 MAX_TEXT_CHARS = 50_000
 MAX_MEDIA_ITEMS = 12
+_MAX_REGEX_INPUT_CHARS = 2048
+_MAX_PRE_FILTER_CHARS = MAX_TEXT_CHARS * 4
 
 _ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]")
 _TRAILING_PERMALINK_RE = re.compile(r"[\s\u00b6#¶]+$")
@@ -161,6 +164,8 @@ def normalize_text(text: str, *, ignore_patterns: list[str] | tuple[str, ...] = 
     if not text:
         return ""
     cleaned = unescape(text)
+    if len(cleaned) > _MAX_PRE_FILTER_CHARS:
+        cleaned = cleaned[:_MAX_PRE_FILTER_CHARS]
     cleaned = _ZERO_WIDTH_RE.sub("", cleaned)
     cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
     compiled: list[tuple[bool, object]] = []
@@ -170,8 +175,8 @@ def normalize_text(text: str, *, ignore_patterns: list[str] | tuple[str, ...] = 
             continue
         if token.lower().startswith("regex:"):
             try:
-                compiled.append((True, re.compile(token[6:].strip(), re.I)))
-            except re.error:
+                compiled.append((True, compile_safe_regex(token[6:].strip(), flags=re.I)))
+            except (WebParseError, re.error):
                 continue
         else:
             compiled.append((False, token.casefold()))
@@ -186,8 +191,9 @@ def normalize_text(text: str, *, ignore_patterns: list[str] | tuple[str, ...] = 
             continue
         if compiled:
             lowered = stripped.casefold()
+            sample = stripped[:_MAX_REGEX_INPUT_CHARS]
             if any(
-                (bool(pat.search(stripped)) if is_re else (pat in lowered))
+                (bool(pat.search(sample)) if is_re else (pat in lowered))
                 for is_re, pat in compiled
             ):
                 continue
@@ -517,8 +523,9 @@ def _match_link_pattern(url: str, link_pattern: str) -> bool:
         return True
     if link_pattern.lower().startswith("regex:"):
         try:
-            return bool(re.search(link_pattern[6:].strip(), url, re.I))
-        except re.error:
+            pat = compile_safe_regex(link_pattern[6:].strip(), flags=re.I)
+            return bool(pat.search(url[:_MAX_REGEX_INPUT_CHARS]))
+        except (WebParseError, re.error):
             return False
     parsed = urlsplit(url)
     path_and_query = parsed.path + (f"?{parsed.query}" if parsed.query else "")

@@ -94,6 +94,10 @@ def _reset_dynamic_communities():
 
     reset_communities()
     auth_module._smtp_send_times.clear()
+    auth_module._ip_send_times.clear()
+    auth_module._admin_sessions.clear()
     yield
     reset_communities()
     auth_module._smtp_send_times.clear()
+    auth_module._ip_send_times.clear()
+    auth_module._admin_sessions.clear()

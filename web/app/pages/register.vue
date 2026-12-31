@@ -41,7 +41,7 @@ async function submit() {
 
 <template>
   <div>
-    <AuthVerifyEmail v-if="step === 'code'" :email="email.trim()" @back="step = 'form'">
+    <AuthVerifyEmail v-if="step === 'code'" :email="email.trim()" :password="password" @back="step = 'form'">
     <UiNotice v-if="!smtpConfigured" tone="warn" class="mt-3">
       当前站点尚未配置邮件发送（SMTP）。请联系管理员在「管理看板 → 用户管理」查看 6 位注册验证码或直接激活账号。
     </UiNotice>

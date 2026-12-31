@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from re import _parser as re_parser
 from urllib.parse import urlparse
 
 from parsel import Selector
@@ -193,6 +194,60 @@ def validate_selector(expr: str, *, label: str = "选择器") -> str:
     return cleaned
 
 
+_MAX_REGEX_BOUNDED_REPEAT = 64
+_MAX_REGEX_UNBOUNDED_REPEATS = 3
+_REPEAT_OPS = frozenset({
+    re_parser.MAX_REPEAT,
+    re_parser.MIN_REPEAT,
+    getattr(re_parser, "POSSESSIVE_REPEAT", re_parser.MAX_REPEAT),
+})
+_FORBIDDEN_REGEX_OPS = frozenset({
+    re_parser.ASSERT,
+    re_parser.ASSERT_NOT,
+    re_parser.GROUPREF,
+    re_parser.GROUPREF_EXISTS,
+})
+
+
+def _check_regex_nodes(nodes, *, in_repeat: bool, stats: dict[str, int], label: str) -> None:
+    for op, av in nodes:
+        if op in _FORBIDDEN_REGEX_OPS:
+            raise WebParseError(f"{label}正则表达式不支持前后断言或反向引用")
+        if op in _REPEAT_OPS:
+            _min_c, max_c, sub = av
+            is_loop = max_c == re_parser.MAXREPEAT or max_c > 1
+            if is_loop:
+                if in_repeat:
+                    raise WebParseError(f"{label}正则表达式不能包含嵌套重复量词")
+                if max_c == re_parser.MAXREPEAT:
+                    stats["unbounded"] += 1
+                    if stats["unbounded"] > _MAX_REGEX_UNBOUNDED_REPEATS:
+                        raise WebParseError(f"{label}正则表达式包含过多无界重复量词，请简化")
+                elif max_c > _MAX_REGEX_BOUNDED_REPEAT:
+                    raise WebParseError(f"{label}正则表达式重复次数过大")
+            _check_regex_nodes(sub, in_repeat=in_repeat or is_loop, stats=stats, label=label)
+        elif op == re_parser.SUBPATTERN:
+            _check_regex_nodes(av[3], in_repeat=in_repeat, stats=stats, label=label)
+        elif op == re_parser.BRANCH:
+            if in_repeat:
+                raise WebParseError(f"{label}正则表达式不能在重复量词内使用分支选择")
+            for branch in av[1]:
+                _check_regex_nodes(branch, in_repeat=in_repeat, stats=stats, label=label)
+
+
+def compile_safe_regex(pattern: str, *, flags: int = 0, label: str = "匹配规则") -> re.Pattern[str]:
+    """编译并校验用户正则，拦截嵌套量词、重复分支、回溯引用与前后断言（防 ReDoS）。"""
+    try:
+        parsed = re_parser.parse(pattern, flags)
+    except re.error as exc:
+        raise WebParseError(f"{label}正则表达式无效：{exc}") from None
+    _check_regex_nodes(parsed, in_repeat=False, stats={"unbounded": 0}, label=label)
+    try:
+        return re.compile(pattern, flags)
+    except re.error as exc:
+        raise WebParseError(f"{label}正则表达式无效：{exc}") from None
+
+
 def validate_pattern(expr: str, *, label: str = "匹配规则", max_len: int = MAX_LINK_PATTERN_LEN) -> str:
     cleaned = expr.strip()
     if not cleaned:
@@ -205,10 +260,7 @@ def validate_pattern(expr: str, *, label: str = "匹配规则", max_len: int = M
         pattern = cleaned[6:].strip()
         if not pattern:
             raise WebParseError(f"{label}正则表达式不能为空")
-        try:
-            re.compile(pattern)
-        except re.error as exc:
-            raise WebParseError(f"{label}正则表达式无效：{exc}") from None
+        compile_safe_regex(pattern, label=label)
     return cleaned
 
 
